@@ -92,6 +92,8 @@ widgets.codec_av1_cpu = AV1 processeur
 widgets.codec_h264_nvidia = H.264 carte NVIDIA
 widgets.codec_hevc_nvidia = HEVC carte NVIDIA
 widgets.codec_av1_nvidia = AV1 carte NVIDIA
+widgets.codec_auto = Automatique ({name})
+widgets.codec_auto_checking = Automatique (vérification de la carte graphique)
 
 # src/ui/inputs.rs
 inputs.tab_all = Tout
@@ -847,6 +849,7 @@ outputs.stream_reconnecting = Diffusion perdue : {reason}. Reconnexion dans {sec
 bars.stream_reconnecting = Reconnexion… (tentative {n})
 outputs.multi_failed = Multi-enregistrement : {reason}
 outputs.srt_stopped = SRT arrêté : {reason}
+outputs.hardware_fallback = {label} : l'encodeur {encoder} n'a pas démarré, le processeur (libx264) est utilisé à la place. {reason}
 
 # src/audio.rs
 audio.default_output = Sortie par défaut
