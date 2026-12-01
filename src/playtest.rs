@@ -632,8 +632,18 @@ fn replay_marks(dir: &str) -> Result<(), String> {
     let path = format!("{dir}/ralenti-pertes.ts");
     let target = Target::Growing(path.clone());
     let (label, codec, audio) = ("Ralenti".to_string(), "libx264".to_string(), AudioPick::MASTER);
-    let encoder =
-        Encoder::start(Spec { label, target, codec, w, h, fps, kbps: 4000, audio_kbps: 128, audio })?;
+    let encoder = Encoder::start(Spec {
+        label,
+        target,
+        codec,
+        w,
+        h,
+        fps,
+        every: 1,
+        kbps: 4000,
+        audio_kbps: 128,
+        audio,
+    })?;
     let mut r = ReplayState::default();
     r.speed = 0.5;
     r.begin(vec![Camera { input: 0, name: "Pertes".into(), path, encoder }]);
@@ -714,8 +724,18 @@ fn prompt_start(dir: &str) -> Result<String, String> {
     let (w, h, fps) = (320, 180, 25);
     let target = Target::File { path: format!("{dir}/depart.mkv"), split_minutes: 0 };
     let (label, codec, audio) = ("Départ".to_string(), "libx264".to_string(), AudioPick::MASTER);
-    let encoder =
-        Encoder::start(Spec { label, target, codec, w, h, fps, kbps: 2000, audio_kbps: 128, audio })?;
+    let encoder = Encoder::start(Spec {
+        label,
+        target,
+        codec,
+        w,
+        h,
+        fps,
+        every: 1,
+        kbps: 2000,
+        audio_kbps: 128,
+        audio,
+    })?;
     let block = vec![0i16; 2 * 48_000 / fps as usize];
     let frame_ns = clock::NS / fps as u64;
     // Long enough for ffmpeg to start and the old stall to end well inside it.
@@ -762,8 +782,18 @@ fn stopped_recording(dir: &str) -> Result<String, String> {
     let (w, h, fps) = (320, 180, 30);
     let target = Target::File { path: format!("{dir}/arret.mp4"), split_minutes: 0 };
     let (label, codec, audio) = ("Arrêt".to_string(), "libx264".to_string(), AudioPick::MASTER);
-    let encoder =
-        Encoder::start(Spec { label, target, codec, w, h, fps, kbps: 2000, audio_kbps: 128, audio })?;
+    let encoder = Encoder::start(Spec {
+        label,
+        target,
+        codec,
+        w,
+        h,
+        fps,
+        every: 1,
+        kbps: 2000,
+        audio_kbps: 128,
+        audio,
+    })?;
     let block = vec![0i16; 2 * 960];
     let (block_ns, frame_ns) = (clock::NS / 50, clock::NS / fps as u64);
     // Two pictures' time: a mixer this late was seen on a busy machine.
@@ -853,6 +883,7 @@ fn start_gap(path: &str, codec: &str) -> Result<Option<f64>, String> {
         w,
         h,
         fps,
+        every: 1,
         kbps: 2000,
         audio_kbps: 128,
         audio: AudioPick::MASTER,
