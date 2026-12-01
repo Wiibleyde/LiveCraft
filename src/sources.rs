@@ -147,7 +147,24 @@ pub struct InputRt {
     pub chapters: Mutex<Vec<u64>>,
     /// What a DVD holds, read from the disc as it opens.
     pub titles: Mutex<Vec<crate::dvd::Title>>,
+    /// When a new picture last arrived, in milliseconds on `clock_ms`.
+    last_pic_ms: AtomicU64,
+    /// The input is one that should be moving right now, as the mixer last
+    /// judged it. Lets "no signal" count only from when it should have moved.
+    signal_watched: AtomicBool,
     children: Mutex<Vec<Child>>,
+}
+
+/// How long a watched input may send no new picture before it counts as
+/// having no signal. Long enough for a slow frame rate and a network hiccup,
+/// short enough to be seen before an operator cuts to it.
+pub const NO_SIGNAL_AFTER_MS: u64 = 2_000;
+
+/// Milliseconds on a clock that never goes back. It starts an hour in, so a
+/// stamp can always be set further in the past than the process has run.
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    3_600_000 + START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 impl InputRt {
@@ -189,6 +206,8 @@ impl InputRt {
             call,
             chapters: Mutex::new(Vec::new()),
             titles: Mutex::new(Vec::new()),
+            last_pic_ms: AtomicU64::new(clock_ms()),
+            signal_watched: AtomicBool::new(false),
             children: Mutex::new(Vec::new()),
         })
     }
@@ -237,13 +256,57 @@ impl InputRt {
         if !same {
             *slot = f;
             self.seq.fetch_add(1, Ordering::Release);
+            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
         }
+    }
+
+    /// Told by the mixer, each tick, whether this input should be sending
+    /// pictures now (a live source, or a file that is playing). The wait
+    /// starts when it becomes so: a clip resumed after a long pause is not
+    /// late, and neither is a source nobody expected anything from.
+    pub fn watch_signal(&self, watched: bool) {
+        self.watch_signal_at(watched, clock_ms());
+    }
+
+    fn watch_signal_at(&self, watched: bool, now: u64) {
+        if self.signal_watched.swap(watched, Ordering::Relaxed) != watched && watched {
+            self.last_pic_ms.fetch_max(now, Ordering::Relaxed);
+        }
+    }
+
+    /// For tests: makes the last picture `ms` older than it is.
+    #[cfg(test)]
+    pub(crate) fn age_picture(&self, ms: u64) {
+        let was = self.last_pic_ms.load(Ordering::Relaxed);
+        self.last_pic_ms.store(was.saturating_sub(ms), Ordering::Relaxed);
+    }
+
+    /// For tests: whether the mixer has judged this input one to watch.
+    #[cfg(test)]
+    pub(crate) fn signal_is_watched(&self) -> bool {
+        self.signal_watched.load(Ordering::Relaxed)
+    }
+
+    /// Whole seconds without a new picture, once that is long enough to
+    /// matter and the input is one that should be moving. The last picture
+    /// stays in place: this only says it is no longer fresh.
+    pub fn no_signal_secs(&self) -> Option<u64> {
+        self.no_signal_secs_at(clock_ms())
+    }
+
+    fn no_signal_secs_at(&self, now: u64) -> Option<u64> {
+        if !self.signal_watched.load(Ordering::Relaxed) {
+            return None;
+        }
+        let quiet = now.saturating_sub(self.last_pic_ms.load(Ordering::Relaxed));
+        (quiet >= NO_SIGNAL_AFTER_MS).then_some(quiet / 1000)
     }
 
     /// Returns the buffer it replaced when nobody else still uses it.
     pub fn publish(&self, f: Frame) -> Option<Frame> {
         let old = self.frame.lock().unwrap().replace(Arc::new(f));
         self.seq.fetch_add(1, Ordering::Release);
+        self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
         old.and_then(|a| Arc::try_unwrap(a).ok())
     }
 
@@ -1051,6 +1114,86 @@ pub(crate) fn pump_audio(rt: &InputRt, mut out: impl Read, session_stop: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An input that sends pictures, as the mixer has judged it, and the
+    /// moment its last one arrived on `clock_ms`.
+    fn watched_input() -> (Arc<InputRt>, u64) {
+        let rt = InputRt::new(false, true);
+        rt.watch_signal(true);
+        rt.publish(Frame::solid(2, 2, [9, 9, 9]));
+        let at = rt.last_pic_ms.load(Ordering::Relaxed);
+        (rt, at)
+    }
+
+    #[test]
+    fn a_live_input_has_no_signal_after_two_quiet_seconds_and_recovers() {
+        let (rt, at) = watched_input();
+        assert_eq!(rt.no_signal_secs_at(at), None);
+        assert_eq!(rt.no_signal_secs_at(at + NO_SIGNAL_AFTER_MS - 1), None, "not yet");
+        assert_eq!(rt.no_signal_secs_at(at + NO_SIGNAL_AFTER_MS), Some(2));
+        assert_eq!(rt.no_signal_secs_at(at + 12_700), Some(12), "counts whole seconds");
+        assert!(rt.latest().is_some(), "the last picture stays");
+        // The next picture clears it, however long the silence was.
+        rt.age_picture(90_000);
+        assert!(rt.no_signal_secs().is_some());
+        rt.publish(Frame::solid(2, 2, [1, 1, 1]));
+        assert_eq!(rt.no_signal_secs(), None);
+    }
+
+    #[test]
+    fn a_picture_shown_from_elsewhere_counts_as_a_new_one() {
+        let (rt, at) = watched_input();
+        rt.age_picture(5_000);
+        assert!(rt.no_signal_secs_at(at).is_some());
+        rt.show(Some(Arc::new(Frame::solid(2, 2, [3, 3, 3]))));
+        assert_eq!(rt.no_signal_secs(), None);
+    }
+
+    #[test]
+    fn an_input_nobody_expects_pictures_from_never_has_no_signal() {
+        // A still image, a title, a paused or finished clip: the mixer does not watch them.
+        let rt = InputRt::new(false, false);
+        rt.publish(Frame::solid(2, 2, [9, 9, 9]));
+        rt.age_picture(600_000);
+        rt.watch_signal(false);
+        assert_eq!(rt.no_signal_secs_at(clock_ms() + 600_000), None);
+    }
+
+    #[test]
+    fn a_clip_resumed_after_a_long_pause_is_not_late() {
+        let (rt, at) = watched_input();
+        rt.watch_signal_at(false, at + 1_000); // paused
+        assert_eq!(rt.no_signal_secs_at(at + 60_000), None);
+        rt.watch_signal_at(true, at + 60_000); // played again
+        assert_eq!(rt.no_signal_secs_at(at + 60_500), None, "the wait starts at the resume");
+        assert_eq!(rt.no_signal_secs_at(at + 62_000), Some(2));
+    }
+
+    #[test]
+    fn what_should_be_moving_is_live_feeds_and_files() {
+        let net = Kind::Network { url: String::new(), buffer_ms: 0 };
+        let cam = Kind::Camera { device: String::new(), ptz_host: String::new() };
+        for k in [
+            &net,
+            &cam,
+            &Kind::Screen,
+            &Kind::Ndi { source: String::new() },
+            &Kind::Omt { source: String::new() },
+        ] {
+            assert!(k.is_live_feed(), "{}", k.label());
+        }
+        let file = Kind::Video { path: String::new(), looped: false, mark_in: 0, mark_out: 0, rate: 1.0 };
+        assert!(file.is_file_video() && !file.is_live_feed());
+        for k in [
+            Kind::Bars,
+            Kind::Image { path: String::new() },
+            Kind::Scene,
+            Kind::Replay,
+            Kind::Browser { url: String::new(), alpha: false },
+        ] {
+            assert!(!k.is_live_feed() && !k.is_file_video(), "{}", k.label());
+        }
+    }
 
     fn secs(s: u64) -> Next {
         Next::After(Duration::from_secs(s))
