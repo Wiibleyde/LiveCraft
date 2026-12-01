@@ -964,7 +964,10 @@ mod tests {
                 // its start, which a busy machine can delay by seconds.
                 let video = encoder.video_written.load(Ordering::Relaxed) as f64 / fps as f64;
                 let sound = encoder.audio_written.load(Ordering::Relaxed) as f64 / AUDIO_RATE as f64;
-                if ready.is_none() && video > 0.0 && (sound - video).abs() < 1.0 / fps as f64 {
+                // Sound is made up to one block ahead, so the two settle up to
+                // a frame and a block apart.
+                let settled = 1.0 / fps as f64 + block_ns as f64 / clock::NS as f64;
+                if ready.is_none() && video > 0.0 && (sound - video).abs() < settled {
                     ready = Some(tick);
                 }
                 let n = ready.map(|from| tick - from);
@@ -1034,8 +1037,11 @@ mod tests {
             r.repeated,
             r.file
         );
+        // The counters are read between ticks, with sound made up to one
+        // 20 ms block ahead: a frame and a block apart is in step. A lost tick
+        // would add a whole frame for each of the misses, and keep growing.
         assert!(
-            worst <= frame + 0.001,
+            worst <= frame + 0.020 + 0.001,
             "picture off its sound by {worst:.3} s mid-recording: {:.3?}",
             r.in_file
         );
