@@ -42,6 +42,7 @@ mod nv12;
 mod omt;
 mod output;
 mod outputs;
+mod outsize;
 mod platform;
 mod playback;
 mod playout;
