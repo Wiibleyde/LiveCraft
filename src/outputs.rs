@@ -420,6 +420,7 @@ impl Engine {
                         h,
                         fps,
                         kbps: cfg.video_kbps,
+                        quality: cfg.quality(),
                         audio_kbps: cfg.audio_kbps,
                         audio: cfg.audio,
                     },
@@ -501,6 +502,7 @@ impl Engine {
             urls: of.iter().map(|d| address(d)).collect(),
             codec: c.codec.clone(),
             kbps: c.kbps,
+            quality: None,
             audio_kbps: c.audio_kbps,
             keys: of.iter().map(|d| d.key.trim().to_string()).collect(),
         };
@@ -669,6 +671,7 @@ impl Engine {
                 h,
                 fps,
                 kbps: cfg.video_kbps.min(20000),
+                quality: None,
                 audio_kbps: 160,
                 audio,
             });
@@ -723,6 +726,7 @@ impl Engine {
                 h,
                 fps,
                 kbps: c.kbps,
+                quality: None,
                 audio_kbps: 160,
                 audio: c.audio,
             });
