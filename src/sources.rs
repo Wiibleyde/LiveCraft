@@ -160,6 +160,40 @@ pub struct InputRt {
 /// short enough to be seen before an operator cuts to it.
 pub const NO_SIGNAL_AFTER_MS: u64 = 2_000;
 
+/// Watches when a session's pictures arrive, to tell a source that is still
+/// sending from one that went quiet and then closed. When a stream dies, ffmpeg
+/// waits for its own timeout and then flushes the last picture again on the
+/// way out; that late picture must not count as the signal coming back.
+struct QuietTail {
+    last: Option<u64>,
+    /// When the last picture before the latest quiet spell arrived.
+    before_quiet: Option<u64>,
+    since_quiet: u32,
+}
+
+/// A gap this long between two pictures is a quiet spell, not jitter.
+const QUIET_GAP_MS: u64 = 1_000;
+
+impl QuietTail {
+    fn new() -> Self {
+        Self { last: None, before_quiet: None, since_quiet: 0 }
+    }
+
+    fn picture(&mut self, now: u64) {
+        if let Some(last) = self.last.filter(|&l| now.saturating_sub(l) >= QUIET_GAP_MS) {
+            (self.before_quiet, self.since_quiet) = (Some(last), 0);
+        }
+        self.since_quiet += 1;
+        self.last = Some(now);
+    }
+
+    /// Once the session has ended: when its pictures really stopped, if all it
+    /// sent after its last quiet spell was less than a second of pictures.
+    fn stopped_at(&self, fps: u32) -> Option<u64> {
+        self.before_quiet.filter(|_| self.since_quiet <= fps.max(1))
+    }
+}
+
 /// Milliseconds on a clock that never goes back. It starts an hour in, so a
 /// stamp can always be set further in the past than the process has run.
 fn clock_ms() -> u64 {
@@ -272,6 +306,13 @@ impl InputRt {
         if self.signal_watched.swap(watched, Ordering::Relaxed) != watched && watched {
             self.last_pic_ms.fetch_max(now, Ordering::Relaxed);
         }
+    }
+
+    /// Puts the last new picture back to `ms`, for a session that has ended:
+    /// what it sent after going quiet was its last picture repeated as it
+    /// closed, not a sign of life.
+    fn picture_lost_at(&self, ms: u64) {
+        self.last_pic_ms.fetch_min(ms, Ordering::Relaxed);
     }
 
     /// For tests: makes the last picture `ms` older than it is.
@@ -1014,6 +1055,7 @@ pub(crate) fn run_capture(
         }
         let mut buf = Frame::new(w, h);
         let mut got_any = false;
+        let mut tail = QuietTail::new();
         while !rt.stopped() {
             if out.read_exact(&mut buf.data[..size]).is_err() {
                 break;
@@ -1022,12 +1064,16 @@ pub(crate) fn run_capture(
                 got_any = true;
                 rt.clear_status();
             }
+            tail.picture(clock_ms());
             buf = rt.publish(buf).unwrap_or_else(|| Frame::new(w, h));
         }
         over.store(true, Ordering::Relaxed);
         rt.kill_children();
         if rt.stopped() {
             return;
+        }
+        if let Some(at) = tail.stopped_at(fps) {
+            rt.picture_lost_at(at);
         }
         let stalled = stalled.is_some_and(|s| s.load(Ordering::Relaxed));
         let next = state.after(session_card.is_some(), got_any, stalled);
@@ -1138,6 +1184,41 @@ mod tests {
         assert!(rt.no_signal_secs().is_some());
         rt.publish(Frame::solid(2, 2, [1, 1, 1]));
         assert_eq!(rt.no_signal_secs(), None);
+    }
+
+    #[test]
+    fn a_picture_flushed_as_a_dead_stream_closes_does_not_bring_the_signal_back() {
+        let (rt, at) = watched_input();
+        // 25 fps for 2 s, then the sender dies; ffmpeg times out 5 s later
+        // and flushes the last picture once more as it closes.
+        let start = at - 10_000;
+        let mut tail = QuietTail::new();
+        for i in 0..50 {
+            tail.picture(start + i * 40);
+        }
+        let last_real = start + 49 * 40;
+        tail.picture(last_real + 5_000);
+        rt.publish(Frame::solid(2, 2, [9, 9, 9]));
+        assert_eq!(tail.stopped_at(25), Some(last_real));
+        rt.picture_lost_at(last_real);
+        assert_eq!(rt.no_signal_secs_at(last_real + 6_000), Some(6), "still no signal");
+    }
+
+    #[test]
+    fn a_stream_that_came_back_after_a_hiccup_keeps_its_signal() {
+        let mut tail = QuietTail::new();
+        for i in 0..25 {
+            tail.picture(1_000 + i * 40);
+        }
+        // A 3 s hiccup, then two more seconds of pictures before it ends.
+        for i in 0..50 {
+            tail.picture(5_000 + i * 40);
+        }
+        assert_eq!(tail.stopped_at(25), None);
+        // A session that never went quiet has nothing to take back either.
+        let mut steady = QuietTail::new();
+        (0..100).for_each(|i| steady.picture(i * 40));
+        assert_eq!(steady.stopped_at(25), None);
     }
 
     #[test]
