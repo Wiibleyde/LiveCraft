@@ -336,6 +336,9 @@ impl App {
             let shown = keys.iter().filter(|k| !k.is_empty()).fold(err, |e, k| e.replace(k, "••••"));
             self.message = Some((shown, Instant::now()));
         }
+        if let Some(err) = self.engine.script_error.lock().unwrap().take() {
+            self.message = Some((err, Instant::now()));
+        }
         let (h, w, fps) = self.with(|s| (s.project.out_h, s.project.out_w, s.project.fps));
         ui.horizontal_centered(|ui| {
             let st = &self.engine.stats;

@@ -109,6 +109,9 @@ pub struct Engine {
     pub replay: Mutex<ReplayState>,
     /// Failure message from an output that stopped by itself.
     pub output_error: Mutex<Option<String>>,
+    /// Why a script stopped, for the window's message line. Kept apart from
+    /// `output_error` so the two never overwrite each other.
+    pub script_error: Mutex<Option<String>>,
     pub record_started: Mutex<Option<Instant>>,
     pub stream_started: Mutex<Option<Instant>>,
     pub(crate) repaint: Mutex<Option<eframe::egui::Context>>,
@@ -151,6 +154,7 @@ impl Engine {
             net: Mutex::new(Vec::new()),
             replay: Mutex::new(ReplayState::default()),
             output_error: Mutex::new(None),
+            script_error: Mutex::new(None),
             record_started: Mutex::new(None),
             stream_started: Mutex::new(None),
             repaint: Mutex::new(None),
