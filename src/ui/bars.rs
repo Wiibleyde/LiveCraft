@@ -376,6 +376,10 @@ impl App {
                 let said = RichText::new(t!("bars.session_not_saved")).size(11.0).color(ORANGE);
                 ui.label(said).on_hover_text(t!("bars.session_not_saved_tip"));
             }
+            // Copied out first: a lock taken in an `if let` stays held through
+            // its body, which reads the project, and the API takes the two the
+            // other way round.
+            let failure = self.engine.output_failure.lock().unwrap().clone();
             if let crate::outputs::StreamState::Reconnecting(n) = self.engine.stream_state() {
                 ui.add_space(16.0);
                 ui.label(RichText::new(t!("bars.stream_reconnecting", n = n)).size(11.0).color(ORANGE));
@@ -385,7 +389,7 @@ impl App {
             {
                 ui.add_space(16.0);
                 ui.label(RichText::new(msg).size(11.0).color(ORANGE));
-            } else if let Some(failure) = self.engine.output_failure.lock().unwrap().clone() {
+            } else if let Some(failure) = failure {
                 // An output that stopped by itself stays said until it starts
                 // again: a message gone after 12 s is easy to miss mid-show.
                 let keys: Vec<String> =
