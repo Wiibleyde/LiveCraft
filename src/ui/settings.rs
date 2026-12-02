@@ -378,14 +378,13 @@ impl App {
                         ScriptLanguage::Rhai => t!("settings.language_rhai"),
                     };
                     ui.label(RichText::new(t!("settings.script_language")).small().color(DIM));
-                    egui::ComboBox::from_id_salt("script_language").selected_text(label(s.language)).show_ui(
-                        ui,
-                        |ui| {
+                    egui::ComboBox::from_id_salt(("script_language", n))
+                        .selected_text(label(s.language))
+                        .show_ui(ui, |ui| {
                             for l in [ScriptLanguage::Lines, ScriptLanguage::Rhai] {
                                 ui.selectable_value(&mut s.language, l, label(l));
                             }
-                        },
-                    );
+                        });
                 });
                 ui.add(
                     egui::TextEdit::multiline(&mut s.code).code_editor().desired_rows(5).desired_width(480.0),

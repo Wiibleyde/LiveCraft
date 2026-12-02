@@ -147,12 +147,16 @@ fn build(desk: &Arc<Engine>, started_at: u64) -> rhai::Engine {
     });
     let d = desk.clone();
     rhai.register_fn("overlay_out", move |n: i64| run(&d, &format!("OverlayInput{n}Out"), Args::new()));
-    // `sub` picks the second line of the title instead of the first.
+    // A title's two lines at once: `set_text("Lower third", "Guest Speaker", "Sunday Service")`.
     let d = desk.clone();
-    rhai.register_fn("set_text", move |input: Dynamic, text: ImmutableString, sub: bool| {
-        let mut a = Args::new().input(&text_of(&input, "input")?);
+    rhai.register_fn("set_text", move |input: Dynamic, text: ImmutableString, sub: ImmutableString| {
+        let input = text_of(&input, "input")?;
+        let mut a = Args::new().input(&input);
         a.value = Some(text.to_string());
-        a.selected_name = sub.then(|| "Subtitle".to_string());
+        run(&d, "SetText", a)?;
+        let mut a = Args::new().input(&input);
+        a.value = Some(sub.to_string());
+        a.selected_name = Some("Subtitle".to_string());
         run(&d, "SetText", a)
     });
     let d = desk.clone();
@@ -341,11 +345,16 @@ mod tests {
             Project::sample().inputs.into_iter().find(|i| matches!(i.kind, Kind::Title { .. })).unwrap().kind,
         ));
         let desk = Engine::start(p);
-        run(&desk, r#"set_text(1, "Bonjour"); set_text("Titre", "Salut", true);"#);
-        let s = desk.state.lock().unwrap();
-        let Some(Kind::Title { text, sub, .. }) = s.input(1).map(|i| &i.kind) else { panic!() };
-        assert_eq!((text.as_str(), sub.as_str()), ("Bonjour", "Salut"));
-        drop(s);
+        run(&desk, r#"set_text("Titre", "Guest Speaker", "Sunday Service");"#);
+        let lines = |desk: &Engine| {
+            let s = desk.state.lock().unwrap();
+            let Some(Kind::Title { text, sub, .. }) = s.input(1).map(|i| &i.kind) else { panic!() };
+            (text.clone(), sub.clone())
+        };
+        assert_eq!(lines(&desk), ("Guest Speaker".into(), "Sunday Service".into()));
+        // Two arguments change the first line only.
+        run(&desk, r#"set_text(1, "Bonjour");"#);
+        assert_eq!(lines(&desk), ("Bonjour".into(), "Sunday Service".into()));
         desk.shutdown();
     }
 
