@@ -181,7 +181,8 @@ fn build(desk: &Arc<Engine>, started_at: u64) -> rhai::Engine {
     let d = desk.clone();
     rhai.register_fn("overlay", move |n: i64| -> Result<ImmutableString, Fail> {
         let s = d.state.lock().unwrap();
-        let slot = usize::try_from(n - 1).ok().filter(|i| *i < s.project.overlays.len());
+        let slot =
+            n.checked_sub(1).and_then(|i| usize::try_from(i).ok()).filter(|i| *i < s.project.overlays.len());
         let slot = slot.ok_or_else(|| failure(t!("functions.unknown_channel")))?;
         Ok(name_of(&s, s.project.overlays[slot]))
     });
