@@ -221,7 +221,8 @@ fn add_quality(cmd: &mut Command, s: &Spec, low_latency: bool) {
     }
     let kbps = s.kbps.max(100);
     let keyframes = (s.fps * 2).to_string();
-    // Delivery pictures are HD: converted and tagged as BT.709, as editing ones are.
+    // Converted and tagged as BT.709 at every size, as editing ones are: with the
+    // matrix and the tags agreeing, players show the colours as mixed.
     cmd.args(["-c:v", &s.codec, "-pix_fmt", "yuv420p"]).args(BT709).args(["-g", &keyframes]);
     match s.codec.as_str() {
         "libx264" | "libx265" => {
