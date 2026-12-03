@@ -1017,8 +1017,9 @@ mod tests {
     /// soak's old figures) falls behind by each missed picture, though the
     /// file does not.
     #[test]
+    #[ignore = "needs FFmpeg and a quarter of a minute"]
     fn a_recording_stays_in_step_through_missed_ticks() {
-        let dir = std::env::temp_dir().join("livecraft-sync");
+        let dir = std::env::temp_dir().join(format!("livecraft-sync-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("missed.mp4");
         let r = recording_with_misses(path.to_str().unwrap(), 14.0);

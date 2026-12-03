@@ -51,8 +51,8 @@ them on your `PATH`, they say so and are skipped.
 
 `--soak <folder> <length>` (for example `45m`) runs a whole show for that long: looping videos, a list,
 music, a web page, titles, transitions, recording, a local stream, replays and remote control calls.
-Every five seconds it writes memory, handles, child processes, frame timing and what each encoder was
-fed to `soak.csv`, and it fails with a report in `soak.json` on a memory or handle climb, sustained late
+Every five seconds it writes memory, handles, child processes, frame timing and what each recording
+holds to `soak.csv`, and it fails with a report in `soak.json` on a memory or handle climb, sustained late
 frames, dropped pictures or sound, or files that do not last as long as the show. It lasts at most
 two hours, and uses the same fixed control ports (8088 and 8099) as `--selftest`, so run one at a
 time. The [Long run](.github/workflows/soak.yml) workflow runs it weekly on Windows and can be
