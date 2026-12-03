@@ -522,7 +522,7 @@ impl App {
         // Built once the language is set: the file is named, the reason given, and
         // the desk shows the last session, which the notice says.
         if let Some((file, e)) = failed {
-            app.say_held(format!("{}. {}", bars::unreadable(&file, &e), t!("bars.last_session_shown")));
+            app.say_held(t!("bars.last_session_shown", notice = bars::unreadable(&file, &e)));
         } else if backed_up {
             app.say(t!("bars.session_backed_up"));
         }
