@@ -16,7 +16,7 @@ pub const DIM: Color32 = Color32::from_rgb(150, 152, 158);
 pub const RED: Color32 = Color32::from_rgb(214, 40, 40);
 pub const GREEN: Color32 = Color32::from_rgb(10, 122, 22);
 /// A live input that has stopped sending pictures.
-pub const NO_SIGNAL: Color32 = Color32::from_rgb(214, 40, 40);
+pub const NO_SIGNAL: Color32 = RED;
 pub const ORANGE: Color32 = Color32::from_rgb(242, 140, 0);
 pub const BLUE: Color32 = Color32::from_rgb(23, 57, 138);
 pub const BRIGHT_BLUE: Color32 = Color32::from_rgb(34, 110, 214);
