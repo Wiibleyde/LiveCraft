@@ -851,7 +851,8 @@ fn restart_reason(stalled: bool, got_any: bool, exit: &str) -> String {
     }
 }
 
-/// An ffmpeg log line without a passphrase in it.
+/// An ffmpeg log line without a passphrase or an address's user and password
+/// in it: ffmpeg names the address it failed on, secrets included.
 fn plain_line(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
@@ -862,7 +863,22 @@ fn plain_line(line: &str) -> String {
         rest = tail.find(['&', ' ', '\'', '"']).map_or("", |j| &tail[j..]);
     }
     out.push_str(rest);
-    out
+    let mut plain = String::new();
+    let mut rest = out.as_str();
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        plain.push_str(head);
+        let host_end = tail.find(['/', '?', ' ', '\'', '"']).unwrap_or(tail.len());
+        match tail[..host_end].rfind('@') {
+            Some(at) => {
+                plain.push_str("***");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    plain.push_str(rest);
+    plain
 }
 
 /// Where a network input stands between the card and software.
@@ -1021,7 +1037,7 @@ pub(crate) fn run_capture(
         if next == Next::Now {
             continue;
         }
-        let why = log.lock().unwrap().clone();
+        let why = plain_line(&log.lock().unwrap());
         rt.set_status(t!("sources.source_lost", reason = why));
         if let Next::After(wait) = next {
             thread::sleep(wait);
@@ -1139,6 +1155,11 @@ mod tests {
             plain_line("srt://h:9?mode=caller&passphrase=abc"),
             "srt://h:9?mode=caller&passphrase=***"
         );
+        assert_eq!(
+            plain_line("rtsp://admin:hunter2@10.0.0.5:554/live: 401 Unauthorized"),
+            "rtsp://***@10.0.0.5:554/live: 401 Unauthorized"
+        );
+        assert_eq!(plain_line("http://h/a@b.m3u8 and rtmp://h/app"), "http://h/a@b.m3u8 and rtmp://h/app");
     }
 
     #[test]
