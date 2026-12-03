@@ -1188,6 +1188,8 @@ fn every_named_function_is_known_and_leaves_the_desk_working() {
         "StartMultiCorder",
         "StartStopMultiCorder",
         "StartSRTOutput",
+        "StartNetOutput",
+        "StartStopNetOutput",
     ];
     for name in NAMES.iter().filter(|n| !writes.contains(n) && **n != "RemoveInput") {
         for value in ["1", "50", "A", ""] {

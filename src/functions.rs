@@ -133,22 +133,22 @@ pub const NAMES: &[&str] = &[
     "StartShowClock",
     "StartCountdown",
     "StartMultiCorder",
+    "StartNetOutput",
     "StartPauseShowClock",
     "StartPlayList",
     "StartRecording",
     "StartSRTOutput",
-    "StartNetOutput",
-    "StartStopNetOutput",
     "StartStopMultiCorder",
+    "StartStopNetOutput",
     "StartStopRecording",
     "StartStopStreaming",
     "StartStreaming",
     "StopCountdown",
     "StopMultiCorder",
+    "StopNetOutput",
     "StopPlayList",
     "StopRecording",
     "StopSRTOutput",
-    "StopNetOutput",
     "StopStreaming",
     "Undo",
     "VirtualSet",
@@ -398,10 +398,13 @@ impl Engine {
             "StopSRTOutput" => self.stop_srt(),
             // Value: NDI, OMT or both ("NDI,OMT") to tick before starting, so
             // a show can be put on the network without the settings. Without
-            // one, what is ticked in the project starts.
+            // one, what is ticked in the project starts. Already sending, it
+            // changes nothing: a tick then would only start at the next start.
             "StartNetOutput" => {
-                self.tick_net_outputs(a.value.as_deref())?;
-                self.start_net()?;
+                if !self.is_net() {
+                    self.tick_net_outputs(a.value.as_deref())?;
+                    self.start_net()?;
+                }
             }
             "StopNetOutput" => self.stop_net(),
             "StartStopNetOutput" => {
