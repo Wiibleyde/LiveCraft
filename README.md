@@ -223,8 +223,8 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents should read [AGE
 
 ## Under the hood
 
-Rust with [egui](https://github.com/emilk/egui) for the window, [wgpu](https://github.com/gfx-rs/wgpu) for
-compositing on the graphics card, [rayon](https://github.com/rayon-rs/rayon) for compositing on the CPU and
+Rust with [egui](https://github.com/emilk/egui) for the window, drawn with [wgpu](https://github.com/gfx-rs/wgpu)
+(OpenGL where wgpu cannot start), wgpu again for compositing on the graphics card, [rayon](https://github.com/rayon-rs/rayon) for compositing on the CPU and
 [cpal](https://github.com/RustAudio/cpal) for sound. FFmpeg runs as a separate process for each source and
 output. See [docs/architecture.md](docs/architecture.md).
 

@@ -58,6 +58,6 @@ $sxy = 0; $sxx = 0
 foreach ($r in $rows) { $sxy += $r.t * $r.mb; $sxx += $r.t * $r.t }
 $slope = 60 * ($n * $sxy - $sx * $sy) / ($n * $sxx - $sx * $sx)
 '{0} samples after {1} s: {2:N1} MB/min (limit {3})' -f $n, $WarmupSeconds, $slope, $LimitMbMin
-if ($behind -gt 0) { "the window was behind another for $behind samples: not a fair measure" }
 if ($slope -gt $LimitMbMin) { exit 1 }
+if ($behind -gt 0) { "the window was behind another for $behind samples: not a fair measure"; exit 2 }
 exit 0
