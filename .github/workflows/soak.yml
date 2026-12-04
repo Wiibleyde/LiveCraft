@@ -28,9 +28,9 @@ jobs:
       - name: Install FFmpeg
         run: |
           # The same dated BtbN release as the live check, and the SHA-256 that release publishes.
-          $release = 'autobuild-2026-11-09-12-42'
-          $name = 'ffmpeg-n9.0.2-48-gd4070a14ce-win64-gpl-shared-9.0.zip'
-          $sha256 = '391c241f4c940dd4cdc082282a2ea54b1b2673d1c14246517fda6d55403c2d11'
+          $release = 'autobuild-2026-12-03-12-48'
+          $name = 'ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip'
+          $sha256 = 'f1e4352a347a840c363accc45c979cbafe9ce45e2bf2ed79aa774db582fd813a'
           $zip = "$env:RUNNER_TEMP/ffmpeg.zip"
           Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/$release/$name" -OutFile $zip
           $got = (Get-FileHash $zip -Algorithm SHA256).Hash
