@@ -25,7 +25,7 @@ pictures and sound are each counted as they arrive (picture n at n / fps, sound 
 and played at a position that runs behind the newest of both by a latency just above the longest
 hold-up lately, so both come out together whatever the sender's muxing. That position and our clock
 are the same `clock::now`; the sound loop steers its drift to it, and the picture shown is the latest
-at or before it. The pictures waiting are capped (160 MiB each); past that the oldest are dropped.
+at or before it. The pictures waiting are capped to the latency held plus half a second of pictures (at most 1 GiB each input); past that the oldest not yet shown are dropped.
 Sound from a microphone, an NDI or OMT sender or a video call guest
 (heard at the pace of the browser receiving the call) runs on that device's clock, not ours: the sound
 loop learns how fast each one runs and takes a frame more or less now and then to match, keeping what

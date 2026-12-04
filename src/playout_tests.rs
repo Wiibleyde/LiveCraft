@@ -1,7 +1,7 @@
 use crate::audio::{FRAMES, fill};
 use crate::clock::Drift;
 use crate::frame::Frame;
-use crate::playout::{MARGIN, MOST, Playout};
+use crate::playout::{LUMP, MARGIN, MOST, Playout, QUEUE_CEILING};
 use crate::sources::{AUDIO_RATE, Ring};
 
 fn picture_n(n: u32) -> Frame {
@@ -207,4 +207,70 @@ fn nothing_is_dropped_under_the_cap() {
     let (mut t, mut m) = (0.0, 0u64);
     arrive(&mut po, &mut m, &mut t, 20.0, 0.1);
     assert_eq!(po.dropped(), 0);
+}
+
+/// Real-time arrivals of 1080p pictures and sound at the longest latency:
+/// the queue holds `MOST` of them and nothing is dropped. Returns the most
+/// bytes queued and the pictures dropped.
+fn steady_1080p(fps: u32) -> (usize, u64) {
+    let mut po = Playout::new(fps, (MOST * 1000.0) as u32);
+    let (mut t, mut m, mut most) = (0.0, 0u64, 0usize);
+    let step = 1.0 / fps as f64;
+    while t < 8.0 {
+        t += step;
+        m += (step * AUDIO_RATE as f64) as u64;
+        po.sound(t, m);
+        po.picture(t, Frame::new(1920, 1080));
+        po.behind(t, 0);
+        most = most.max(po.queued_bytes());
+    }
+    assert!((po.latency() - MOST).abs() < 1e-9, "{}", po.latency());
+    (most, po.dropped())
+}
+
+/// The cap follows the latency held: at the longest one, 1080p at 30 and 60
+/// fps flows without a drop and stays under what the room allows.
+#[test]
+fn nothing_is_dropped_at_the_longest_latency_in_1080p() {
+    let each = 1920 * 1080 * 4;
+    for fps in [30, 60] {
+        let (most, dropped) = steady_1080p(fps);
+        assert_eq!(dropped, 0, "{fps} fps");
+        let room = ((MOST + LUMP) * fps as f64) as usize * each;
+        assert!(most <= room && room < QUEUE_CEILING, "{fps} fps: {most} of {room} bytes");
+        assert!(most >= (MOST * fps as f64) as usize * each, "{fps} fps holds its latency: {most}");
+        println!("{fps} fps 1080p, latency {MOST} s: most {} MB, room {} MB", most >> 20, room >> 20);
+    }
+}
+
+/// A burst past the latency plus a lump is capped at it and counted; the
+/// sound is untouched and the newest pictures stay.
+#[test]
+fn a_burst_past_the_latency_and_a_lump_is_capped_and_counted() {
+    let each = 1920 * 1080 * 4;
+    let mut po = Playout::new(30, (MOST * 1000.0) as u32);
+    let ring = Ring::new(2.5);
+    ring.push(&vec![0.0; AUDIO_RATE * 2]);
+    po.sound(1.0, ring.pushed());
+    let room = ((po.latency() + LUMP) * 30.0) as usize * each;
+    // 5 s of pictures at once.
+    for n in 0..150 {
+        po.picture(1.0, Frame::new(1920, 1080));
+        assert!(po.queued_bytes() <= room, "{} bytes at picture {n}", po.queued_bytes());
+    }
+    assert_eq!(po.room(), room);
+    assert_eq!(po.queued_bytes(), po.queued() * each);
+    assert!(po.dropped() >= 150 - 45, "{} dropped", po.dropped());
+    assert!(po.behind(1.0, 0).is_some(), "the sound position is still there");
+}
+
+/// The room has a floor of a few pictures and a ceiling in bytes.
+#[test]
+fn the_room_has_a_floor_and_a_ceiling() {
+    let mut po = Playout::with_cap(1, 0, QUEUE_CEILING);
+    po.picture(0.0, picture_n(0));
+    assert_eq!(po.room(), 4 * picture_n(0).data.len(), "a few pictures at least");
+    let mut big = Playout::new(60, 1000);
+    big.picture(0.0, Frame::new(3840, 2160));
+    assert_eq!(big.room(), QUEUE_CEILING, "4K at 60 fps meets the ceiling");
 }

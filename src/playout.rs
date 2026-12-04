@@ -35,13 +35,17 @@ const GRACE: f64 = 3.0;
 /// A stream missing this long after the other one began is taken as absent.
 const ABSENT: f64 = 2.0;
 
-/// Most bytes of pictures one input's queue holds: 160 MiB, a little over
-/// 19 pictures of 1080p (0.65 s at 30 fps). The default latency (0.45 s)
-/// plus the usual lump fits; a longer latency or a bigger picture does not,
-/// and then the oldest pictures not yet shown are dropped (the picture shown
-/// stays until `P` reaches the next one, the sound is untouched) rather than
-/// the memory growing to a gigabyte or more over several inputs.
-pub(crate) const QUEUE_BYTES: usize = 160 << 20;
+/// Seconds of pictures kept beyond the latency `L`: room for a lump that
+/// arrives at once, which the queue holds without a drop.
+pub(crate) const LUMP: f64 = 0.5;
+/// Fewest pictures the queue may be held to, whatever the latency and rate.
+const MIN_PICTURES: usize = 4;
+/// The most bytes of pictures one input's queue ever holds: 1 GiB. At the
+/// longest latency (`MOST`, 1 s) plus `LUMP` it is never reached by 1080p at
+/// 60 fps (90 pictures of 8.3 MB, 750 MB); only a bigger picture (4K) or a
+/// higher rate meets it, as there the memory over several inputs matters more
+/// than the lump.
+pub(crate) const QUEUE_CEILING: usize = 1 << 30;
 
 /// Seconds on our clock (`clock::now`), the same for every input and for
 /// the rest of the program.
@@ -112,9 +116,11 @@ pub struct Playout {
     queue: VecDeque<(f64, Arc<Frame>)>,
     /// Bytes of picture data in `queue`.
     bytes: usize,
-    /// `queue` is trimmed from the front above this many bytes.
-    cap: usize,
-    /// Pictures dropped for the cap, in all.
+    /// The queue is never allowed more than this many bytes (`room`).
+    ceiling: usize,
+    /// Bytes of the biggest picture seen: what the byte cap is counted in.
+    size: usize,
+    /// Pictures dropped for the room, in all.
     dropped: u64,
     /// Pictures let go of, to be dropped by whoever called once the lock is
     /// released (`locked`): freeing one is not for a critical section.
@@ -129,10 +135,10 @@ pub struct Playout {
 
 impl Playout {
     pub fn new(fps: u32, buffer_ms: u32) -> Self {
-        Self::with_cap(fps, buffer_ms, QUEUE_BYTES)
+        Self::with_cap(fps, buffer_ms, QUEUE_CEILING)
     }
 
-    pub fn with_cap(fps: u32, buffer_ms: u32, cap: usize) -> Self {
+    pub fn with_cap(fps: u32, buffer_ms: u32, ceiling: usize) -> Self {
         let floor = (buffer_ms as f64 / 1000.0).min(MOST);
         Self {
             fps: fps.max(1) as f64,
@@ -145,7 +151,8 @@ impl Playout {
             at: 0.0,
             queue: VecDeque::new(),
             bytes: 0,
-            cap,
+            ceiling,
+            size: 0,
             dropped: 0,
             dead: Vec::new(),
             shown: None,
@@ -166,7 +173,7 @@ impl Playout {
             changes: self.changes,
             dropped: self.dropped,
             dead,
-            ..Self::with_cap(self.fps as u32, (self.floor * 1000.0) as u32, self.cap)
+            ..Self::with_cap(self.fps as u32, (self.floor * 1000.0) as u32, self.ceiling)
         };
     }
 
@@ -189,6 +196,7 @@ impl Playout {
         self.pictures += 1;
         self.v.note(now, at);
         self.bytes += f.data.len();
+        self.size = self.size.max(f.data.len());
         self.queue.push_back((at, Arc::new(f)));
         self.advance(now);
         self.spare.take()
@@ -197,6 +205,16 @@ impl Playout {
     /// `frames` of sound in all have arrived by `now`.
     pub fn sound(&mut self, now: f64, frames: u64) {
         self.a.note(now, frames as f64 / AUDIO_RATE as f64);
+    }
+
+    /// Most bytes of pictures the queue may hold now: the latency being
+    /// held plus `LUMP`, in pictures of the size and rate seen, never fewer
+    /// than `MIN_PICTURES` nor more than the ceiling. What is over it has
+    /// outrun the position by more than a lump (a burst, or a clock that
+    /// misbehaves) and the oldest not yet shown go.
+    pub fn room(&self) -> usize {
+        let pictures = (((self.l + LUMP) * self.fps).ceil() as usize).max(MIN_PICTURES);
+        pictures.saturating_mul(self.size).min(self.ceiling)
     }
 
     /// The latency now, in seconds.
@@ -293,8 +311,9 @@ impl Playout {
         while self.queue.len() > 1 && self.queue[1].0 <= p {
             gone.extend(self.queue.pop_front().map(|q| q.1));
         }
-        // Over the cap: the oldest still to come go too, two always kept.
-        while self.queue.len() > 2 && self.bytes > self.cap {
+        // Over the room: the oldest still to come go too, two always kept.
+        let room = self.room();
+        while self.queue.len() > 2 && self.bytes > room {
             let Some((_, f)) = self.queue.pop_front() else { break };
             self.bytes -= f.data.len();
             self.dropped += 1;
