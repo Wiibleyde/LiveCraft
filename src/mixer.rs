@@ -752,17 +752,28 @@ impl Engine {
             let dt = now.duration_since(last).as_secs_f32();
             last = now;
             let (watched, everything) = self.watched_by_outputs();
-            let (plan, notes) = {
+            let (plan, notes, moving) = {
                 let mut s = self.state.lock().unwrap();
                 s.advance(now, dt);
                 let notes = std::mem::take(&mut s.notes);
-                (s.plan(now, watched), notes)
+                let moving: HashMap<u64, bool> = s
+                    .project
+                    .inputs
+                    .iter()
+                    .filter(|i| i.kind.is_live_feed() || i.kind.is_file_video())
+                    .map(|i| (i.id, i.kind.is_live_feed()))
+                    .collect();
+                (s.plan(now, watched), notes, moving)
             };
             let fps = plan.snap.fps;
             pace.set_rate(fps);
             let rts: HashMap<u64, Arc<InputRt>> = self.rts.lock().unwrap().clone();
             for (id, rt) in &rts {
                 rt.showing.store(everything || plan.showing.contains(id), Ordering::Relaxed);
+                // A file is expected to send pictures only while it plays,
+                // and once it has opened: reading it from disk may take a while.
+                let watched = moving.get(id).is_some_and(|&live| live || (rt.is_playing() && rt.seq() > 0));
+                rt.watch_signal(watched);
             }
             self.carry_out(&notes, &rts);
             self.watch_timelines(&mut m, &plan.snap, &rts);
