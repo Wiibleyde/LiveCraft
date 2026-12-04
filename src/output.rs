@@ -1929,6 +1929,7 @@ pub(crate) mod tests {
             h: 1080,
             fps: 30,
             kbps: 6000,
+            quality: None,
             audio_kbps: 160,
             audio: AudioPick::MASTER,
         });
