@@ -316,9 +316,13 @@ impl Encoder {
         let tracks = s.audio.count.max(1) as usize;
         let channels = tracks * 2;
         // Sound is opened first: ffmpeg reads an input before opening the next,
-        // and pictures only start once the sound socket is connected.
+        // and pictures only start once the sound socket is connected. Its
+        // format is all given here, so it is not probed: analysing it, ffmpeg
+        // read 4 s of live sound before the first picture, and every output
+        // began with that long a stall.
         let mut cmd = ffmpeg();
-        cmd.args(["-y", "-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
+        cmd.args(["-y", "-probesize", "32"])
+            .args(["-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
             .arg(format!("tcp://127.0.0.1:{port}"))
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
             .arg(format!("{}x{}", s.w, s.h))

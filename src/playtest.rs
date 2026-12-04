@@ -687,6 +687,56 @@ fn replay_marks(dir: &str) -> Result<(), String> {
     steps
 }
 
+/// An output fed from the moment it is started, as the loops feed it, takes
+/// its pictures at once. ffmpeg analyses each input before it opens the next,
+/// and the sound comes first: left to probe the live sound, it read 4 s of it
+/// before the first picture, so every file began with 4 s of one picture and
+/// every stream with its sound 3.5 s late. Waiting for the first picture
+/// before measuring, as the other checks do, hides it: that picture is only
+/// taken once the stall is over.
+fn prompt_start(dir: &str) -> Result<String, String> {
+    let (w, h, fps) = (320, 180, 25);
+    let target = Target::File { path: format!("{dir}/depart.mkv"), split_minutes: 0 };
+    let (label, codec, audio) = ("Départ".to_string(), "libx264".to_string(), AudioPick::MASTER);
+    let encoder =
+        Encoder::start(Spec { label, target, codec, w, h, fps, kbps: 2000, audio_kbps: 128, audio })?;
+    let block = vec![0i16; 2 * 48_000 / fps as usize];
+    let frame_ns = clock::NS / fps as u64;
+    // Long enough for ffmpeg to start and the old stall to end well inside it.
+    let begin = clock::now();
+    for n in 0..7 * fps as u64 {
+        let at = begin + n * frame_ns;
+        sleep(clock::instant(at).saturating_duration_since(Instant::now()));
+        encoder.push_audio(block.clone(), at);
+        encoder.push_video(numbered(n as u32, w, h), at);
+    }
+    let repeated = encoder.repeated.load(Ordering::Relaxed);
+    let dropped = encoder.dropped.load(Ordering::Relaxed);
+    let taken = encoder.pictures().lock().unwrap().first().is_some();
+    let failure = encoder.failure();
+    let closed = encoder.finish(Duration::from_secs(10));
+    if let Some(why) = failure {
+        return Err(format!("la sortie au départ échoue : {why}"));
+    }
+    if !taken {
+        return Err("la sortie au départ ne prend aucune image".into());
+    }
+    // Half a second is what a stream keeps of any stall before cutting it.
+    // Repeats are only counted once the stall is over: one lasting longer
+    // than the feed shows as pictures lost to the full queue instead.
+    let most = (fps / 2) as u64;
+    if repeated > most || dropped > most {
+        return Err(format!(
+            "une sortie démarre figée : {repeated} images répétées ({} ms), {dropped} perdues",
+            repeated * 1000 / fps as u64
+        ));
+    }
+    if !closed {
+        return Err("la sortie au départ se ferme mal".into());
+    }
+    Ok(format!("départ d'une sortie sans attente, {repeated} image(s) répétée(s), {dropped} perdue(s)"))
+}
+
 /// A recording stopped while its pictures come late, as from a busy mixer,
 /// and its sound early, as the sound loop makes each block at the start of
 /// the time it stands for. Cut off at the stop, it had pictures repeated at
@@ -787,17 +837,34 @@ pub fn check(dir: &str) -> Result<String, String> {
         desk.virtual_set(dir)?;
         desk.web_pages()?;
         replay_marks(dir)?;
-        Ok((dvd, stopped_recording(dir)?))
+        let start = prompt_start(dir)?;
+        Ok((dvd, start, stopped_recording(dir)?))
     })();
     desk.engine.shutdown();
-    steps.map(|(dvd, stop)| {
+    steps.map(|(dvd, start, stop)| {
         let card = if crate::decode::CARD.is_some() {
             "carte graphique et repli logiciel"
         } else {
             "carte graphique ignorée (Windows seulement)"
         };
         format!(
-            "marques, reprise, boucle, liste, son, {dvd}, compte à rebours, incrustation, {card}, plateau virtuel, pages web, ralenti malgré les pertes, {stop}"
+            "marques, reprise, boucle, liste, son, {dvd}, compte à rebours, incrustation, {card}, plateau virtuel, pages web, ralenti malgré les pertes, {start}, {stop}"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// `cargo test prompt_start -- --ignored --nocapture`: the start of an
+    /// output alone, without the rest of `--selftest`.
+    #[test]
+    #[ignore = "measure: needs FFmpeg"]
+    fn prompt_start() {
+        let dir = std::env::temp_dir().join(format!("livecraft-depart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = super::prompt_start(&dir.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("{said:?}");
+        said.unwrap();
+    }
 }
