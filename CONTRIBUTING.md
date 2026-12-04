@@ -56,7 +56,9 @@ holds to `soak.csv`, and it fails with a report in `soak.json` on a memory or ha
 frames, dropped pictures or sound, or files that do not last as long as the show. It lasts at most
 two hours, and uses the same fixed control ports (8088 and 8099) as `--selftest`, so run one at a
 time. The [Long run](.github/workflows/soak.yml) workflow runs it weekly on Windows and can be
-started by hand; the report is kept as an artifact.
+started by hand; the report is kept as an artifact. The soak shows no window: on Windows,
+`scripts/window-memory.ps1 -Exe <livecraft.exe> -Project <show>` measures memory with the window in
+front, and fails if it climbs.
 
 If you change the interface, add a test in `src/ui/tests.rs`: they drive the real window and engine
 with real clicks. If you fix a bug, add the test that would have caught it.
