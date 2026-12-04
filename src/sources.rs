@@ -299,6 +299,20 @@ impl InputRt {
         }
     }
 
+    /// How the decoders stand, for the log: exit status, or "still running".
+    pub(crate) fn exit_note(&self) -> String {
+        let mut children = self.children.lock().unwrap();
+        let notes: Vec<String> = children
+            .iter_mut()
+            .map(|c| match c.try_wait() {
+                Ok(Some(status)) => format!("exited, {status}"),
+                Ok(None) => "still running".into(),
+                Err(e) => format!("state unknown: {e}"),
+            })
+            .collect();
+        if notes.is_empty() { "no process".into() } else { notes.join(", ") }
+    }
+
     /// Process ids of the running decoders, for `--selftest` to break them.
     pub(crate) fn child_ids(&self) -> Vec<u32> {
         self.children.lock().unwrap().iter().map(Child::id).collect()
@@ -826,6 +840,47 @@ fn stall_guard(rt: &Arc<InputRt>, over: Arc<AtomicBool>) -> Arc<AtomicBool> {
     stalled
 }
 
+/// Why a session ended, for the log: a restart should never be a mystery.
+fn restart_reason(stalled: bool, got_any: bool, exit: &str) -> String {
+    if stalled {
+        format!("no new picture for {} s (stall guard)", CARD_STALL.as_secs())
+    } else if got_any {
+        format!("the decoder closed its output ({exit})")
+    } else {
+        format!("the decoder ended before any picture ({exit})")
+    }
+}
+
+/// An ffmpeg log line without a passphrase or an address's user and password
+/// in it: ffmpeg names the address it failed on, secrets included.
+fn plain_line(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find("passphrase=") {
+        out.push_str(&rest[..i]);
+        out.push_str("passphrase=***");
+        let tail = &rest[i..];
+        rest = tail.find(['&', ' ', '\'', '"']).map_or("", |j| &tail[j..]);
+    }
+    out.push_str(rest);
+    let mut plain = String::new();
+    let mut rest = out.as_str();
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        plain.push_str(head);
+        let host_end = tail.find(['/', '?', ' ', '\'', '"']).unwrap_or(tail.len());
+        match tail[..host_end].rfind('@') {
+            Some(at) => {
+                plain.push_str("***");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
 /// Where a network input stands between the card and software.
 ///
 /// A stream that shows nothing on the card is tried once in software at once.
@@ -932,6 +987,7 @@ pub(crate) fn run_capture(
         rt.adopt(child);
         let over = Arc::new(AtomicBool::new(false));
         let stalled = session_card.map(|_| stall_guard(rt, over.clone()));
+        let began = Instant::now();
         if let Some(listener) = audio_port {
             let worker = rt.clone();
             thread::spawn(move || {
@@ -962,16 +1018,26 @@ pub(crate) fn run_capture(
             buf = rt.publish(buf).unwrap_or_else(|| Frame::new(w, h));
         }
         over.store(true, Ordering::Relaxed);
+        let exit = rt.exit_note();
         rt.kill_children();
         if rt.stopped() {
             return;
         }
         let stalled = stalled.is_some_and(|s| s.load(Ordering::Relaxed));
         let next = state.after(session_card.is_some(), got_any, stalled);
+        eprintln!(
+            "input restart (start #{}): {} (on card: {}, ran {:.1} s, next: {:?}); last ffmpeg line: {}",
+            rt.launches.load(Ordering::Relaxed),
+            restart_reason(stalled, got_any, &exit),
+            session_card.is_some(),
+            began.elapsed().as_secs_f32(),
+            next,
+            plain_line(&log.lock().unwrap()),
+        );
         if next == Next::Now {
             continue;
         }
-        let why = log.lock().unwrap().clone();
+        let why = plain_line(&log.lock().unwrap());
         rt.set_status(t!("sources.source_lost", reason = why));
         if let Next::After(wait) = next {
             thread::sleep(wait);
@@ -1074,6 +1140,26 @@ mod tests {
         // The stream shows up on the card: back to the normal rhythm.
         assert_eq!(c.after(true, true, false), secs(2));
         assert_eq!(c.after(true, false, false), Next::Now, "a lost stream is checked in software once");
+    }
+
+    #[test]
+    fn the_reason_for_a_restart_is_stated_and_secrets_are_left_out() {
+        assert!(restart_reason(true, true, "x").contains("no new picture"));
+        assert!(restart_reason(false, true, "exited, code 1").contains("exited, code 1"));
+        assert!(restart_reason(false, false, "x").contains("before any picture"));
+        assert_eq!(
+            plain_line("Input from srt://h:9?passphrase=hunter2&latency=120 failed"),
+            "Input from srt://h:9?passphrase=***&latency=120 failed"
+        );
+        assert_eq!(
+            plain_line("srt://h:9?mode=caller&passphrase=abc"),
+            "srt://h:9?mode=caller&passphrase=***"
+        );
+        assert_eq!(
+            plain_line("rtsp://admin:hunter2@10.0.0.5:554/live: 401 Unauthorized"),
+            "rtsp://***@10.0.0.5:554/live: 401 Unauthorized"
+        );
+        assert_eq!(plain_line("http://h/a@b.m3u8 and rtmp://h/app"), "http://h/a@b.m3u8 and rtmp://h/app");
     }
 
     #[test]
