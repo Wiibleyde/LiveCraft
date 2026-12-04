@@ -358,9 +358,23 @@ impl Engine {
         (s.project.out_w, s.project.out_h, s.project.fps)
     }
 
+    /// Whether the graphics card composes: only it scales an output's size as
+    /// it makes the picture. The processor would scale each size over again
+    /// for every output, a cost not measured, so without the card, and while
+    /// it is still opening, the outputs keep the project's size. Their rate
+    /// is not held to this: a division of it only leaves pictures out.
+    fn scales_on_card(&self) -> bool {
+        matches!(*self.compositor.lock().unwrap(), Compositor::Gpu(_))
+    }
+
+    /// The `size` an output is made at: its own on the card, else the project's.
+    fn size_here<'a>(&self, size: &'a str) -> &'a str {
+        if self.scales_on_card() { size } else { "" }
+    }
+
     /// What an output with its own `size` and `rate_div` is made as.
     fn made_as(&self, size: &str, rate_div: u32) -> Format {
-        Format::of(self.format(), size, rate_div)
+        Format::of(self.format(), self.size_here(size), rate_div)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -508,8 +522,13 @@ impl Engine {
         if ready.is_empty() {
             return Err(t!("outputs.no_stream_address").into());
         }
-        let format = self.format();
-        let groups = quality_groups(&ready.iter().map(|c| (*c).clone()).collect::<Vec<_>>(), format)
+        // Each at the size it is made at here, so that a group's format is
+        // what a restart brings back.
+        let wanted: Vec<StreamCfg> = ready
+            .iter()
+            .map(|c| StreamCfg { size: self.size_here(&c.size).to_string(), ..(*c).clone() })
+            .collect();
+        let groups = setup_groups(&wanted, self.format())
             .into_iter()
             .map(|(quality, members)| Group {
                 slot: members[0],
@@ -1007,7 +1026,7 @@ fn start_again(spec: Spec, program: bool, on_card: bool) -> Result<Encoder, Stri
 /// What one stream encoder is made with: destinations whose settings come out
 /// the same share it.
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
-pub(crate) struct Quality {
+pub(crate) struct Setup {
     pub(crate) format: Format,
     pub(crate) codec: String,
     pub(crate) kbps: u32,
@@ -1019,23 +1038,20 @@ pub(crate) struct Quality {
 /// 1's quality takes its settings, size and rate included; the others their
 /// own. Settings that come out the same share an encoder, in the order the
 /// first of them stands.
-pub(crate) fn quality_groups(
-    ready: &[StreamCfg],
-    project: (usize, usize, u32),
-) -> Vec<(Quality, Vec<usize>)> {
+pub(crate) fn setup_groups(ready: &[StreamCfg], project: (usize, usize, u32)) -> Vec<(Setup, Vec<usize>)> {
     // Only what is already known: "automatic" not yet resolved stays itself,
     // and is compared as such, rather than waiting for the tries.
-    quality_groups_with(ready, project, crate::hwenc::resolved_if_known_for)
+    setup_groups_with(ready, project, crate::hwenc::resolved_if_known_for)
 }
 
-/// `quality_groups`, with `resolve` giving the encoder a setting runs as, so
+/// `setup_groups`, with `resolve` giving the encoder a setting runs as, so
 /// that "automatic" and the encoder it comes to share an encode.
-pub(crate) fn quality_groups_with(
+pub(crate) fn setup_groups_with(
     ready: &[StreamCfg],
     project: (usize, usize, u32),
     resolve: impl Fn(&str) -> String,
-) -> Vec<(Quality, Vec<usize>)> {
-    let quality = |c: &StreamCfg| Quality {
+) -> Vec<(Setup, Vec<usize>)> {
+    let quality = |c: &StreamCfg| Setup {
         format: Format::of(project, &c.size, c.rate_div),
         codec: resolve(&c.codec),
         kbps: c.kbps,
@@ -1337,7 +1353,7 @@ mod tests {
     fn stream_destinations_of_the_same_settings_share_one_encoder() {
         let project = (1920, 1080, 50);
         let groups = |list: &[StreamCfg]| -> Vec<Vec<usize>> {
-            quality_groups(list, project).into_iter().map(|(_, members)| members).collect()
+            setup_groups(list, project).into_iter().map(|(_, members)| members).collect()
         };
         // Marked as sharing: destination 1's size and rate go with its quality.
         let marked = [destination("720p", 2, 4000, true), destination("", 1, 9000, true)];
@@ -1354,8 +1370,7 @@ mod tests {
             destination("720p", 1, 4000, false),
         ];
         assert_eq!(groups(&apart), vec![vec![0], vec![1, 2], vec![3]]);
-        let formats: Vec<Format> =
-            quality_groups(&apart, project).into_iter().map(|(q, _)| q.format).collect();
+        let formats: Vec<Format> = setup_groups(&apart, project).into_iter().map(|(q, _)| q.format).collect();
         assert_eq!(
             formats,
             vec![
@@ -1375,10 +1390,34 @@ mod tests {
         let list = [destination("", 1, 6000, true), auto, destination("", 1, 6000, false)];
         let groups = |resolved: &'static str| -> Vec<Vec<usize>> {
             let said = |c: &str| if c == crate::hwenc::AUTO { resolved.to_string() } else { c.to_string() };
-            quality_groups_with(&list, project, said).into_iter().map(|(_, m)| m).collect()
+            setup_groups_with(&list, project, said).into_iter().map(|(_, m)| m).collect()
         };
         assert_eq!(groups("libx264"), vec![vec![0, 1, 2]]);
         assert_eq!(groups("h264_nvenc"), vec![vec![0, 2], vec![1]]);
+    }
+
+    /// Without the card an output keeps the project's size, and takes its
+    /// division of the rate all the same.
+    #[test]
+    fn without_the_card_outputs_keep_the_projects_size_and_their_rate() {
+        let mut project = Project::blank();
+        (project.out_w, project.out_h, project.fps) = (1920, 1080, 50);
+        let engine = Engine::start(project);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while *engine.compositor.lock().unwrap() == Compositor::Starting {
+            assert!(Instant::now() < deadline, "the mixer never chose");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Set at once before it is read: the mixer says its compositor only
+        // when that changes.
+        *engine.compositor.lock().unwrap() = Compositor::Gpu("a card".into());
+        assert_eq!(engine.made_as("720p", 2), Format { w: 1280, h: 720, fps: 25, every: 2 });
+        *engine.compositor.lock().unwrap() = Compositor::Cpu("no card".into());
+        assert_eq!(engine.made_as("720p", 2), Format { w: 1920, h: 1080, fps: 25, every: 2 });
+        assert_eq!(engine.made_as("720p", 1), Format { w: 1920, h: 1080, fps: 50, every: 1 });
+        *engine.compositor.lock().unwrap() = Compositor::Starting;
+        assert_eq!(engine.made_as("360p", 1), Format { w: 1920, h: 1080, fps: 50, every: 1 });
+        engine.shutdown();
     }
 
     fn probe(path: &str) -> (usize, usize, String, u64) {
@@ -1399,7 +1438,10 @@ mod tests {
     /// From a 1080p50 project, a recording at the project's size and another
     /// at 720p and half the rate (what a stream at 720p/25 is made as) are
     /// fed through the real loops and come out, each at its own size and rate.
+    /// A real-time encode, so left out of the plain run: the sums it rests on
+    /// are checked at once in `outsize.rs` and `output.rs`.
     #[test]
+    #[ignore = "needs FFmpeg and about 6 s"]
     fn outputs_come_out_at_their_own_sizes_and_rates() {
         if crate::ffmpeg::located().is_none() {
             eprintln!("skipped: no ffmpeg");
@@ -1415,6 +1457,16 @@ mod tests {
             (r.size, r.rate_div, r.folder) = (size.into(), div, dir.to_string_lossy().into_owned());
         }
         let engine = Engine::start(project);
+        // Its own size is made on the card; without one it is the project's.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while *engine.compositor.lock().unwrap() == Compositor::Starting {
+            assert!(Instant::now() < deadline, "the mixer never chose");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let small_size = match *engine.compositor.lock().unwrap() {
+            Compositor::Gpu(_) => (1280, 720),
+            _ => (1920, 1080),
+        };
         let first = engine.start_recording(&dir.to_string_lossy()).expect("recording starts");
         thread::sleep(Duration::from_secs(6));
         // What LiveCraft handed to each encoder: pushes taken into its queue
@@ -1431,7 +1483,7 @@ mod tests {
         let second = first.replace("-1.mp4", "-2.mp4");
         let (full, small) = (probe(&first), probe(&second));
         assert_eq!((full.0, full.1, full.2.as_str()), (1920, 1080, "50/1"), "{full:?}");
-        assert_eq!((small.0, small.1, small.2.as_str()), (1280, 720, "25/1"), "{small:?}");
+        assert_eq!((small.0, small.1, small.2.as_str()), (small_size.0, small_size.1, "25/1"), "{small:?}");
         // Dropping evenly: of the ticks fed, the 25 fps output took every
         // second one. The two counts are read a moment apart, so a tick or
         // two may fall between them.
