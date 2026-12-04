@@ -194,8 +194,8 @@ pub fn sources() -> Result<Vec<String>, String> {
 fn address_of(name: &str, wait: Duration) -> Option<String> {
     let deadline = Instant::now() + wait;
     loop {
-        // The lock is taken only for each look, so the source list in the
-        // window is never held up by this wait.
+        // The lock is taken for each look, not for the whole wait, so the
+        // source list in the window waits at most for one look.
         if let Some(found) = pick_address(&seen().ok()?, name) {
             return Some(found);
         }
@@ -405,9 +405,14 @@ mod tests {
     #[test]
     fn a_receiver_made_before_the_source_list_is_opened_connects() {
         if api().is_err() {
-            eprintln!("skipped: no NDI runtime on this computer");
+            eprintln!("ignoré : pas de runtime NDI sur cet ordinateur");
             return;
         }
+        // The runtime lists local sources as "COMPUTER (name)".
+        let Ok(host) = std::env::var("COMPUTERNAME").map(|h| h.to_uppercase()) else {
+            eprintln!("ignoré : nom de l'ordinateur inconnu");
+            return;
+        };
         let name = format!("LiveCraft test {}", std::process::id());
         let mut sender = Sender::new(&name).unwrap();
         let picture = Frame::solid(64, 36, [200, 40, 40]);
@@ -421,8 +426,6 @@ mod tests {
                 }
             })
         };
-        // The runtime lists local sources as "COMPUTER (name)".
-        let host = std::env::var("COMPUTERNAME").unwrap_or_default().to_uppercase();
         let full = format!("{host} ({name})");
         let started = Instant::now();
         let mut receiver = Receiver::new(&full).unwrap();
@@ -438,10 +441,7 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         feeding.join().unwrap();
         assert_eq!(got, Some((64, 36)), "no picture from {full} in 15 s");
-        let address = address_of(&full, Duration::ZERO);
-        assert!(address.is_some(), "the finder lists {full} with an address");
-        eprintln!("{full} at {}", address.unwrap());
-        eprintln!("first picture after {:.1} s", started.elapsed().as_secs_f64());
+        assert!(address_of(&full, Duration::ZERO).is_some(), "the finder lists {full} with an address");
     }
 
     #[test]
