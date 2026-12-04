@@ -307,6 +307,13 @@ impl Engine {
             flag(s.playlist_on),
             flag(self.is_multi()),
         ));
+        let net = self.net_running();
+        x.push_str(&format!(
+            "<netOutput ndi=\"{}\" omt=\"{}\">{}</netOutput>",
+            flag(net.contains(&crate::netvideo::Net::Ndi)),
+            flag(net.contains(&crate::netvideo::Net::Omt)),
+            flag(!net.is_empty()),
+        ));
         x.push_str("</vmix>");
         x
     }
