@@ -1303,7 +1303,8 @@ pub struct Script {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ScriptLanguage {
     #[default]
-    Lines,
+    #[serde(rename = "Lines")]
+    LineFormat,
     Rhai,
 }
 
