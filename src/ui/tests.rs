@@ -32,6 +32,12 @@ fn small_project() -> Project {
     p
 }
 
+/// How long a test waits for something other threads do. It is the limit of a
+/// failure, not an expected time: a machine busy with builds and other tests
+/// can take several seconds for what takes milliseconds alone, and a wait
+/// ends the moment its condition holds.
+const LIMIT: Duration = Duration::from_secs(30);
+
 fn click(h: &mut Harness<'static, App>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
@@ -48,7 +54,7 @@ fn wait(h: &mut Harness<'static, App>, ms: u64) {
 
 /// Live threads take their time, more so with many tests running at once.
 fn wait_for_air(h: &mut Harness<'static, App>, target: Option<u64>, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while h.state().with(|s| s.project.program != target || s.trans.is_some()) {
         assert!(Instant::now() < deadline, "{what} n'est pas arrivé au direct");
         wait(h, 20);
@@ -476,7 +482,7 @@ fn the_settings_show_and_switch_what_composes_the_picture() {
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 0;
     let engine = h.state().engine.clone();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LIMIT;
     while *engine.compositor.lock().unwrap() == Compositor::Starting {
         assert!(Instant::now() < deadline, "the mixer never chose");
         wait(&mut h, 20);
@@ -489,7 +495,7 @@ fn the_settings_show_and_switch_what_composes_the_picture() {
 
     click(&mut h, "Composer sur la carte graphique");
     assert!(!engine.use_gpu.load(Ordering::Relaxed));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while *engine.compositor.lock().unwrap() != Compositor::Cpu("choisi dans les réglages".into()) {
         assert!(Instant::now() < deadline, "still {:?}", engine.compositor.lock().unwrap());
         wait(&mut h, 20);
@@ -498,20 +504,20 @@ fn the_settings_show_and_switch_what_composes_the_picture() {
     assert!(h.query_by_label_contains("Sur le processeur : choisi dans les réglages").is_some());
     let seq = engine.program_seq.load(Ordering::Acquire);
     click(&mut h, "Coupe");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while engine.program_seq.load(Ordering::Acquire) == seq {
         assert!(Instant::now() < deadline, "no output after the switch");
         wait(&mut h, 20);
     }
 
     click(&mut h, "Composer sur la carte graphique");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while *engine.compositor.lock().unwrap() == Compositor::Cpu("choisi dans les réglages".into()) {
         assert!(Instant::now() < deadline, "ticking it again changes nothing");
         wait(&mut h, 20);
     }
     // The card again, or why not.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LIMIT;
     while *engine.compositor.lock().unwrap() == Compositor::Starting {
         assert!(Instant::now() < deadline, "the card never opened again");
         wait(&mut h, 20);
@@ -624,6 +630,12 @@ fn an_ndi_or_omt_input_comes_from_the_menu_and_asks_for_its_source() {
     let before = project(&h).inputs.len();
     click(&mut h, "Ajouter une entrée");
     click(&mut h, "OMT");
+    // The list of sources arrives from another thread and moves the button
+    // below it: click once it has.
+    settle(&mut h, "la recherche des sources doit finir", |h| {
+        h.query_by_label("Recherche des sources…").is_none()
+            && h.query_by_label("Autre source OMT…").is_some()
+    });
     click(&mut h, "Autre source OMT…");
     let p = project(&h);
     assert_eq!(p.inputs.len(), before + 1);
@@ -632,7 +644,7 @@ fn an_ndi_or_omt_input_comes_from_the_menu_and_asks_for_its_source() {
     assert_eq!(h.state().editing, Some(added.id), "ses réglages s'ouvrent pour choisir la source");
     h.get_by_label("Nom exact");
     let rt = h.state().engine.rt(added.id).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !rt.status().is_some_and(|s| s.contains("Choisissez une source OMT")) {
         assert!(Instant::now() < deadline, "la carte doit dire quoi faire : {:?}", rt.status());
         wait(&mut h, 20);
@@ -642,6 +654,7 @@ fn an_ndi_or_omt_input_comes_from_the_menu_and_asks_for_its_source() {
 
 #[test]
 fn network_outputs_start_and_stop_from_the_settings() {
+    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
@@ -673,6 +686,14 @@ fn network_outputs_start_and_stop_from_the_settings() {
     end(h);
 }
 
+/// Senders being stopped are waited for by every start, whichever test made
+/// them: the tests that start network outputs take turns, or one test's
+/// teardown eats into another's wait.
+fn one_net_output_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A project whose NDI and OMT senders carry a name no other test run on this
 /// machine uses (process id and counter), as a name is taken machine-wide.
 fn project_with_unique_net_names() -> Project {
@@ -688,6 +709,7 @@ fn project_with_unique_net_names() -> Project {
 /// and the new one must not fail on its name ("nom déjà pris").
 #[test]
 fn a_network_output_starts_again_right_after_it_stops() {
+    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
@@ -707,7 +729,11 @@ fn a_network_output_starts_again_right_after_it_stops() {
     }
     for round in 0..4 {
         click(&mut h, "Démarrer NDI / OMT");
-        assert!(engine.is_net(), "tour {round} : le démarrage doit réussir juste après l'arrêt");
+        assert!(
+            engine.is_net(),
+            "tour {round} : le démarrage doit réussir juste après l'arrêt : {}",
+            said(&h)
+        );
         click(&mut h, "Arrêter NDI / OMT");
         assert!(!engine.is_net());
     }
@@ -751,7 +777,7 @@ fn a_test_desk_never_writes_the_persons_session() {
     h.state_mut().session_file = Some(file.clone());
     h.state_mut().last_autosave = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
     h.run_steps(2);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LIMIT;
     while !file.exists() {
         assert!(Instant::now() < deadline, "the autosave writes where it is told");
         sleep(Duration::from_millis(20));
@@ -939,11 +965,7 @@ fn a_dropped_project_asks_first_and_respects_the_padlock() {
 }
 
 /// Long enough for a window under test to take what it is handed.
-const PATIENT: instance::Timing = instance::Timing {
-    window: Duration::from_secs(5),
-    patience: Duration::from_secs(5),
-    startup: Duration::from_secs(5),
-};
+const PATIENT: instance::Timing = instance::Timing { window: LIMIT, patience: LIMIT, startup: LIMIT };
 
 /// Starts LiveCraft again while `h` is the window open, as a double-click
 /// does: true once that start handed its request over and ended.
@@ -1047,7 +1069,7 @@ fn second_window(tag: &str) -> (Harness<'static, App>, instance::First, std::pat
 /// and again.
 fn other_window_closes(h: &mut Harness<'static, App>, first: instance::First) {
     drop(first);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LIMIT;
     while h.state().first.is_none() && Instant::now() < deadline {
         h.state_mut().second.as_mut().unwrap().second.ask_now();
         h.run_steps(1);
@@ -1066,7 +1088,7 @@ fn said(h: &Harness<'static, App>) -> String {
 /// last save is copied aside first, never silently overwritten.
 #[test]
 fn a_second_window_keeps_its_desk_and_sets_the_other_ones_session_aside() {
-    let (mut h, first, session) = second_window("aside");
+    let (mut h, first, session) = second_window("second-aside");
     click(&mut h, "Entrée CAM 2");
     other_window_closes(&mut h, first);
     assert!(!shows(&h, "Caméra de l'autre"), "never replaced by the other one's");
@@ -1078,11 +1100,19 @@ fn a_second_window_keeps_its_desk_and_sets_the_other_ones_session_aside() {
         .filter(|p| p != &session && p.extension().is_some_and(|e| e == "json"))
         .collect();
     assert_eq!(aside.len(), 1, "{aside:?}");
-    assert_eq!(
-        std::fs::read(&aside[0]).unwrap(),
-        std::fs::read(&session).unwrap(),
-        "a copy of what it saved"
-    );
+    // The window may be saving the session as it is read (written beside it,
+    // then swapped in): look again until the file is there.
+    let deadline = Instant::now() + LIMIT;
+    let saved_now = loop {
+        match std::fs::read(&session) {
+            Ok(bytes) => break bytes,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "the session is not readable: {e}");
+                sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    assert_eq!(std::fs::read(&aside[0]).unwrap(), saved_now, "a copy of what it saved");
     let name = aside[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(said(&h).contains(&name), "says where: {}", said(&h));
     end(h);
@@ -1149,7 +1179,7 @@ fn turning_off_the_card_moves_running_streams_to_software_only() {
     let mut h = desk(p);
     let engine = h.state().engine.clone();
     let on_card = |e: &Engine| e.rt(40).unwrap().hardware.load(Ordering::Relaxed);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !on_card(&engine) {
         assert!(Instant::now() < deadline, "a stream starts on the card");
         wait(&mut h, 20);
@@ -1161,13 +1191,16 @@ fn turning_off_the_card_moves_running_streams_to_software_only() {
 
     click(&mut h, "Décodage par la carte graphique");
     assert!(!project(&h).hardware_decoding, "saved with the project");
-    wait(&mut h, 300);
-    assert!(!on_card(&engine), "the running stream must restart in software");
+    let deadline = Instant::now() + LIMIT;
+    while on_card(&engine) {
+        assert!(Instant::now() < deadline, "the running stream must restart in software");
+        wait(&mut h, 20);
+    }
     assert!(Arc::ptr_eq(&clock, &engine.rt(14).unwrap()), "a clock has nothing to decode and must not blink");
 
     click(&mut h, "Décodage par la carte graphique");
     assert!(project(&h).hardware_decoding);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !on_card(&engine) {
         assert!(Instant::now() < deadline, "back on the card");
         wait(&mut h, 20);
@@ -1378,7 +1411,7 @@ fn a_virtual_set_is_made_from_the_menu_and_its_camera_glides_between_presets() {
     h.run_steps(2);
 
     click(&mut h, "Entrée Plateau virtuel");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     // Wide shot: the presenter stands in the middle, the decor beside her.
     while preview_red_at(&h, 0.5, 0.5) != Some(true) {
         assert!(Instant::now() < deadline, "the set never reached the preview");
@@ -1391,7 +1424,7 @@ fn a_virtual_set_is_made_from_the_menu_and_its_camera_glides_between_presets() {
     assert!(moving, "the camera moves rather than cuts");
     let kind = project(&h).inputs.iter().find(|i| i.id == set).unwrap().kind.clone();
     assert!(matches!(kind, Kind::VirtualSet { camera: 2, .. }));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while h.state().with(|s| s.set_moves.contains_key(&set)) || preview_red_at(&h, 0.1, 0.5) != Some(true) {
         assert!(Instant::now() < deadline, "the close-up never arrived");
         wait(&mut h, 20);
@@ -1561,13 +1594,7 @@ fn about_tells_the_version_and_turns_the_check_off() {
     // The test app's browser does nothing and its check never reaches the network.
     click(&mut h, "Ouvrir la page de cette version");
     click(&mut h, "Vérifier maintenant");
-    for _ in 0..100 {
-        h.run_steps(2);
-        if h.state().update_checking == updates::Checking::Idle {
-            break;
-        }
-        sleep(Duration::from_millis(20));
-    }
+    settle(&mut h, "the check ends", |h| h.state().update_checking == updates::Checking::Idle);
     assert_eq!(h.state().update_checking, updates::Checking::Idle);
     assert_eq!(h.state().saved.updates.found, None, "the stand-in found nothing");
     assert!(h.state().saved.updates.check);
@@ -1592,7 +1619,7 @@ fn click_shown(h: &mut Harness<'static, App>, label: &str) {
 }
 
 fn settle(h: &mut Harness<'static, App>, what: &str, ok: impl Fn(&Harness<'static, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !ok(h) {
         assert!(Instant::now() < deadline, "{what}");
         wait(h, 40);

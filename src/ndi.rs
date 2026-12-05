@@ -438,10 +438,11 @@ mod tests {
                 }
             });
         }
+        let address = address_of(&full, Duration::from_secs(15));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         feeding.join().unwrap();
         assert_eq!(got, Some((64, 36)), "no picture from {full} in 15 s");
-        assert!(address_of(&full, Duration::ZERO).is_some(), "the finder lists {full} with an address");
+        assert!(address.is_some(), "the finder lists {full} with an address");
     }
 
     #[test]

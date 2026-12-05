@@ -210,6 +210,15 @@ fn distance(cpu: &Frame, gpu: &Frame, step: u8) -> (f64, f64, u8) {
     (off as f64 / n, sum as f64 / (n * 4.0), worst)
 }
 
+/// Why the shared card was given up, if it was: a picture that came back black
+/// is then no difference in drawing, and the failure must say so.
+fn card_given_up() -> String {
+    match gpu::Painter::open(true) {
+        Err(why) => format!(" (la carte a été abandonnée : {why})"),
+        Ok(_) => String::new(),
+    }
+}
+
 /// The card rounds where the processor truncates, a step per blend at most,
 /// so a few steps where blends stack up; an edge a hair's breadth from a
 /// pixel centre may fall either way. Anything more is a real difference.
@@ -218,7 +227,8 @@ fn assert_close(what: &str, cpu: &Frame, gpu: &Frame) {
     let pct = off * 100.0;
     assert!(
         off < 0.001 && mean < 0.5,
-        "{what} : {pct:.3} % des pixels diffèrent, écart moyen {mean:.3}, pire {worst}"
+        "{what} : {pct:.3} % des pixels diffèrent, écart moyen {mean:.3}, pire {worst}{}",
+        card_given_up()
     );
 }
 
@@ -461,8 +471,26 @@ fn pictures_of_several_sizes_on_their_way_back_each_arrive() {
     p.finish_readback(red, &mut fr);
     p.finish_readback(blue, &mut fb);
     assert_eq!(p.failed(), None);
-    assert!((fr.w, fr.h) == (48, 27) && fr.data.chunks(4).all(|px| px == [200, 0, 0, 255]));
-    assert!((fb.w, fb.h) == (64, 36) && fb.data.chunks(4).all(|px| px == [0, 0, 200, 255]));
+    let wrong =
+        |f: &Frame, rgb: [u8; 3]| f.data.chunks(4).filter(|px| px != &[rgb[0], rgb[1], rgb[2], 255]).count();
+    assert!(
+        (fr.w, fr.h) == (48, 27) && wrong(&fr, [200, 0, 0]) == 0,
+        "rouge : {}x{}, {} pixels faux sur {}, le premier {:?}",
+        fr.w,
+        fr.h,
+        wrong(&fr, [200, 0, 0]),
+        fr.w * fr.h,
+        &fr.data[..4]
+    );
+    assert!(
+        (fb.w, fb.h) == (64, 36) && wrong(&fb, [0, 0, 200]) == 0,
+        "bleu : {}x{}, {} pixels faux sur {}, le premier {:?}",
+        fb.w,
+        fb.h,
+        wrong(&fb, [0, 0, 200]),
+        fb.w * fb.h,
+        &fb.data[..4]
+    );
 }
 
 /// Idle pictures and upload buffers are let go beyond the card's budget: a
