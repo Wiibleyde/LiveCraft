@@ -11,7 +11,7 @@ use crate::model::*;
 use crate::nv12::{self, Nv12};
 use crate::output::Encoder;
 use crate::sets;
-use crate::sources::InputRt;
+use crate::sources::{InputPicture, InputRt};
 use crate::text;
 use crate::transitions;
 use std::collections::hash_map::DefaultHasher;
@@ -288,6 +288,13 @@ impl Mixer {
         }
     }
 
+    /// Tells the inputs whether the card is composing right now: only once it
+    /// has opened (not while it is still starting, nor once refused or lost),
+    /// as that is when NV12 pictures are of use. Running inputs follow.
+    fn tell_inputs(&self, rts: impl IntoIterator<Item = Arc<InputRt>>) {
+        crate::sources::composing_on_card(self.gpu.is_some(), rts);
+    }
+
     /// Leaves a card that has been given up, at once: what is still to be
     /// made in this tick is made by the processor, and the next tick says why.
     fn leave_failed_card(&mut self) -> bool {
@@ -471,7 +478,11 @@ impl Mixer {
             Kind::Scene => None,
             Kind::Mix { output, .. } => output.and_then(|o| self.small_picture(o, c, depth + 1, size)),
             Kind::VirtualSet { .. } => self.small_set_picture(id, c, depth, size),
-            _ => c.rts.get(&id).and_then(|r| r.latest()).map(|f| Arc::new(f.thumbnail(w, h))),
+            _ => c.rts.get(&id).and_then(|r| r.latest_picture()).map(|p| match p {
+                InputPicture::Rgba(f) => Arc::new(f.thumbnail(w, h)),
+                // Only the pixels the card looks at are converted.
+                InputPicture::Nv12(n) => Arc::new(n.thumbnail(w, h)),
+            }),
         };
         if let (true, Some(src)) = (input.needs_processing(), &base) {
             let fill = input
@@ -520,7 +531,12 @@ impl<P: Painter> Pictures<P> {
             Kind::Scene => None,
             Kind::Mix { output, .. } => self.mix_picture(p, id, output, c, depth),
             Kind::VirtualSet { .. } => self.set_picture(p, id, c, depth),
-            _ => c.rts.get(&id).and_then(|r| r.latest()).map(|f| p.source(f)),
+            _ => c.rts.get(&id).and_then(|r| r.latest_picture().map(|pic| (r, pic))).map(
+                |(r, pic)| match pic {
+                    InputPicture::Rgba(f) => p.source(f),
+                    InputPicture::Nv12(n) => p.source_nv12(n.clone(), &|| r.rgba_of(&n)),
+                },
+            ),
         };
         if input.needs_processing()
             && let Some(src) = &base
@@ -845,6 +861,8 @@ impl Engine {
             if let Some(now_using) = m.choose_painter(wanted, gpu::Painter::open_soon) {
                 *self.compositor.lock().unwrap() = now_using;
             }
+            // Decoders started from now on pipe what this compositor works on.
+            m.tell_inputs(rts.values().cloned());
             let c = Ctx { plan: &plan, rts: &rts };
             let t0 = Instant::now();
             // Before composing, so a delay shown on air is of this very tick.
@@ -1285,6 +1303,31 @@ mod gpu_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The inputs pipe NV12 only while the card composes: not while it is
+    /// still starting (wanted, not refused yet, no painter), which
+    /// `wanted && !gpu_refused` would call composing.
+    #[test]
+    fn inputs_are_told_the_card_composes_only_once_it_does() {
+        let rt = InputRt::new(false, true);
+        let mut m = Mixer::default();
+        rt.on_card.store(true, Ordering::Relaxed);
+        // The card is still opening: wanted, not refused, no painter yet.
+        assert!(m.choose_painter(true, || None).is_some_and(|c| matches!(c, Compositor::Starting)));
+        assert!(!m.gpu_refused && m.gpu.is_none());
+        m.tell_inputs([rt.clone()]);
+        assert!(!rt.on_card.load(Ordering::Relaxed), "starting is not composing");
+        // Refused: still not.
+        rt.on_card.store(true, Ordering::Relaxed);
+        m.choose_painter(true, || Some(Err("no card".into())));
+        m.tell_inputs([rt.clone()]);
+        assert!(!rt.on_card.load(Ordering::Relaxed), "refused is not composing");
+        // Switched off, the same.
+        rt.on_card.store(true, Ordering::Relaxed);
+        m.choose_painter(false, || None);
+        m.tell_inputs([rt.clone()]);
+        assert!(!rt.on_card.load(Ordering::Relaxed));
+    }
 
     fn ctx_fixture() -> (Plan, HashMap<u64, Arc<InputRt>>) {
         let mut p = Project::blank();

@@ -8,7 +8,9 @@
 //! sound it plays at `P` through `Drift`.
 
 use crate::frame::Frame;
+use crate::nv12::Nv12;
 use crate::sources::AUDIO_RATE;
+use crate::sources::InputPicture;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -113,7 +115,7 @@ pub struct Playout {
     l: f64,
     p: Option<f64>,
     at: f64,
-    queue: VecDeque<(f64, Arc<Frame>)>,
+    queue: VecDeque<(f64, InputPicture)>,
     /// Bytes of picture data in `queue`.
     bytes: usize,
     /// The queue is never allowed more than this many bytes (`room`).
@@ -124,11 +126,12 @@ pub struct Playout {
     dropped: u64,
     /// Pictures let go of, to be dropped by whoever called once the lock is
     /// released (`locked`): freeing one is not for a critical section.
-    dead: Vec<Arc<Frame>>,
+    dead: Vec<InputPicture>,
     /// The picture at `P`, kept through a restart of the decoder.
-    shown: Option<Arc<Frame>>,
+    shown: Option<InputPicture>,
     changes: u64,
     spare: Option<Frame>,
+    spare_nv12: Option<Nv12>,
     /// `P` is waiting for a longer latency to come about.
     waiting: bool,
 }
@@ -158,6 +161,7 @@ impl Playout {
             shown: None,
             changes: 0,
             spare: None,
+            spare_nv12: None,
             waiting: false,
         }
     }
@@ -192,14 +196,26 @@ impl Playout {
 
     /// The next picture arrived at `now` (seconds). Returns a buffer to reuse.
     pub fn picture(&mut self, now: f64, f: Frame) -> Option<Frame> {
+        self.push(now, InputPicture::Rgba(Arc::new(f)));
+        self.spare.take()
+    }
+
+    /// `picture` for one the decoder piped as NV12.
+    pub fn picture_nv12(&mut self, now: f64, n: Nv12) -> Option<Nv12> {
+        self.push(now, InputPicture::Nv12(Arc::new(n)));
+        self.spare_nv12.take()
+    }
+
+    fn push(&mut self, now: f64, pic: InputPicture) {
         let at = self.pictures as f64 / self.fps;
         self.pictures += 1;
         self.v.note(now, at);
-        self.bytes += f.data.len();
-        self.size = self.size.max(f.data.len());
-        self.queue.push_back((at, Arc::new(f)));
+        // Counted in what each really takes: RGBA is 4 bytes a pixel, NV12 1.5.
+        let bytes = pic.bytes();
+        self.bytes += bytes;
+        self.size = self.size.max(bytes);
+        self.queue.push_back((at, pic));
         self.advance(now);
-        self.spare.take()
     }
 
     /// `frames` of sound in all have arrived by `now`.
@@ -260,7 +276,7 @@ impl Playout {
         self.changes
     }
 
-    pub fn shown(&mut self, now: f64) -> Option<Arc<Frame>> {
+    pub fn shown(&mut self, now: f64) -> Option<InputPicture> {
         self.advance(now);
         self.shown.clone()
     }
@@ -327,7 +343,7 @@ impl Playout {
         while self.queue.len() > 1 && self.queue[1].0 <= p {
             // Counted out as it goes, or the room loop below still counts it.
             if let Some((_, f)) = self.queue.pop_front() {
-                self.bytes -= f.data.len();
+                self.bytes -= f.bytes();
                 gone.push(f);
             }
         }
@@ -335,25 +351,28 @@ impl Playout {
         let room = self.room();
         while self.queue.len() > 2 && self.bytes > room {
             let Some((_, f)) = self.queue.pop_front() else { break };
-            self.bytes -= f.data.len();
+            self.bytes -= f.bytes();
             self.dropped += 1;
             self.dead.push(f);
         }
         if let Some(front) = self.queue.front().filter(|q| q.0 <= p)
-            && !self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &front.1))
+            && !self.shown.as_ref().is_some_and(|s| s.same(&front.1))
         {
             self.shown = Some(front.1.clone());
             self.changes += 1;
         }
         // Reused only once nothing shows it: the mixer may still hold it.
         for g in gone {
-            if self.spare.is_some() {
-                self.dead.push(g);
-            } else {
-                match Arc::try_unwrap(g) {
+            match g {
+                InputPicture::Rgba(a) if self.spare.is_none() => match Arc::try_unwrap(a) {
                     Ok(f) => self.spare = Some(f),
-                    Err(g) => self.dead.push(g),
-                }
+                    Err(a) => self.dead.push(InputPicture::Rgba(a)),
+                },
+                InputPicture::Nv12(a) if self.spare_nv12.is_none() => match Arc::try_unwrap(a) {
+                    Ok(n) => self.spare_nv12 = Some(n),
+                    Err(a) => self.dead.push(InputPicture::Nv12(a)),
+                },
+                g => self.dead.push(g),
             }
         }
     }

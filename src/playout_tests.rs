@@ -1,8 +1,9 @@
 use crate::audio::{FRAMES, fill};
 use crate::clock::Drift;
 use crate::frame::Frame;
+use crate::nv12::Nv12;
 use crate::playout::{LUMP, MARGIN, MOST, Playout, QUEUE_CEILING};
-use crate::sources::{AUDIO_RATE, Ring};
+use crate::sources::{AUDIO_RATE, InputPicture, Ring};
 
 fn picture_n(n: u32) -> Frame {
     let mut f = Frame::new(8, 8);
@@ -10,7 +11,8 @@ fn picture_n(n: u32) -> Frame {
     f
 }
 
-fn number(f: &Frame) -> u32 {
+fn number(f: &InputPicture) -> u32 {
+    let InputPicture::Rgba(f) = f else { panic!("not RGBA") };
     u32::from_le_bytes(f.data[..4].try_into().unwrap())
 }
 
@@ -357,4 +359,33 @@ fn pictures_passed_are_not_counted_against_the_room() {
         po.behind(t, 0);
     }
     assert_eq!(po.dropped(), 0, "nothing that was to come is dropped");
+}
+
+/// NV12 pictures are queued, counted and shown as what they are: 1.5 bytes a
+/// pixel, so the same room holds more of them than RGBA ones, and the buffer
+/// of one let go of comes back to be filled again.
+#[test]
+fn nv12_pictures_are_counted_in_their_own_bytes_and_shown_as_nv12() {
+    let (w, h) = (64, 36);
+    let mut po = Playout::new(10, 0);
+    let mut reused = 0;
+    for n in 0..40u32 {
+        let mut p = Nv12::new(w, h);
+        p.data[..4].copy_from_slice(&n.to_le_bytes());
+        let t = n as f64 / 10.0;
+        reused += po.picture_nv12(t, p).is_some() as u32;
+        po.sound(t, (t * AUDIO_RATE as f64) as u64);
+        assert_eq!(po.queued_bytes(), po.queued() * (w * h * 3 / 2), "{n}");
+    }
+    let Some(InputPicture::Nv12(shown)) = po.shown(4.0) else { panic!("no NV12 picture shown") };
+    let n = u32::from_le_bytes(shown.data[..4].try_into().unwrap());
+    assert!((1..=39).contains(&n), "{n}");
+    assert!(reused > 0, "a buffer is given back");
+    // The room is counted in pictures of the size seen: a third of what RGBA
+    // pictures of the same size would need in bytes.
+    let mut rgba = Playout::new(10, 0);
+    rgba.picture(0.0, Frame::new(w, h));
+    let mut nv = Playout::new(10, 0);
+    nv.picture_nv12(0.0, Nv12::new(w, h));
+    assert_eq!(rgba.room() * 3, nv.room() * 8);
 }
