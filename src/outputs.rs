@@ -1096,6 +1096,11 @@ mod reconnect_tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
 
+    /// How long a test waits for something other threads or ffmpeg do: the
+    /// limit of a failure, not an expected time (the same as `LIMIT` in
+    /// `ui/tests.rs`). A wait ends the moment its condition holds.
+    const LIMIT: Duration = Duration::from_secs(30);
+
     #[test]
     fn restarts_wait_2_then_5_then_10_seconds_for_ever() {
         let secs: Vec<u64> = (1..=6).map(|n| backoff(n).as_secs()).collect();
@@ -1472,7 +1477,7 @@ mod reconnect_tests {
         };
         let engine = streaming_engine(port);
         engine.start_streaming().expect("starts");
-        let got = wait_for(Duration::from_secs(20), || size(&first) > 20_000);
+        let got = wait_for(LIMIT, || size(&first) > 20_000);
         assert!(got.is_some(), "never published: {}", report(&engine, &first));
         assert_eq!(engine.stream_state(), StreamState::Streaming);
 
@@ -1489,19 +1494,17 @@ mod reconnect_tests {
         assert!(seen_reconnecting, "never showed reconnecting");
         assert!(engine.xml_state().contains("<streaming>True</streaming><streamingState>reconnecting"));
         let mut rx2 = receiver(port, &second).expect("ffmpeg ran a moment ago");
-        let took = wait_for(Duration::from_secs(40), || {
+        let took = wait_for(LIMIT, || {
             always_wanted &= engine.is_streaming();
             size(&second) > 20_000
         });
-        let took = took.expect("not republished within 40 s");
+        let took = took.expect("not republished in time");
         eprintln!("republished {:.1} s after the receiver returned", took.as_secs_f64());
         // A restart just refused waits its 5 s, or the 10 s of a third try, before the
         // next one; then the encoder takes a few seconds to start and publish.
         assert!(took < Duration::from_secs(20), "took {took:?}");
         assert!(always_wanted, "streaming was not wanted at some point");
-        assert!(
-            wait_for(Duration::from_secs(10), || engine.stream_state() == StreamState::Streaming).is_some()
-        );
+        assert!(wait_for(LIMIT, || engine.stream_state() == StreamState::Streaming).is_some());
         engine.stop_streaming();
         assert_eq!(engine.stream_state(), StreamState::Off);
         engine.shutdown();
@@ -1522,17 +1525,11 @@ mod reconnect_tests {
         };
         let engine = streaming_engine(port);
         engine.start_streaming().expect("starts");
-        let got = wait_for(Duration::from_secs(20), || size(&first) > 20_000);
+        let got = wait_for(LIMIT, || size(&first) > 20_000);
         assert!(got.is_some(), "never published: {}", report(&engine, &first));
         rx.kill().unwrap();
         let _ = rx.wait();
-        assert!(
-            wait_for(Duration::from_secs(10), || matches!(
-                engine.stream_state(),
-                StreamState::Reconnecting(_)
-            ))
-            .is_some()
-        );
+        assert!(wait_for(LIMIT, || matches!(engine.stream_state(), StreamState::Reconnecting(_))).is_some());
         engine.stop_streaming();
         assert_eq!(engine.stream_state(), StreamState::Off);
         assert!(!engine.is_streaming());
