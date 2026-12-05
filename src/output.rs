@@ -124,6 +124,8 @@ pub struct Encoder {
     failed_seen: Mutex<Option<Instant>>,
     /// The file it writes, and the minutes it is split at, for a recording.
     file: Option<(String, u32)>,
+    /// A replacement now writes that file: it is not this one's to remove.
+    file_taken_over: AtomicBool,
 }
 
 /// How soon after starting an output its hardware encoder may still be found
@@ -774,6 +776,7 @@ impl Encoder {
             began_at: Instant::now(),
             failed_seen: Mutex::new(None),
             file,
+            file_taken_over: AtomicBool::new(false),
         })
     }
 
@@ -782,6 +785,9 @@ impl Encoder {
     /// will not start leaves an empty one behind. Only an empty file is
     /// removed, and only once ffmpeg has exited. Returns the paths removed.
     fn remove_empty_file(&self) {
+        if self.file_taken_over.load(Ordering::Relaxed) {
+            return;
+        }
         let exited = self.child.lock().unwrap().as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))));
         let Some((path, split)) = self.file.as_ref().filter(|_| exited) else { return };
         for p in file_names(path, *split) {
@@ -945,6 +951,11 @@ impl Encoder {
         }
         hwenc::rest(&spec.codec);
         Some((Spec { codec: hwenc::SOFTWARE.into(), ..spec.clone() }, reason))
+    }
+
+    /// A software replacement writes the same file: leave it alone.
+    pub fn file_taken_over(&self) {
+        self.file_taken_over.store(true, Ordering::Relaxed);
     }
 
     /// Something went wrong without stopping this output.
@@ -1396,6 +1407,7 @@ pub(crate) mod tests {
             began_at: Instant::now(),
             failed_seen: Mutex::new(None),
             file: None,
+            file_taken_over: AtomicBool::new(false),
         }
     }
 
@@ -1427,6 +1439,35 @@ pub(crate) mod tests {
             c
         };
         idle.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    }
+
+    /// An ended recording's empty file is removed, but not when a software
+    /// replacement is writing that same file.
+    #[test]
+    fn an_empty_file_is_removed_unless_a_replacement_took_it_over() {
+        let dir = std::env::temp_dir().join(format!("livecraft-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for taken_over in [false, true] {
+            let path = dir.join(format!("empty-{taken_over}.mp4")).to_string_lossy().into_owned();
+            std::fs::write(&path, b"").unwrap();
+            let mut enc = finishing(idle_process(30), Duration::ZERO, 0);
+            enc.file = Some((path.clone(), 0));
+            if taken_over {
+                enc.file_taken_over();
+            }
+            // ffmpeg has exited: only then is a file taken to be left empty.
+            let mut child = enc.child.lock().unwrap().take().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            *enc.child.lock().unwrap() = Some(child);
+            enc.remove_empty_file();
+            assert_eq!(
+                std::path::Path::new(&path).exists(),
+                taken_over,
+                "empty file, replaced in software: {taken_over}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Writers that take most of the patience must not cost ffmpeg its time
