@@ -557,6 +557,8 @@ impl App {
             *d.lock().unwrap() = crate::platform::list_devices();
             if asks_ffmpeg {
                 *e.lock().unwrap() = output::list_encoders();
+                // Before anyone starts an output: "automatic" needs the answer.
+                crate::hwenc::start_probe();
             }
         });
 

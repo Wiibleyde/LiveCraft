@@ -900,16 +900,25 @@ impl Engine {
                     });
                 }
             }
-            if let Some(i) = list.iter().position(|e| e.failure().is_some()) {
+            if let Some(i) = list.iter().position(|e| e.failure().is_some() && e.last_words_in()) {
                 let enc = list.remove(i);
-                // stream_lost takes `state` (for the keys) and `stream_wish`.
-                drop(list);
-                let reason = enc.failure().unwrap_or_default();
-                problem = Some(if recording {
-                    t!("outputs.recording_stopped", reason = reason)
-                } else {
-                    self.stream_lost(enc.slot, &reason)
-                });
+                match try_software(&enc, true) {
+                    Some((replacement, said)) => {
+                        // In the place of the one that ended: fed from the next picture on.
+                        list.insert(i, replacement);
+                        problem = Some(said);
+                    }
+                    None => {
+                        // stream_lost takes `state` (for the keys) and `stream_wish`.
+                        drop(list);
+                        let reason = enc.failure().unwrap_or_default();
+                        problem = Some(if recording {
+                            t!("outputs.recording_stopped", reason = reason)
+                        } else {
+                            self.stream_lost(enc.slot, &reason)
+                        });
+                    }
+                }
                 finish_later(vec![enc], Duration::from_secs(2));
             }
         }
@@ -921,14 +930,22 @@ impl Engine {
             *self.stream_started.lock().unwrap() = None;
         }
         let mut multi = self.multi.lock().unwrap();
-        if let Some(i) = multi.iter().position(|(_, e)| e.failure().is_some()) {
-            let (_, enc) = multi.remove(i);
-            problem = Some(t!("outputs.multi_failed", reason = enc.failure().unwrap_or_default()));
+        if let Some(i) = multi.iter().position(|(_, e)| e.failure().is_some() && e.last_words_in()) {
+            let (id, enc) = multi.remove(i);
+            match try_software(&enc, false) {
+                Some((replacement, said)) => {
+                    multi.insert(i, (id, replacement));
+                    problem = Some(said);
+                }
+                None => {
+                    problem = Some(t!("outputs.multi_failed", reason = enc.failure().unwrap_or_default()))
+                }
+            }
             finish_later(vec![enc], Duration::from_secs(2));
         }
         drop(multi);
         let mut srt = self.srt.lock().unwrap();
-        if let Some(i) = srt.iter().position(|(_, e)| e.failure().is_some()) {
+        if let Some(i) = srt.iter().position(|(_, e)| e.failure().is_some() && e.last_words_in()) {
             let (_, enc) = srt.remove(i);
             problem = Some(t!("outputs.srt_stopped", reason = enc.failure().unwrap_or_default()));
             finish_later(vec![enc], Duration::from_secs(2));
@@ -938,6 +955,38 @@ impl Engine {
             *self.output_error.lock().unwrap() = problem;
         }
     }
+}
+
+/// Starts `spec` in place of an encoder that ended. A program output keeps
+/// the choice the ended one made about NV12 (`on_card`): the mixer makes NV12
+/// only while some encoder takes it, and which pictures it makes was decided
+/// when the first one started.
+fn start_again(spec: Spec, program: bool, on_card: bool) -> Result<Encoder, String> {
+    if program { Encoder::start_program(spec, on_card) } else { Encoder::start(spec) }
+}
+
+/// An output whose hardware encoder would not start, started again with
+/// libx264, and what to tell the person. `None` when the end was not the
+/// encoder's, or the new one will not start either: the output then stops, as
+/// any other that fails. The software one asks for no hardware, so this
+/// cannot go round again.
+fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
+    let (spec, reason) = ended.fallback()?;
+    let (label, hardware) = (spec.label.clone(), ended.codec.clone());
+    // Only the encoder's name goes to the log: the reason may carry an address.
+    eprintln!("{label}: {hardware} did not start, using libx264");
+    let started = start_again(spec, program, ended.takes_nv12());
+    let mut replacement = started.ok()?;
+    // The same destination group, so that a later restart brings back that
+    // group alone.
+    replacement.slot = ended.slot;
+    let said = t!(
+        "outputs.hardware_fallback",
+        label = label,
+        encoder = crate::hwenc::short_name(&hardware),
+        reason = reason
+    );
+    Some((replacement, said))
 }
 
 #[cfg(test)]
@@ -1059,6 +1108,36 @@ mod tests {
         let enc = Encoder::start_program(program_spec(), true).unwrap();
         assert!(enc.takes_nv12());
         enc.finish(Duration::from_secs(2));
+    }
+
+    /// An output started again in software keeps the pipe the ended one had.
+    #[test]
+    fn a_restarted_program_output_keeps_its_pipe() {
+        if !have_ffmpeg() {
+            return;
+        }
+        for card in [true, false] {
+            let enc = start_again(program_spec(), true, card).unwrap();
+            assert_eq!(enc.takes_nv12(), card);
+            enc.finish(Duration::from_secs(2));
+        }
+        let enc = start_again(program_spec(), false, true).unwrap();
+        assert!(!enc.takes_nv12(), "only the program's own outputs take NV12");
+        enc.finish(Duration::from_secs(2));
+    }
+
+    /// A stream's software replacement stands for the same destination group,
+    /// or a later drop would bring back another group.
+    #[test]
+    fn a_software_replacement_keeps_the_destination_group() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let ended = crate::output::tests::hardware_ended(1, program_spec());
+        let (replacement, _) = try_software(&ended, true).expect("the card's encoder was at fault");
+        assert_eq!(replacement.slot, 1);
+        replacement.finish(Duration::from_secs(2));
+        ended.finish(Duration::from_secs(1));
     }
 
     /// The pipe follows what composes the program when the encoder starts.

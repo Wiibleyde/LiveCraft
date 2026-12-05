@@ -1161,7 +1161,7 @@ impl RecordCfg {
         Self {
             enabled,
             container: "mp4".into(),
-            codec: "libx264".into(),
+            codec: crate::hwenc::AUTO.into(),
             profile: String::new(),
             video_kbps,
             audio_kbps: 192,
@@ -1231,7 +1231,7 @@ impl Default for StreamCfg {
             shared: true,
             kbps: 6000,
             audio_kbps: 160,
-            codec: "libx264".into(),
+            codec: crate::hwenc::AUTO.into(),
         }
     }
 }
@@ -1573,6 +1573,45 @@ mod record_tests {
         assert_eq!((r.extension(), r.encoder()), ("mkv", "libx265"));
         let bare: RecordCfg = serde_json::from_str("{}").unwrap();
         assert_eq!(bare.extension(), "mp4");
+    }
+
+    #[test]
+    fn new_outputs_are_automatic() {
+        let p = Project::blank();
+        assert!(p.records.iter().all(|r| r.codec == "auto") && p.streams.iter().all(|s| s.codec == "auto"));
+        assert_eq!(RecordCfg::default().encoder(), "auto");
+    }
+
+    /// A project as a file holds it, with the codecs given to its outputs.
+    fn saved_with(records: [&str; 2], streams: [&str; 5]) -> Project {
+        let mut v = serde_json::to_value(Project::blank()).unwrap();
+        for (i, c) in records.iter().enumerate() {
+            v["records"][i]["codec"] = (*c).into();
+        }
+        for (i, c) in streams.iter().enumerate() {
+            v["streams"][i]["codec"] = (*c).into();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_saved_project_keeps_its_codecs_and_only_new_outputs_are_automatic() {
+        let picks = (["libx264", "libx265"], ["libx264", "h264_nvenc", "libsvtav1", "libx264", "auto"]);
+        let p = saved_with(picks.0, picks.1);
+        let again: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        let records: Vec<&str> = again.records.iter().map(|r| r.codec.as_str()).collect();
+        let streams: Vec<&str> = again.streams.iter().map(|s| s.codec.as_str()).collect();
+        assert_eq!(records, picks.0, "a saved libx264 stays libx264");
+        assert_eq!(streams, picks.1);
+    }
+
+    #[test]
+    fn a_file_with_the_marker_of_an_earlier_build_still_opens() {
+        let mut v = serde_json::to_value(Project::blank()).unwrap();
+        v.as_object_mut().unwrap().insert("codecs_migrated".into(), false.into());
+        v["records"][0]["codec"] = "libx264".into();
+        let p: Project = serde_json::from_value(v).unwrap();
+        assert_eq!(p.records[0].codec, "libx264");
     }
 
     #[test]
