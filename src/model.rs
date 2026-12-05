@@ -378,6 +378,11 @@ impl Kind {
         }
     }
 
+    /// Sources whose own ffmpeg can deinterlace the picture, see `Deinterlace`.
+    pub fn can_deinterlace(&self) -> bool {
+        matches!(self, Kind::Camera { .. } | Kind::Network { .. } | Kind::Video { .. } | Kind::List { .. })
+    }
+
     /// Live pictures worth keeping as separate recordings.
     pub fn is_recordable(&self) -> bool {
         matches!(
@@ -696,6 +701,35 @@ pub enum GoAction {
     },
 }
 
+/// Whether a camera, stream or file shown with interlaced pictures (two
+/// fields in each frame, as in 1080i50) is deinterlaced: without it moving
+/// edges show combs. Applies to the inputs that have a decoder of their own.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Deinterlace {
+    /// When the source is interlaced: from what the file or the stream says,
+    /// or, for a camera that says nothing, from what its pictures look like.
+    /// A progressive source is left as it is. A camera costs about a
+    /// quarter of a core per 1080 picture to look at, so cameras start Off.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Deinterlace {
+    pub fn all() -> [Deinterlace; 3] {
+        [Deinterlace::Auto, Deinterlace::On, Deinterlace::Off]
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Deinterlace::Auto => t!("model.deinterlace.auto").into(),
+            Deinterlace::On => t!("model.deinterlace.on").into(),
+            Deinterlace::Off => t!("model.deinterlace.off").into(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum ClickAction {
     #[default]
@@ -784,6 +818,11 @@ pub struct Input {
     pub effects: Vec<Effect>,
     pub layers: Vec<Layer>,
     pub mirror: bool,
+    /// Whether the input's picture is deinterlaced: see `Deinterlace`. Not
+    /// set until someone chooses, so that a file saved before there was a
+    /// choice (or by a new input) takes what suits its kind, see `deinterlacing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deinterlace: Option<Deinterlace>,
     /// Index into the project's categories; none shows only under View All.
     pub category: Option<usize>,
     pub compact: bool,
@@ -822,6 +861,7 @@ impl Input {
             effects,
             layers,
             mirror,
+            deinterlace,
             category,
             compact,
             go,
@@ -831,6 +871,20 @@ impl Input {
             auto_pause,
             triggers
         );
+    }
+
+    /// What the input does about interlacing: what was chosen, or else what
+    /// suits its kind. A camera's pictures carry no flag, so Auto must look at
+    /// every one (see `deinterlace`): about a quarter of a core per 1080
+    /// camera, progressive or not, and every show saved before there was a
+    /// choice would start paying it. A camera is Off until someone turns it
+    /// on; the others cost next to nothing unless flagged, and are Auto.
+    pub fn deinterlacing(&self) -> Deinterlace {
+        self.deinterlace.unwrap_or(if matches!(self.kind, Kind::Camera { .. }) {
+            Deinterlace::Off
+        } else {
+            Deinterlace::Auto
+        })
     }
 
     pub fn new(id: u64, name: impl Into<String>, kind: Kind) -> Self {
@@ -847,6 +901,7 @@ impl Input {
             effects: Vec::new(),
             layers: Vec::new(),
             mirror: false,
+            deinterlace: None,
             category: None,
             compact: false,
             go: GoAction::QuickPlay,
