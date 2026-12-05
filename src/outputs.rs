@@ -502,7 +502,6 @@ impl Engine {
             urls: of.iter().map(|d| address(d)).collect(),
             codec: c.codec.clone(),
             kbps: c.kbps,
-            quality: None,
             audio_kbps: c.audio_kbps,
             keys: of.iter().map(|d| d.key.trim().to_string()).collect(),
         };
@@ -529,6 +528,7 @@ impl Engine {
                 h,
                 fps,
                 kbps: g.kbps,
+                quality: None,
                 audio_kbps: g.audio_kbps,
                 audio: AudioPick::MASTER,
             },

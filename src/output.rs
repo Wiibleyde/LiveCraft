@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
             h: 180,
             fps: 25,
             kbps: 1000,
-            quality: None,
+            quality: Some(70),
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };
@@ -1300,6 +1300,7 @@ pub(crate) mod tests {
         let (again, reason) = enc.fallback().expect("it ended soon after the start, by its encoder");
         assert_eq!(again.codec, "libx264");
         assert_eq!(again.label, "Recording 1");
+        assert_eq!(again.quality, Some(70), "a software restart of a recording keeps its quality");
         assert!(reason.to_lowercase().contains("nothing_nvenc"), "{reason}");
         // The software one never asks for the card, so this cannot loop.
         let second = Encoder::start(again).unwrap();
@@ -1713,6 +1714,7 @@ pub(crate) mod tests {
                 h,
                 fps,
                 kbps: 1000,
+                quality: None,
                 audio_kbps: 64,
                 audio: AudioPick::MASTER,
             };
@@ -1861,6 +1863,7 @@ pub(crate) mod tests {
             h: 36,
             fps: 30,
             kbps: 1000,
+            quality: None,
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };
