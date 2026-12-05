@@ -4,8 +4,13 @@
 //! is counted as it arrives (picture `n` is at `n / fps`, sound frame `m` at
 //! `m / 48000`, both from the same zero) and a play position `P` runs behind
 //! the newest of both by a latency `L`, just above the longest hold-up lately.
-//! The picture shown is the latest at or before `P`; the sound loop keeps the
-//! sound it plays at `P` through `Drift`.
+//! The picture shown is the one nearest `P` that has arrived (the latest at or
+//! before `P + half a frame`); the sound loop keeps the sound it plays at `P`
+//! through `Drift`. Showing the latest at or before `P` instead leaves the
+//! picture older than the sound by a part of a frame, anything from none to a
+//! whole one, fixed for the session, so the sound leads by half a frame on
+//! average; the nearest is within half a frame either way, and level with the
+//! sound on average.
 
 use crate::frame::Frame;
 use crate::nv12::Nv12;
@@ -22,11 +27,25 @@ pub(crate) const MARGIN: f64 = 0.040;
 pub(crate) const MOST: f64 = 1.0;
 /// Where `L` starts, before any gap has been seen.
 const START: f64 = 0.5;
-/// How fast `L` is lowered once gaps shrink, in seconds per second.
-const DECAY: f64 = 0.010;
+/// How fast `L` is lowered once gaps shrink, in seconds per second: slower
+/// than `P` can follow, or `P` falls behind its target and, at `JUMP`, skips
+/// to it, which cuts that much sound (0.010 did so every ten seconds). At
+/// this pace the latency falls from 1 s to 0.1 s in (1 - 0.1) / 0.0008, about
+/// 1125 s: 19 minutes.
+const DECAY: f64 = 0.0008;
 /// How far `P`'s speed may differ from the clock's when it follows its
-/// target: `Drift` follows the sound within about a thousandth.
+/// target, as a fraction: 600 ppm. With what `CATCH` adds it reaches what
+/// `Drift` follows for a network input (3 frames a block, about 3100 ppm) at
+/// 70 ms from the target, so the sound kept at `P` keeps up with `P`.
 const SLEW: f64 = 0.0006;
+/// The speed `P` may have beyond `SLEW` once it is further than `NEAR` from
+/// its target, per second of distance beyond it: a sender whose clock is a
+/// thousandth off is followed with `P` a few tens of milliseconds behind its
+/// target, instead of falling behind until `JUMP` skips (and cuts) a tenth of
+/// a second of sound.
+const CATCH: f64 = 0.05;
+/// Seconds from its target within which `P` follows at `SLEW` at most.
+const NEAR: f64 = 0.02;
 /// Further than this from its target, `P` skips or waits instead of
 /// following gently.
 const JUMP: f64 = 0.1;
@@ -252,6 +271,28 @@ impl Playout {
         self.l
     }
 
+    #[cfg(test)]
+    pub fn position(&self) -> Option<f64> {
+        self.p
+    }
+
+    /// What the controller holds, for a trace in a measuring test.
+    #[cfg(test)]
+    pub fn trace(&self, now: f64) -> String {
+        format!(
+            "P {:.3} L {:.3} v: off {:.3} pos {:.3} gap {:.3} a: off {:.3} pos {:.3} gap {:.3} waiting {}",
+            self.p.unwrap_or(-1.0),
+            self.l,
+            self.v.offset(now),
+            self.v.pos,
+            self.v.gap(now),
+            self.a.offset(now),
+            self.a.pos,
+            self.a.gap(now),
+            self.waiting
+        )
+    }
+
     /// Pictures waiting, shown one included.
     #[cfg(test)]
     pub fn queued(&self) -> usize {
@@ -284,9 +325,18 @@ impl Playout {
     /// How many sound frames the sound still to come is behind where it
     /// should be played, `heard` frames having left the ring since it began.
     /// None while the input has not started.
+    #[cfg(test)]
     pub fn behind(&mut self, now: f64, heard: u64) -> Option<i64> {
+        self.behind_at(now, 0.0, heard)
+    }
+
+    /// As `behind`, for a block made `late` seconds after the time it stands
+    /// for: the sound loop catching up after a stall makes several in a row
+    /// within a few milliseconds, and each is placed at its own time, `P` then
+    /// being `late` earlier, not all of them at the end of the stall.
+    pub fn behind_at(&mut self, now: f64, late: f64, heard: u64) -> Option<i64> {
         self.advance(now);
-        self.p.map(|p| (p * AUDIO_RATE as f64) as i64 - heard as i64)
+        self.p.map(|p| ((p - late.clamp(0.0, 1.0)) * AUDIO_RATE as f64) as i64 - heard as i64)
     }
 
     /// How far our clock is ahead of the streams' time, and the newest time
@@ -331,7 +381,8 @@ impl Playout {
                 } else if self.waiting {
                     p
                 } else {
-                    p + dt * (1.0 + (err * 0.1).clamp(-SLEW, SLEW))
+                    let slew = SLEW + (err.abs() - NEAR).max(0.0) * CATCH;
+                    p + dt * (1.0 + (err * 0.1).clamp(-slew, slew))
                 };
                 // Never ahead of what has arrived: it waits for it.
                 to.min(newest.max(p))
@@ -340,7 +391,10 @@ impl Playout {
         };
         self.p = Some(p);
         let mut gone = Vec::new();
-        while self.queue.len() > 1 && self.queue[1].0 <= p {
+        // The nearest picture to `P` is the latest at or before a half frame
+        // after it (a picture not yet arrived is never in the queue).
+        let near = p + 0.5 / self.fps;
+        while self.queue.len() > 1 && self.queue[1].0 <= near {
             // Counted out as it goes, or the room loop below still counts it.
             if let Some((_, f)) = self.queue.pop_front() {
                 self.bytes -= f.bytes();
@@ -355,7 +409,7 @@ impl Playout {
             self.dropped += 1;
             self.dead.push(f);
         }
-        if let Some(front) = self.queue.front().filter(|q| q.0 <= p)
+        if let Some(front) = self.queue.front().filter(|q| q.0 <= near)
             && !self.shown.as_ref().is_some_and(|s| s.same(&front.1))
         {
             self.shown = Some(front.1.clone());
