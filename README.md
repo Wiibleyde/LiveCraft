@@ -107,7 +107,9 @@ AMF, the first that passes a test encode), and libx264 when none does. A saved p
 quality at a size that follows the picture; streams and replay buffers keep their bitrate.
 Each recorder and stream destination can be smaller than the project (down to 360p, at its shape) and take a
 division of its frame rate (every second or third picture); streams of the same size, rate and bitrate share one
-encode. The smaller size is made on the graphics card; when the processor composes, outputs are made at the
+encode. When the graphics card composes, it makes the smaller size of recordings and streams; SRT outputs,
+the separate recordings per input and recordings with an editing profile are scaled on the processor, so a
+smaller size on those costs processor time. When the processor composes, every output is made at the
 project's size, and only the frame rate division applies.
 
 **Show tools.** Instant replay with events and tags and marks that stay exact when frames are dropped, playlists, triggers, data sources from CSV,
