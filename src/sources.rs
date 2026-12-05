@@ -116,6 +116,9 @@ pub struct InputRt {
     pub seq: AtomicU64,
     pub stop: AtomicBool,
     pub status: Mutex<Option<String>>,
+    /// Something worth knowing about a source that works, such as the mode a
+    /// camera was opened in when it is not the show's.
+    pub note: Mutex<Option<String>>,
     pub playing: AtomicBool,
     pub pos_ms: AtomicU64,
     pub dur_ms: AtomicU64,
@@ -220,6 +223,7 @@ impl InputRt {
             seq: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             status: Mutex::new(None),
+            note: Mutex::new(None),
             playing: AtomicBool::new(playing),
             pos_ms: AtomicU64::new(0),
             dur_ms: AtomicU64::new(0),
@@ -264,6 +268,14 @@ impl InputRt {
 
     pub fn status(&self) -> Option<String> {
         self.status.lock().unwrap().clone()
+    }
+
+    pub fn note(&self) -> Option<String> {
+        self.note.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_note(&self, note: Option<String>) {
+        *self.note.lock().unwrap() = note;
     }
 
     pub(crate) fn set_status(&self, s: impl Into<String>) {
@@ -554,9 +566,7 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
             let enabled: Vec<ListItem> = items.into_iter().filter(|i| i.enabled).collect();
             playback::run_list(&rt, enabled, auto_next, looped, shuffle, w, h, fps, card);
         }
-        Kind::Camera { device, .. } => {
-            run_capture(&rt, crate::platform::camera_input(&device), w, h, fps, None)
-        }
+        Kind::Camera { device, mode, .. } => run_camera(&rt, &device, &mode, w, h, fps),
         Kind::Network { url, buffer_ms } => {
             let mut args: Vec<String> = Vec::new();
             if url.starts_with("rtsp://") {
@@ -1054,6 +1064,27 @@ impl CardState {
     }
 }
 
+/// A camera, opened at the show's size and rate when it offers them. The
+/// device is asked what it can do here, on the input's own thread: the mixer
+/// never waits for it.
+fn run_camera(rt: &Arc<InputRt>, device: &str, mode: &str, w: usize, h: usize, fps: u32) {
+    let plain = crate::platform::camera_input(device);
+    // Only DirectShow lists modes; elsewhere the device is opened as before.
+    if !cfg!(windows) {
+        return run_capture(rt, plain, w, h, fps, None);
+    }
+    rt.set_status(t!("sources.reading_modes"));
+    let modes = crate::capture_mode::modes(device);
+    rt.clear_status();
+    if rt.stopped() {
+        return;
+    }
+    let want = crate::capture_mode::Want { w: w as u32, h: h as u32, fps: fps as f64 };
+    let plan = crate::capture_mode::plan(&modes, want, mode);
+    let with_mode = crate::capture_mode::with_options(&plain, &plan.options);
+    run_capture_with(rt, with_mode, Some(plain), plan.note, w, h, fps, None);
+}
+
 pub(crate) fn run_capture(
     rt: &Arc<InputRt>,
     input_args: Vec<String>,
@@ -1062,14 +1093,37 @@ pub(crate) fn run_capture(
     fps: u32,
     card: Option<Hardware>,
 ) {
+    run_capture_with(rt, input_args, None, None, w, h, fps, card);
+}
+
+/// `fallback` is tried at once, once, when a session with `input_args` ends
+/// before any picture; `note` is shown while `input_args` are in use.
+#[allow(clippy::too_many_arguments)]
+fn run_capture_with(
+    rt: &Arc<InputRt>,
+    input_args: Vec<String>,
+    fallback: Option<Vec<String>>,
+    note: Option<String>,
+    w: usize,
+    h: usize,
+    fps: u32,
+    card: Option<Hardware>,
+) {
     let size = w * h * 4;
     let mut state = CardState::new(card.is_some());
+    let mut tries = crate::capture_mode::Fallback::new(fallback.is_some());
     while !rt.stopped() {
         let session_card = card.filter(|_| state.on_card);
+        let plain = tries.plain();
+        let input_args = match (&fallback, plain) {
+            (Some(plain_args), true) => plain_args,
+            _ => &input_args,
+        };
+        rt.set_note(if plain { Some(t!("sources.camera_mode_default").to_string()) } else { note.clone() });
         let mut cmd = ffmpeg();
         cmd.args(session_card.unwrap_or_default());
         rt.hardware.store(session_card.is_some(), Ordering::Relaxed);
-        cmd.args(&input_args);
+        cmd.args(input_args);
         cmd.args(["-map", "0:v:0", "-vf", &fit_filter(w, h, fps)]);
         cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         // Sound leaves over a local socket: stdout already carries pictures.
@@ -1131,6 +1185,9 @@ pub(crate) fn run_capture(
         }
         if let Some(at) = tail.stopped_at(fps) {
             rt.picture_lost_at(at);
+        }
+        if tries.after(got_any) {
+            continue;
         }
         let stalled = stalled.is_some_and(|s| s.load(Ordering::Relaxed));
         let next = state.after(session_card.is_some(), got_any, stalled);
@@ -1319,7 +1376,7 @@ mod tests {
     #[test]
     fn what_should_be_moving_is_live_feeds_and_files() {
         let net = Kind::Network { url: String::new(), buffer_ms: 0 };
-        let cam = Kind::Camera { device: String::new(), ptz_host: String::new() };
+        let cam = Kind::Camera { device: String::new(), ptz_host: String::new(), mode: String::new() };
         for k in [
             &net,
             &cam,
