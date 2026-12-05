@@ -145,6 +145,25 @@ pub enum InputPicture {
     Nv12(Arc<Nv12>),
 }
 
+impl InputPicture {
+    /// Bytes of picture data it holds.
+    pub fn bytes(&self) -> usize {
+        match self {
+            InputPicture::Rgba(f) => f.data.len(),
+            InputPicture::Nv12(n) => n.data.len(),
+        }
+    }
+
+    /// Whether both are the very same picture.
+    pub fn same(&self, other: &InputPicture) -> bool {
+        match (self, other) {
+            (InputPicture::Rgba(a), InputPicture::Rgba(b)) => Arc::ptr_eq(a, b),
+            (InputPicture::Nv12(a), InputPicture::Nv12(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// Running state of one input, shared with the mixer and the UI.
 pub struct InputRt {
     pub frame: Mutex<Option<InputPicture>>,
@@ -325,10 +344,8 @@ impl InputRt {
         match &self.playout {
             // Before the first picture reaches `P` there is none shown; then
             // `frame` is only what the input was seeded with (a placeholder),
-            // as `publish` never writes it for a played-out input. A played-out
-            // input is always piped as RGBA.
+            // as `publish` never writes it for a played-out input.
             Some(p) => Playout::locked(p, |p| p.shown(playout::clock()))
-                .map(InputPicture::Rgba)
                 .or_else(|| self.frame.lock().unwrap().clone()),
             None => self.frame.lock().unwrap().clone(),
         }
@@ -485,6 +502,10 @@ impl InputRt {
         let size = self.source_size.load(Ordering::Relaxed);
         if size != 0 {
             n.fit = crate::nv12::fitted((size >> 32) as usize, (size & 0xffff_ffff) as usize, n.w, n.h);
+        }
+        if let Some(p) = &self.playout {
+            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
+            return Playout::locked(p, |p| p.picture_nv12(playout::clock(), n));
         }
         let old = self.frame.lock().unwrap().replace(InputPicture::Nv12(Arc::new(n)));
         self.seq.fetch_add(1, Ordering::Release);
@@ -708,12 +729,6 @@ impl Slot {
             Slot::Nv12(n) => Slot::Nv12(rt.publish_nv12(n).unwrap_or_else(|| Nv12::for_overwrite(w, h))),
         }
     }
-}
-
-/// What a live input should pipe now. A network input is played out from
-/// RGBA pictures (`playout`), whatever the mixer composes on.
-fn pipe_now(rt: &InputRt, w: usize, h: usize) -> Pipe {
-    if rt.playout.is_some() { Pipe::Rgba } else { Pipe::live(rt.on_card.load(Ordering::Relaxed), w, h) }
 }
 
 pub(crate) fn fit_filter(w: usize, h: usize, fps: u32, pipe: Pipe) -> String {
@@ -1432,7 +1447,7 @@ fn run_capture_with(
     // stays so until then.
     let mut no_audio = false;
     while !rt.stopped() {
-        let pipe = pipe_now(rt, w, h);
+        let pipe = Pipe::live(rt.on_card.load(Ordering::Relaxed), w, h);
         let size = pipe.bytes(w, h);
         let session_card = card.filter(|_| state.on_card);
         let plain = tries.plain();
@@ -1529,7 +1544,7 @@ fn run_capture_with(
             // The mixer found the card after this started on RGBA, or lost it
             // after it started on NV12: start again to pipe what the
             // compositor now works on. The source itself loses a moment only.
-            if pipe != pipe_now(rt, w, h) {
+            if pipe != Pipe::live(rt.on_card.load(Ordering::Relaxed), w, h) {
                 switched = true;
                 break;
             }
@@ -2367,5 +2382,45 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(pictures, "a stream with sound showed nothing");
         assert!(sound, "a stream with sound gave no sound");
+    }
+
+    /// A network input played by stream time pipes NV12 while the card
+    /// composes and RGBA otherwise, and its pictures come out of the playout
+    /// as that, then start again as the other when the card is found or lost.
+    #[test]
+    fn a_network_input_pipes_nv12_while_the_card_composes() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let path = local_stream(false);
+        let url = path.to_str().unwrap().to_string();
+        let rt = InputRt::for_network(25, 0);
+        assert!(rt.playout.is_some());
+        rt.on_card.store(true, Ordering::Relaxed);
+        let worker = rt.clone();
+        let args = ["-re", "-stream_loop", "-1", "-i", &url].map(String::from).to_vec();
+        thread::spawn(move || run_capture(&worker, args, 320, 240, 25, None));
+        // Pictures come out of the playout once it has settled on a position.
+        assert!(
+            wait_until(Duration::from_secs(20), || matches!(
+                rt.latest_picture(),
+                Some(InputPicture::Nv12(_))
+            )),
+            "no NV12 picture from the playout"
+        );
+        let Some(InputPicture::Nv12(n)) = rt.latest_picture() else { panic!("not NV12") };
+        assert_eq!((n.w, n.h, n.data.len()), (320, 240, 320 * 240 * 3 / 2));
+        assert_eq!(rt.rgba_of(&n).data.len(), 320 * 240 * 4, "and the processor can make RGBA of it");
+        // The card is lost: it starts again as RGBA.
+        rt.on_card.store(false, Ordering::Relaxed);
+        assert!(
+            wait_until(Duration::from_secs(20), || matches!(
+                rt.latest_picture(),
+                Some(InputPicture::Rgba(_))
+            )),
+            "no RGBA picture after the card was lost"
+        );
+        rt.shutdown();
+        let _ = std::fs::remove_file(&path);
     }
 }
