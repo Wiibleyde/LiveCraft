@@ -6,6 +6,7 @@
 use crate::clock::{self, FrameLine, SampleLine};
 use crate::frame::Frame;
 use crate::model::AudioPick;
+use crate::nv12::{self, Nv12};
 use crate::platform::end_process_tree;
 use crate::replay::FrameLog;
 use crate::sources::{AUDIO_RATE, ffmpeg};
@@ -42,8 +43,28 @@ pub struct Spec {
     pub audio: AudioPick,
 }
 
+/// A picture on its way to the pipe, in the format the encoder was started for.
+enum Picture {
+    Rgba(Arc<Frame>),
+    Nv12(Arc<Nv12>),
+}
+
+impl Picture {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Picture::Rgba(f) => &f.data,
+            Picture::Nv12(n) => &n.data,
+        }
+    }
+}
+
 pub struct Encoder {
-    video: Option<SyncSender<(u64, Arc<Frame>)>>,
+    video: Option<SyncSender<(u64, Picture)>>,
+    /// The pipe takes NV12 and ffmpeg is told so: see `Encoder::start_program`.
+    nv12: bool,
+    /// NV12 pictures made here, kept to be written over once ffmpeg is done
+    /// with them: see `push_video`.
+    spare: Mutex<Vec<Arc<Nv12>>>,
     audio: Option<SyncSender<(u64, Vec<i16>)>>,
     writers: Option<(JoinHandle<Option<PictureTail>>, JoinHandle<Option<SoundTail>>)>,
     size: (usize, usize),
@@ -134,7 +155,7 @@ fn write_silence(out: &mut impl Write, frames: u64, channels: usize) -> std::io:
 struct PictureTail {
     pipe: ChildStdin,
     /// The last picture written and the time on the clock it stands for.
-    last: Option<(u64, Arc<Frame>)>,
+    last: Option<(u64, Picture)>,
     frames: u64,
     log: Arc<Mutex<FrameLog>>,
 }
@@ -170,7 +191,7 @@ fn padding(p: &PictureTail, s: &SoundTail, fps: u32) -> Option<Padding> {
 fn even_ends(mut p: PictureTail, mut s: SoundTail, pad: Padding, channels: usize) {
     let Some((at, last)) = p.last.take() else { return };
     for _ in 0..pad.pictures {
-        if p.pipe.write_all(&last.data).is_err() {
+        if p.pipe.write_all(last.bytes()).is_err() {
             return;
         }
         p.log.lock().unwrap().push(clock::instant(at));
@@ -308,6 +329,11 @@ pub fn tee_list(urls: &[String]) -> String {
 /// The line worth showing: ffmpeg ends a failure with a generic one, so the
 /// first line naming the problem beats the last.
 fn is_cause(line: &str) -> bool {
+    // ffmpeg's description of a stream is never the problem, though an NV12
+    // pipe's says "nv12(tv, bt709/unknown/unknown)".
+    if line.trim_start().starts_with("Stream #") {
+        return false;
+    }
     let l = line.to_lowercase();
     ["error", "invalid", "unknown", "failed", "refused", "not found", "denied", "unable"]
         .iter()
@@ -317,6 +343,22 @@ fn is_cause(line: &str) -> bool {
 
 impl Encoder {
     pub fn start(s: Spec) -> Result<Self, String> {
+        Self::start_as(s, false)
+    }
+
+    /// For the program's own recordings and streams. Composed on the card
+    /// (`on_card`), they are fed NV12 converted once there, where the others
+    /// are fed RGBA and ffmpeg converts each. Composed on the processor they
+    /// are fed RGBA as well: converting here would only move the work from
+    /// ffmpeg onto the picture loop. Decided once, as the encoder starts, and
+    /// told to ffmpeg then. Not for editing profiles, which convert in their
+    /// own way, nor for sizes the card cannot pack.
+    pub fn start_program(s: Spec, on_card: bool) -> Result<Self, String> {
+        let nv12 = on_card && !is_editing(&s.codec) && nv12::fits(s.w, s.h);
+        Self::start_as(s, nv12)
+    }
+
+    fn start_as(s: Spec, nv12: bool) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let tracks = s.audio.count.max(1) as usize;
@@ -330,7 +372,13 @@ impl Encoder {
         cmd.args(["-y", "-probesize", "32"])
             .args(["-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
             .arg(format!("tcp://127.0.0.1:{port}"))
-            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+            .args(["-f", "rawvideo", "-pix_fmt", if nv12 { "nv12" } else { "rgba" }]);
+        // Made as BT.709 on the card: said so, so that the conversion to
+        // BT.709 in `BT709` finds nothing to change.
+        if nv12 {
+            cmd.args(["-colorspace", "bt709", "-color_range", "tv"]);
+        }
+        cmd.args(["-s"])
             .arg(format!("{}x{}", s.w, s.h))
             .args(["-r", &s.fps.to_string(), "-i", "pipe:0"])
             .args(["-map", "1:v"])
@@ -406,7 +454,7 @@ impl Encoder {
             Target::File { .. } | Target::Growing(_) => u64::MAX,
         };
         let mut pipe = child.stdin.take().unwrap();
-        let (vtx, vrx) = sync_channel::<(u64, Arc<Frame>)>(6);
+        let (vtx, vrx) = sync_channel::<(u64, Picture)>(6);
         let (fail, start, again, fps) = (failed.clone(), began.clone(), repeated.clone(), s.fps);
         let (taken, dropped_time, cut_count) = (pictures.clone(), cut_ns.clone(), cut.clone());
         let in_file = video_written.clone();
@@ -414,7 +462,7 @@ impl Encoder {
         let ending = end.clone();
         let picture_writer = thread::spawn(move || {
             let mut line: Option<FrameLine> = None;
-            let mut last: Option<(u64, Arc<Frame>)> = None;
+            let mut last: Option<(u64, Picture)> = None;
             while let Ok((at, f)) = vrx.recv() {
                 let origin = start.load(Ordering::Acquire);
                 if origin == NOT_YET || ending.pictures.load(Ordering::Relaxed) {
@@ -443,7 +491,7 @@ impl Encoder {
                 // when that one was: a replay finds pictures by that moment.
                 let (fill_at, fill) = last.as_ref().map_or((at, &f), |(t, p)| (*t, p));
                 for _ in 0..gap {
-                    if pipe.write_all(&fill.data).is_err() {
+                    if pipe.write_all(fill.bytes()).is_err() {
                         fail.store(true, Ordering::Relaxed);
                         return None;
                     }
@@ -455,7 +503,7 @@ impl Encoder {
                     ending.pictures.store(true, Ordering::Release);
                     continue;
                 }
-                if pipe.write_all(&f.data).is_err() {
+                if pipe.write_all(f.bytes()).is_err() {
                     fail.store(true, Ordering::Relaxed);
                     return None;
                 }
@@ -520,6 +568,8 @@ impl Encoder {
 
         Ok(Self {
             video: Some(vtx),
+            nv12,
+            spare: Mutex::default(),
             audio: Some(atx),
             writers: Some((picture_writer, sound)),
             size: (s.w, s.h),
@@ -561,6 +611,38 @@ impl Encoder {
         if (f.w, f.h) != self.size {
             return;
         }
+        if self.nv12 {
+            // Not the usual way in, which is `push_nv12`: right, though slower.
+            let mut spare = self.spare.lock().unwrap();
+            spare.retain(|a| (a.w, a.h) == self.size);
+            let mut n = spare
+                .iter()
+                .position(|a| Arc::strong_count(a) == 1)
+                .and_then(|i| Arc::try_unwrap(spare.swap_remove(i)).ok())
+                .unwrap_or_else(|| Nv12::new(self.size.0, self.size.1));
+            Nv12::from_rgba(&f, &mut n);
+            let n = Arc::new(n);
+            spare.push(n.clone());
+            spare.truncate(4);
+            drop(spare);
+            return self.send(Picture::Nv12(n), at);
+        }
+        self.send(Picture::Rgba(f), at);
+    }
+
+    /// Whether this encoder is fed with `push_nv12`.
+    pub fn takes_nv12(&self) -> bool {
+        self.nv12
+    }
+
+    /// `push_video` for an encoder that `takes_nv12`; others ignore it.
+    pub fn push_nv12(&self, n: Arc<Nv12>, at: u64) {
+        if self.nv12 && (n.w, n.h) == self.size {
+            self.send(Picture::Nv12(n), at);
+        }
+    }
+
+    fn send(&self, f: Picture, at: u64) {
         // Held while sending, so that a stop comes before or after this picture.
         let _sending = self.sound_until.lock().unwrap();
         if self.end.pictures.load(Ordering::Relaxed) {
@@ -694,6 +776,18 @@ pub(crate) fn never_ending() -> Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streams_description_is_never_the_cause_shown() {
+        let nv12 =
+            "  Stream #1:0: Video: rawvideo (NV12 / 0x3231564E), nv12(tv, bt709/unknown/unknown), 1920x1080";
+        assert!(!is_cause(nv12));
+        assert!(is_cause(
+            "[aost#0:1/aac @ 0] Error submitting a packet to the muxer: Error number -10054 occurred"
+        ));
+        assert!(is_cause("[vost#0:0 @ 0] Unknown encoder 'nothing_nvenc'"));
+        assert!(!is_cause("Conversion failed!"));
+    }
 
     fn arguments(codec: &str, path: &str, split: u32) -> Vec<String> {
         let spec = Spec {
@@ -834,7 +928,7 @@ mod tests {
         let (mut heard, _) = listener.accept().unwrap();
         thread::spawn(move || std::io::copy(&mut heard, &mut std::io::sink()));
         let log = Arc::new(Mutex::new(FrameLog::new(30)));
-        let last = Some((0, Arc::new(Frame::new(1920, 1080))));
+        let last = Some((0, Picture::Rgba(Arc::new(Frame::new(1920, 1080)))));
         let tail = PictureTail { pipe, last, frames: 300 - behind, log: log.clone() };
         let pictures = thread::spawn(move || {
             thread::sleep(busy);
@@ -843,6 +937,8 @@ mod tests {
         let sound = thread::spawn(move || Some(SoundTail { sock, samples: 480_000 }));
         Encoder {
             video: None,
+            nv12: false,
+            spare: Mutex::default(),
             audio: None,
             writers: Some((pictures, sound)),
             size: (1920, 1080),
