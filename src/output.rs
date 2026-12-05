@@ -971,7 +971,7 @@ pub(crate) fn never_ending() -> Encoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1328,6 +1328,19 @@ mod tests {
             began_at: Instant::now(),
             failed_seen: Mutex::new(None),
         }
+    }
+
+    /// An encoder of destination group `slot` whose card encoder has just
+    /// failed to start, as `fallback` reads it.
+    pub(crate) fn hardware_ended(slot: usize, spec: Spec) -> Encoder {
+        let mut enc = finishing(idle_process(2), Duration::ZERO, 0);
+        enc.slot = slot;
+        enc.codec = "test_qsv".into();
+        enc.retry = Some(Spec { codec: "test_qsv".into(), ..spec });
+        enc.hardware_fault.store(true, Ordering::Relaxed);
+        enc.failed.store(true, Ordering::Relaxed);
+        enc.log_done.store(true, Ordering::Release);
+        enc
     }
 
     /// Runs for about `seconds` and never reads its input.

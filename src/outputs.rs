@@ -976,7 +976,10 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
     // Only the encoder's name goes to the log: the reason may carry an address.
     eprintln!("{label}: {hardware} did not start, using libx264");
     let started = start_again(spec, program, ended.takes_nv12());
-    let replacement = started.ok()?;
+    let mut replacement = started.ok()?;
+    // The same destination group, so that a later restart brings back that
+    // group alone.
+    replacement.slot = ended.slot;
     let said = t!(
         "outputs.hardware_fallback",
         label = label,
@@ -1121,6 +1124,20 @@ mod tests {
         let enc = start_again(program_spec(), false, true).unwrap();
         assert!(!enc.takes_nv12(), "only the program's own outputs take NV12");
         enc.finish(Duration::from_secs(2));
+    }
+
+    /// A stream's software replacement stands for the same destination group,
+    /// or a later drop would bring back another group.
+    #[test]
+    fn a_software_replacement_keeps_the_destination_group() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let ended = crate::output::tests::hardware_ended(1, program_spec());
+        let (replacement, _) = try_software(&ended, true).expect("the card's encoder was at fault");
+        assert_eq!(replacement.slot, 1);
+        replacement.finish(Duration::from_secs(2));
+        ended.finish(Duration::from_secs(1));
     }
 
     /// The pipe follows what composes the program when the encoder starts.
