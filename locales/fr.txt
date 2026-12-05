@@ -467,7 +467,7 @@ settings.compose_on_gpu = Composer sur la carte graphique
 settings.compositor_starting = Démarrage…
 settings.on_gpu = Sur la carte graphique : {name}
 settings.on_cpu = Sur le processeur : {reason}
-settings.cpu_sizes = Les sorties sont alors faites à la taille du projet. Quand la carte graphique compose, elle réduit les enregistrements et les flux ; les sorties SRT, les enregistrements séparés par entrée et les sorties à profil de montage sont réduits par le processeur, ce qui lui coûte du temps.
+settings.cpu_sizes = Les sorties sont alors faites à la taille du projet. Quand la carte graphique compose, elle réduit les enregistrements et les flux. Les sorties SRT, les enregistrements séparés par entrée et les enregistrements à profil de montage restent toujours à la taille du projet, et ne prennent qu'une division de sa cadence.
 settings.gpu_try_again = Décochez puis recochez la case pour réessayer la carte.
 
 # src/ui/windows.rs
@@ -1046,6 +1046,12 @@ settings.ffmpeg_hw_note = Un échec ne retire pas l'encodeur de la liste : il pe
 settings.ffmpeg_hw_recheck = Vérifier à nouveau
 settings.ffmpeg_bad_variable = La variable {name} est définie ({value}) mais ne désigne pas un ffmpeg utilisable : indiquez le chemin complet du fichier ffmpeg ou de son dossier, ou supprimez la variable, puis relancez LiveCraft.
 settings.ffmpeg_no_answer = ffmpeg a été trouvé mais ne répond pas : le fichier est peut-être abîmé ou il manque des bibliothèques (DLL). Réinstallez-le, ou indiquez un autre ffmpeg dans la variable {name}, puis relancez LiveCraft.
+settings.output_size = Taille
+settings.size_project = Taille du projet ({w}x{h})
+settings.size_height = {height}p ({w}x{h})
+settings.output_rate = Cadence
+settings.rate_project = Cadence du projet ({fps} i/s)
+settings.rate_part = 1/{n} de la cadence du projet ({fps} i/s)
 
 # src/delay.rs, src/ui/input_settings.rs (Video Delay)
 model.kind.video_delay = Retard vidéo
@@ -1076,9 +1082,3 @@ update.up_to_date = Vérifié le {when} : LiveCraft est à jour.
 update.found = Vérifié le {when} : LiveCraft {version} est disponible.
 update.check_now = Vérifier maintenant
 update.what_is_sent = Une seule demande à l'API publique de GitHub, quelques secondes après le démarrage et au plus une fois par jour. Elle ne porte que le nom et la version du programme, rien sur vos projets. GitHub voit votre adresse IP, comme pour toute page web ; Windows peut aussi vérifier le certificat de GitHub auprès de son émetteur.
-settings.output_size = Taille
-settings.size_project = Taille du projet ({w}x{h})
-settings.size_height = {height}p ({w}x{h})
-settings.output_rate = Cadence
-settings.rate_project = Cadence du projet ({fps} i/s)
-settings.rate_part = 1/{n} de la cadence du projet ({fps} i/s)

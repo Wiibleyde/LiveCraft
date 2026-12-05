@@ -377,6 +377,24 @@ impl Engine {
         Format::of(self.format(), self.size_here(size), rate_div)
     }
 
+    /// What a recorder makes: its own size when the card scales it, which an
+    /// editing profile's file is not (it is not given as NV12).
+    fn recording_made_as(&self, cfg: &RecordCfg) -> Format {
+        if cfg.editing().is_some() {
+            self.made_at_project_size(cfg.rate_div)
+        } else {
+            self.made_as(&cfg.size, cfg.rate_div)
+        }
+    }
+
+    /// What an output the card does not scale is made as: SRT, a recording per
+    /// input and a recording with an editing profile. A smaller size for them
+    /// would be made on the processor for every picture, a cost not measured,
+    /// so they keep the project's size and take only a division of its rate.
+    fn made_at_project_size(&self, rate_div: u32) -> Format {
+        Format::of(self.format(), "", rate_div)
+    }
+
     pub fn is_recording(&self) -> bool {
         !self.recorders.lock().unwrap().is_empty()
     }
@@ -427,7 +445,7 @@ impl Engine {
         let mut first = String::new();
         for (n, cfg) in cfgs.iter().enumerate().filter(|(_, c)| c.enabled) {
             let dir = if cfg.folder.is_empty() { fallback_dir } else { &cfg.folder };
-            let made = self.made_as(&cfg.size, cfg.rate_div);
+            let made = self.recording_made_as(cfg);
             let path = std::path::Path::new(dir)
                 .join(format!("{stamp}-{}.{}", n + 1, cfg.extension()))
                 .to_string_lossy()
@@ -528,7 +546,7 @@ impl Engine {
             .collect();
         let groups = setup_groups(&wanted, self.format())
             .into_iter()
-            .map(|(quality, members)| Group {
+            .map(|(setup, members)| Group {
                 slot: members[0],
                 label: if members.len() > 1 || members[0] == 0 {
                     t!("outputs.streaming_shared", count = members.len())
@@ -536,10 +554,10 @@ impl Engine {
                     t!("outputs.streaming_n", n = members[0] + 1)
                 },
                 urls: members.iter().map(|n| address(ready[*n])).collect(),
-                format: quality.format,
-                codec: quality.codec,
-                kbps: quality.kbps,
-                audio_kbps: quality.audio_kbps,
+                format: setup.format,
+                codec: setup.codec,
+                kbps: setup.kbps,
+                audio_kbps: setup.audio_kbps,
                 keys: members.iter().map(|n| ready[*n].key.trim().to_string()).collect(),
             })
             .collect();
@@ -686,8 +704,9 @@ impl Engine {
             return Err(t!("outputs.profile_missing", n = 1, encoder = p.encoder));
         }
         let stamp = stamp();
-        // Made as the first recorder is, which these files are set by.
-        let made = self.made_as(&cfg.size, cfg.rate_div);
+        // At the rate of the first recorder, which these files are set by, but
+        // always at the project's size.
+        let made = self.made_at_project_size(cfg.rate_div);
         let mut started: Vec<(u64, Encoder)> = Vec::new();
         for input in inputs {
             let safe: String =
@@ -751,7 +770,7 @@ impl Engine {
         let cfgs = self.state.lock().unwrap().project.srt.clone();
         let mut started: Vec<(Route, Encoder)> = Vec::new();
         for (n, c) in cfgs.iter().enumerate().filter(|(_, c)| c.enabled) {
-            let made = self.made_as(&c.size, c.rate_div);
+            let made = self.made_at_project_size(c.rate_div);
             let opened = Encoder::start(Spec {
                 label: format!("SRT {}", n + 1),
                 target: Target::Srt(c.url.clone()),
@@ -1031,15 +1050,15 @@ pub(crate) fn setup_groups_with(
     project: (usize, usize, u32),
     resolve: impl Fn(&str) -> String,
 ) -> Vec<(Setup, Vec<usize>)> {
-    let quality = |c: &StreamCfg| Setup {
+    let setup = |c: &StreamCfg| Setup {
         format: Format::of(project, &c.size, c.rate_div),
         codec: resolve(&c.codec),
         kbps: c.kbps,
         audio_kbps: c.audio_kbps,
     };
-    let lead = ready.first().map(quality);
+    let lead = ready.first().map(setup);
     outsize::group(ready.iter().enumerate().map(|(n, c)| {
-        let own = if n == 0 || c.shared { lead.clone().unwrap_or_else(|| quality(c)) } else { quality(c) };
+        let own = if n == 0 || c.shared { lead.clone().unwrap_or_else(|| setup(c)) } else { setup(c) };
         (own, n)
     }))
 }
@@ -1329,6 +1348,15 @@ mod tests {
         // when that changes.
         *engine.compositor.lock().unwrap() = Compositor::Gpu("a card".into());
         assert_eq!(engine.made_as("720p", 2), Format { w: 1280, h: 720, fps: 25, every: 2 });
+        // On the card a plain recording keeps its own size; the three the card
+        // does not scale (editing profile, SRT, one file per input) stay at
+        // the project's, with their division of the rate.
+        let mut rec = RecordCfg { size: "720p".into(), rate_div: 2, ..RecordCfg::default() };
+        assert_eq!(engine.recording_made_as(&rec), Format { w: 1280, h: 720, fps: 25, every: 2 });
+        rec.profile = crate::model::EDITING_PROFILES[0].id.into();
+        assert!(rec.editing().is_some());
+        assert_eq!(engine.recording_made_as(&rec), Format { w: 1920, h: 1080, fps: 25, every: 2 });
+        assert_eq!(engine.made_at_project_size(2), Format { w: 1920, h: 1080, fps: 25, every: 2 });
         *engine.compositor.lock().unwrap() = Compositor::Cpu("no card".into());
         assert_eq!(engine.made_as("720p", 2), Format { w: 1920, h: 1080, fps: 25, every: 2 });
         assert_eq!(engine.made_as("720p", 1), Format { w: 1920, h: 1080, fps: 50, every: 1 });
