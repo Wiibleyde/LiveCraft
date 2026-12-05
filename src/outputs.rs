@@ -990,6 +990,7 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
     // The same destination group, so that a later restart brings back that
     // group alone.
     replacement.slot = ended.slot;
+    ended.file_taken_over();
     let said = t!(
         "outputs.hardware_fallback",
         label = label,
