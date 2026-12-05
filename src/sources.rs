@@ -6,6 +6,7 @@ use crate::decode::{self, Hardware};
 use crate::frame::Frame;
 use crate::model::{Input, Kind, ListItem, TitleObject, TitleStyle};
 use crate::netvideo::{self, Net};
+use crate::playout::{self, Playout};
 use crate::titles::{self, Stroke};
 use crate::{playback, text};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -27,12 +28,24 @@ pub(crate) fn ffmpeg_missing() -> &'static str {
 pub struct Ring {
     q: Mutex<VecDeque<f32>>,
     cap: usize,
+    /// Stereo frames pushed and taken out since the last `clear`, so the
+    /// place of the next one in the stream is known (see `playout`).
+    counts: [AtomicU64; 2],
 }
 
 impl Ring {
     pub fn new(seconds: f32) -> Self {
         let cap = (AUDIO_RATE as f32 * 2.0 * seconds) as usize;
-        Self { q: Mutex::new(VecDeque::with_capacity(cap)), cap }
+        Self { q: Mutex::new(VecDeque::with_capacity(cap)), cap, counts: Default::default() }
+    }
+
+    /// Frames pushed in all, and frames that left it (pulled, discarded or dropped).
+    pub fn pushed(&self) -> u64 {
+        self.counts[0].load(Ordering::Relaxed)
+    }
+
+    pub fn left(&self) -> u64 {
+        self.counts[1].load(Ordering::Relaxed)
     }
 
     pub fn room(&self) -> usize {
@@ -53,6 +66,7 @@ impl Ring {
         let mut q = self.q.lock().unwrap();
         let n = (frames * 2).min(q.len());
         q.drain(..n);
+        self.counts[1].fetch_add(n as u64 / 2, Ordering::Relaxed);
     }
 
     /// Adds samples, dropping the oldest if the reader fell behind.
@@ -61,18 +75,24 @@ impl Ring {
         q.extend(s.iter().copied());
         let extra = q.len().saturating_sub(self.cap);
         q.drain(..extra);
+        self.counts[0].fetch_add(s.len() as u64 / 2, Ordering::Relaxed);
+        self.counts[1].fetch_add(extra as u64 / 2, Ordering::Relaxed);
     }
 
     /// Fills `out`, padding with silence on underrun.
     pub fn pull(&self, out: &mut [f32]) {
         let mut q = self.q.lock().unwrap();
+        let n = out.len().min(q.len());
         for v in out.iter_mut() {
             *v = q.pop_front().unwrap_or(0.0);
         }
+        self.counts[1].fetch_add(n as u64 / 2, Ordering::Relaxed);
     }
 
     pub fn clear(&self) {
-        self.q.lock().unwrap().clear();
+        let mut q = self.q.lock().unwrap();
+        q.clear();
+        self.counts.iter().for_each(|c| c.store(0, Ordering::Relaxed));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -156,6 +176,9 @@ pub struct InputRt {
     /// judged it. Lets "no signal" count only from when it should have moved.
     signal_watched: AtomicBool,
     children: Mutex<Vec<Child>>,
+    /// Only a live network input: its picture and sound are played by stream
+    /// time rather than as they arrive. `latest` and `seq` then follow it.
+    pub(crate) playout: Option<Mutex<Playout>>,
 }
 
 /// How long a watched input may send no new picture before it counts as
@@ -247,15 +270,32 @@ impl InputRt {
             last_pic_ms: AtomicU64::new(clock_ms()),
             signal_watched: AtomicBool::new(false),
             children: Mutex::new(Vec::new()),
+            playout: None,
         })
     }
 
+    /// A live network input, played by stream time. Its ring holds more than
+    /// others', for the latency it may need (`playout`).
+    pub(crate) fn for_network(fps: u32, buffer_ms: u32) -> Arc<Self> {
+        let mut rt = Self::build(Some(Ring::new(2.5)), true, None);
+        Arc::get_mut(&mut rt).unwrap().playout = Some(Mutex::new(Playout::new(fps, buffer_ms)));
+        rt
+    }
+
     pub fn latest(&self) -> Option<Arc<Frame>> {
-        self.frame.lock().unwrap().clone()
+        match &self.playout {
+            // Before the first picture reaches `P` there is none shown; then
+            // `frame` is only what the input was seeded with (a placeholder),
+            // as `publish` never writes it for a played-out input.
+            Some(p) => Playout::locked(p, |p| p.shown(playout::clock()))
+                .or_else(|| self.frame.lock().unwrap().clone()),
+            None => self.frame.lock().unwrap().clone(),
+        }
     }
 
     pub fn seq(&self) -> u64 {
-        self.seq.load(Ordering::Acquire)
+        let own = self.seq.load(Ordering::Acquire);
+        own + self.playout.as_ref().map_or(0, |p| Playout::locked(p, |p| p.changes(playout::clock())))
     }
 
     pub fn peak(&self) -> f32 {
@@ -357,6 +397,11 @@ impl InputRt {
 
     /// Returns the buffer it replaced when nobody else still uses it.
     pub fn publish(&self, f: Frame) -> Option<Frame> {
+        if let Some(p) = &self.playout {
+            // A picture arriving is what the no-signal watch counts, shown yet or not.
+            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
+            return Playout::locked(p, |p| p.picture(playout::clock(), f));
+        }
         let old = self.frame.lock().unwrap().replace(Arc::new(f));
         self.seq.fetch_add(1, Ordering::Release);
         self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
@@ -503,6 +548,10 @@ pub fn start_seeded(
     let waits = input.kind.has_timeline() || countdown;
     let rt = if let Kind::VideoCall { .. } = input.kind {
         InputRt::for_call()
+    } else if let Kind::Network { url, buffer_ms } = &input.kind
+        && !crate::audio::may_run_ahead(url)
+    {
+        InputRt::for_network(fps, *buffer_ms)
     } else {
         InputRt::new(has_audio, !waits)
     };
@@ -1170,14 +1219,35 @@ fn run_capture_with(
         cmd.args(session_card.unwrap_or_default());
         rt.hardware.store(session_card.is_some(), Ordering::Relaxed);
         cmd.args(input_args);
-        cmd.args(["-map", "0:v:0", "-vf", &fit_filter(w, h, fps)]);
+        // A network input played by stream time (`playout`) has its pictures
+        // and sound laid on one clock from zero, gaps filled: picture n is
+        // at n / fps and sound frame m at m / 48000, whatever the sender's
+        // muxing, which is what the play position steers by.
+        let timed = rt.playout.is_some();
+        if let Some(p) = &rt.playout {
+            // Together: the ring's counts and the playout's are one position.
+            Playout::locked(p, |p| p.reset());
+            if let Some(r) = &rt.audio {
+                r.clear();
+            }
+        }
+        if timed {
+            let fit = format!("fps={fps}:start_time=0,{}", fit_scale(w, h));
+            cmd.args(["-map", "0:v:0", "-vf", &fit, "-fps_mode", "cfr"]);
+        } else {
+            cmd.args(["-map", "0:v:0", "-vf", &fit_filter(w, h, fps)]);
+        }
         cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         // Sound leaves over a local socket: stdout already carries pictures.
         let audio_port =
             if rt.audio.is_some() && !no_audio { TcpListener::bind("127.0.0.1:0").ok() } else { None };
         let sends_audio = audio_port.is_some();
         if let Some(port) = audio_port.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()) {
-            cmd.args(["-map", "0:a:0?", "-f", "s16le", "-ar", "48000", "-ac", "2"]);
+            cmd.args(["-map", "0:a:0?"]);
+            if timed {
+                cmd.args(["-af", "aresample=async=1:first_pts=0"]);
+            }
+            cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2"]);
             cmd.arg(format!("tcp://127.0.0.1:{port}"));
         }
         let spawned = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -1344,6 +1414,9 @@ pub(crate) fn pump_audio(rt: &InputRt, mut out: impl Read, session_stop: Option<
             thread::sleep(Duration::from_millis(5));
         }
         ring.push(&samples);
+        if let Some(p) = &rt.playout {
+            Playout::locked(p, |p| p.sound(playout::clock(), ring.pushed()));
+        }
     }
 }
 
