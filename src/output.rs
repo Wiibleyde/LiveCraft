@@ -1529,6 +1529,7 @@ pub(crate) mod tests {
             fps,
             kbps: 1000,
             audio_kbps: 64,
+            quality: None,
             audio: AudioPick::MASTER,
         };
         let encoder = Encoder::start(spec).unwrap();

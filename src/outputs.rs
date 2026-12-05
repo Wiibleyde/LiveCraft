@@ -1080,6 +1080,7 @@ mod tests {
             h: 360,
             fps: 30,
             kbps: 1000,
+            quality: None,
             audio_kbps: 128,
             audio: AudioPick::MASTER,
         }
