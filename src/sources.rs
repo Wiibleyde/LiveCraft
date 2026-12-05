@@ -1964,6 +1964,22 @@ mod tests {
         assert!(on < 0.6 * off, "on {on} against off {off}");
     }
 
+    /// A network input played by stream time deinterlaces first, then lays its pictures on
+    /// one clock from zero, on either pipe.
+    #[test]
+    fn a_stream_played_by_stream_time_deinterlaces_before_its_clock() {
+        for pipe in [Pipe::Nv12, Pipe::Rgba] {
+            let timed = input_filter(640, 360, 25, pipe, Deinterlace::Auto, Some(Origin::Stream), true);
+            let at = |needle: &str| timed.find(needle).unwrap_or_else(|| panic!("{needle} in {timed}"));
+            assert!(at("bwdif") < at("fps=25:start_time=0"), "{timed}");
+            assert!(at("fps=25:start_time=0") < at("scale"), "{timed}");
+            let off = input_filter(640, 360, 25, pipe, Deinterlace::Off, Some(Origin::Stream), true);
+            assert!(off.starts_with("fps=25:start_time=0,") && !off.contains("bwdif"), "{off}");
+            let plain = input_filter(640, 360, 25, pipe, Deinterlace::Auto, Some(Origin::Stream), false);
+            assert!(plain.starts_with("bwdif") && !plain.contains("start_time"), "{plain}");
+        }
+    }
+
     #[test]
     fn nv12_is_piped_only_while_the_card_composes() {
         assert_eq!(Pipe::live(true, 1920, 1080), Pipe::Nv12);
