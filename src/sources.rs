@@ -398,6 +398,8 @@ impl InputRt {
     /// Returns the buffer it replaced when nobody else still uses it.
     pub fn publish(&self, f: Frame) -> Option<Frame> {
         if let Some(p) = &self.playout {
+            // A picture arriving is what the no-signal watch counts, shown yet or not.
+            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
             return Playout::locked(p, |p| p.picture(playout::clock(), f));
         }
         let old = self.frame.lock().unwrap().replace(Arc::new(f));
