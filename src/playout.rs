@@ -217,6 +217,19 @@ impl Playout {
         pictures.saturating_mul(self.size).min(self.ceiling)
     }
 
+    /// The longest latency the room can hold: the queue must span `P..newest`,
+    /// that is `L` seconds of pictures and one more, with another to spare.
+    /// Beyond it the room loop would drop pictures that are not yet shown,
+    /// the picture at `P` would never be reached and the picture would freeze
+    /// while the sound plays on, as for 4K at 60 fps (32 pictures, 0.53 s).
+    fn most(&self) -> f64 {
+        if self.size == 0 {
+            return MOST;
+        }
+        let held = (self.ceiling / self.size).saturating_sub(2).max(1);
+        MOST.min(held as f64 / self.fps)
+    }
+
     /// The latency now, in seconds.
     #[cfg(test)]
     pub fn latency(&self) -> f64 {
@@ -277,14 +290,17 @@ impl Playout {
         let dt = (now - self.at).clamp(0.0, 1.0);
         self.at = now;
         let Some((offset, newest)) = self.reference(now) else { return };
-        let want = (self.v.gap(now).max(self.a.gap(now)) + MARGIN).clamp(self.floor, MOST);
+        let most = self.most();
+        let want = (self.v.gap(now).max(self.a.gap(now)) + MARGIN).max(self.floor).min(most);
         // Raised a little beyond need: `P` follows a raise only gently, and
         // each small step up would otherwise find it just short again.
         if want > self.l {
-            self.l = (want + MARGIN / 2.0).min(MOST);
+            self.l = (want + MARGIN / 2.0).min(most);
         } else if want < self.l - MARGIN {
             self.l = (self.l - DECAY * dt).max(want);
         }
+        // What the room holds comes before the buffer setting and the start.
+        self.l = self.l.min(most);
         let target = now - offset - self.l;
         let p = match self.p {
             // Far behind what has arrived, as for a sender faster than real time.
@@ -309,7 +325,11 @@ impl Playout {
         self.p = Some(p);
         let mut gone = Vec::new();
         while self.queue.len() > 1 && self.queue[1].0 <= p {
-            gone.extend(self.queue.pop_front().map(|q| q.1));
+            // Counted out as it goes, or the room loop below still counts it.
+            if let Some((_, f)) = self.queue.pop_front() {
+                self.bytes -= f.data.len();
+                gone.push(f);
+            }
         }
         // Over the room: the oldest still to come go too, two always kept.
         let room = self.room();
@@ -327,7 +347,6 @@ impl Playout {
         }
         // Reused only once nothing shows it: the mixer may still hold it.
         for g in gone {
-            self.bytes -= g.data.len();
             if self.spare.is_some() {
                 self.dead.push(g);
             } else {

@@ -224,6 +224,8 @@ fn steady_1080p(fps: u32) -> (usize, u64) {
         po.behind(t, 0);
         most = most.max(po.queued_bytes());
     }
+    // The picture shown moves on with the clock, a picture at a time.
+    assert!(po.changes(t) as f64 > (t - 2.0 * MOST) * fps as f64 * 0.9, "{} changes", po.changes(t));
     assert!((po.latency() - MOST).abs() < 1e-9, "{}", po.latency());
     (most, po.dropped())
 }
@@ -262,6 +264,60 @@ fn a_burst_past_the_latency_and_a_lump_is_capped_and_counted() {
     assert_eq!(po.queued_bytes(), po.queued() * each);
     assert!(po.dropped() >= 150 - 45, "{} dropped", po.dropped());
     assert!(po.behind(1.0, 0).is_some(), "the sound position is still there");
+    // The sound catches up with the newest pictures, which are then shown.
+    ring.push(&vec![0.0; AUDIO_RATE * 2 * 4]);
+    po.sound(4.0, ring.pushed());
+    po.behind(4.0, 0);
+    assert!(po.shown(4.0).is_some() && po.changes(4.0) > 0, "a picture is shown");
+}
+
+/// Pictures that arrive on time over a longer span than the room holds: the
+/// latency is held to what the room spans, and the picture shown keeps
+/// changing, one at a time, while the sound plays on. `ceiling` pictures of 8x8.
+fn on_time_in_a_small_room(fps: u32, ceiling: usize) -> (Playout, f64) {
+    let each = picture_n(0).data.len();
+    let mut po = Playout::with_cap(fps, (MOST * 1000.0) as u32, ceiling * each);
+    let (mut t, mut m, step) = (0.0, 0u64, 1.0 / fps as f64);
+    let (mut last, mut n) = (0, 0u32);
+    while t < 12.0 {
+        t += step;
+        m += (step * AUDIO_RATE as f64) as u64;
+        po.sound(t, m);
+        po.picture(t, picture_n(n));
+        n += 1;
+        po.behind(t, 0);
+        if t > 4.0 {
+            // At 1 / fps apart, the picture changes by one every time.
+            let shown = number(&po.shown(t).unwrap());
+            assert!(shown >= last, "{shown} after {last} at {t}");
+            if last > 0 {
+                assert!(shown - last <= 1, "{shown} after {last} at {t}");
+            }
+            last = shown;
+        }
+    }
+    (po, t)
+}
+
+#[test]
+fn the_picture_keeps_changing_when_the_room_is_shorter_than_the_latency() {
+    // 20 pictures at 30 fps span 0.67 s, less than the 1 s asked for.
+    let (mut po, t) = on_time_in_a_small_room(30, 20);
+    assert!(po.latency() < 20.0 / 30.0, "latency {}", po.latency());
+    assert!(po.queued_bytes() <= po.room());
+    assert_eq!(po.dropped(), 0, "nothing on time is dropped");
+    let changes = po.changes(t);
+    assert!(changes as f64 > (t - 4.0) * 30.0 * 0.95, "{changes} changes");
+}
+
+/// 4K at 60 fps meets the ceiling at 32 pictures (0.53 s), and 1 s is the
+/// longest latency: the same, in the sizes the reviewer measured.
+#[test]
+fn uhd_at_60_fps_keeps_changing_at_the_longest_latency() {
+    let (mut po, t) = on_time_in_a_small_room(60, 32);
+    assert!(po.latency() < 32.0 / 60.0);
+    assert_eq!(po.dropped(), 0);
+    assert!(po.changes(t) as f64 > (t - 4.0) * 60.0 * 0.95);
 }
 
 /// The room has a floor of a few pictures and a ceiling in bytes.
@@ -273,4 +329,32 @@ fn the_room_has_a_floor_and_a_ceiling() {
     let mut big = Playout::new(60, 1000);
     big.picture(0.0, Frame::new(3840, 2160));
     assert_eq!(big.room(), QUEUE_CEILING, "4K at 60 fps meets the ceiling");
+}
+
+/// A picture passed by `P` is out of the room's count as soon as it goes:
+/// with the room full, pictures arriving on time are not dropped for it.
+#[test]
+fn pictures_passed_are_not_counted_against_the_room() {
+    let (fps, each) = (10u32, picture_n(0).data.len());
+    let mut po = Playout::with_cap(fps, 0, 7 * each);
+    let (mut t, mut m, mut n) = (1.0, AUDIO_RATE as u64, 0u32);
+    po.sound(t, m);
+    // A burst of eight, one more than the room, of which `P` has passed two.
+    for _ in 0..8 {
+        po.picture(t, picture_n(n));
+        n += 1;
+    }
+    // Then pictures come on time, in lumps of three, `P` passing
+    // one for each, and the queue at most the room.
+    for i in 0..60 {
+        t += 0.1;
+        m += AUDIO_RATE as u64 / 10;
+        po.sound(t, m);
+        for _ in 0..if i % 3 == 0 { 3 } else { 0 } {
+            po.picture(t, picture_n(n));
+            n += 1;
+        }
+        po.behind(t, 0);
+    }
+    assert_eq!(po.dropped(), 0, "nothing that was to come is dropped");
 }
