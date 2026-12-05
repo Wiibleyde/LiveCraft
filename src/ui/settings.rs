@@ -209,7 +209,7 @@ impl App {
                     ui.checkbox(&mut o.enabled, format!("{}", n + 1));
                     ui.add(egui::TextEdit::singleline(&mut o.url).desired_width(260.0));
                     ui.add(egui::DragValue::new(&mut o.kbps).range(500..=50000).suffix(" kb/s"));
-                    size_and_rate(ui, ("srt", n), true, &mut o.size, &mut o.rate_div, project);
+                    size_and_rate(ui, ("srt", n), true, false, &mut o.size, &mut o.rate_div, project);
                 });
             });
         }
@@ -337,7 +337,8 @@ impl App {
                     }
                     ui.add(egui::Slider::new(&mut r.audio_kbps, 64..=320).text(t!("settings.audio_kbps")));
                 }
-                size_and_rate(ui, ("rec", n), false, &mut r.size, &mut r.rate_div, project);
+                let sized = r.editing().is_none();
+                size_and_rate(ui, ("rec", n), false, sized, &mut r.size, &mut r.rate_div, project);
                 ui.add(egui::Slider::new(&mut r.split_minutes, 0..=240).text(t!("settings.split_minutes")));
                 audio_pick(ui, "audio", &mut r.audio);
             });
@@ -366,7 +367,7 @@ impl App {
                 if n == 0 || !s.shared {
                     ui.add(egui::Slider::new(&mut s.kbps, 500..=50000).text(t!("settings.video_kbps")));
                     self.codec_combo(ui, "codec", &mut s.codec);
-                    size_and_rate(ui, ("stream", n), false, &mut s.size, &mut s.rate_div, project);
+                    size_and_rate(ui, ("stream", n), false, true, &mut s.size, &mut s.rate_div, project);
                 }
             });
         }
@@ -465,40 +466,46 @@ impl App {
 /// The pickers for the size and the frame rate an output is made at, within
 /// the project's: its height at the project's shape, and the project's rate or
 /// a whole division of it. `compact` is for a row that has no room for the
-/// words: it shows only the numbers, and says the rest when hovered.
+/// words: it shows only the numbers, and says the rest when hovered. Without
+/// `sized` (SRT, an editing profile: the card does not scale them, so they stay
+/// at the project's size) only the rate is offered.
 fn size_and_rate(
     ui: &mut egui::Ui,
     salt: (&'static str, usize),
     compact: bool,
+    sized: bool,
     size: &mut String,
     rate_div: &mut u32,
     project: (usize, usize, u32),
 ) {
     let (pw, ph, fps) = project;
     let mut row = |ui: &mut egui::Ui| {
-        if !compact {
-            ui.label(t!("settings.output_size"));
-        }
-        let (w, h) = crate::outsize::size_for((pw, ph), size);
-        let shown = if compact {
-            format!("{w}x{h}")
-        } else if size.is_empty() {
-            t!("settings.size_project", w = w, h = h).to_string()
-        } else {
-            t!("settings.size_height", height = h, w = w, h = h).to_string()
-        };
-        let picked = egui::ComboBox::from_id_salt((&salt, "size")).selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(size, String::new(), t!("settings.size_project", w = pw, h = ph));
-            for height in crate::outsize::HEIGHTS.into_iter().filter(|h| *h < ph) {
-                let (w, h) = crate::outsize::size_for((pw, ph), &crate::outsize::setting(height));
-                ui.selectable_value(
-                    size,
-                    crate::outsize::setting(height),
-                    t!("settings.size_height", height = h, w = w, h = h),
-                );
+        if sized {
+            if !compact {
+                ui.label(t!("settings.output_size"));
             }
-        });
-        picked.response.on_hover_text(t!("settings.output_size"));
+            let (w, h) = crate::outsize::size_for((pw, ph), size);
+            let shown = if compact {
+                format!("{w}x{h}")
+            } else if size.is_empty() {
+                t!("settings.size_project", w = w, h = h).to_string()
+            } else {
+                t!("settings.size_height", height = h, w = w, h = h).to_string()
+            };
+            let picked =
+                egui::ComboBox::from_id_salt((&salt, "size")).selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(size, String::new(), t!("settings.size_project", w = pw, h = ph));
+                    for height in crate::outsize::HEIGHTS.into_iter().filter(|h| *h < ph) {
+                        let (w, h) = crate::outsize::size_for((pw, ph), &crate::outsize::setting(height));
+                        ui.selectable_value(
+                            size,
+                            crate::outsize::setting(height),
+                            t!("settings.size_height", height = h, w = w, h = h),
+                        );
+                    }
+                });
+            picked.response.on_hover_text(t!("settings.output_size"));
+        }
         if !compact {
             ui.label(t!("settings.output_rate"));
         }
