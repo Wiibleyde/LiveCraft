@@ -1322,6 +1322,23 @@ mod tests {
         ended.finish(Duration::from_secs(1));
     }
 
+    /// A stream's software replacement is made at the size and rate of the
+    /// output it stands for, not the project's.
+    #[test]
+    fn a_software_replacement_keeps_the_size_and_rate() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let own = Spec { w: 320, h: 180, every: 2, fps: 15, ..program_spec() };
+        let ended = crate::output::tests::hardware_ended(1, own);
+        let (replacement, _) = try_software(&ended, true).expect("the card's encoder was at fault");
+        assert_eq!(replacement.size(), (320, 180));
+        let taken: Vec<bool> = (0..4).map(|_| replacement.due()).collect();
+        assert_eq!(taken, [true, false, true, false], "half the rate");
+        replacement.finish(Duration::from_secs(2));
+        ended.finish(Duration::from_secs(1));
+    }
+
     /// The pipe follows what composes the program when the encoder starts.
     #[test]
     fn the_pipe_follows_the_compositor() {
@@ -1717,6 +1734,56 @@ mod reconnect_tests {
     fn restarted(engine: &Engine, slot: usize) -> Option<(Vec<String>, u32)> {
         let wish = engine.stream_wish.lock().unwrap();
         wish.slots.get(&slot).and_then(|s| s.group.as_ref()).map(|g| (g.urls.clone(), g.kbps))
+    }
+
+    /// What a group is made as, as the wish keeps it for a restart.
+    fn made(engine: &Engine, slot: usize) -> Option<Format> {
+        let wish = engine.stream_wish.lock().unwrap();
+        wish.slots.get(&slot).and_then(|s| s.group.as_ref()).map(|g| g.format)
+    }
+
+    /// The groups are made of resolved settings, each carrying the slot and
+    /// keys of its first destination: two sizes are two slots, destinations
+    /// that come out the same are one, and a restart brings a group back at
+    /// its own size and rate, whatever the project says by then.
+    #[test]
+    fn stream_groups_carry_their_own_size_slot_and_keys() {
+        let mut project = Project::blank();
+        (project.out_w, project.out_h, project.fps) = (1920, 1080, 50);
+        let engine = Engine::start(project);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while *engine.compositor.lock().unwrap() == Compositor::Starting {
+            assert!(Instant::now() < deadline, "the mixer never chose");
+            thread::sleep(Duration::from_millis(20));
+        }
+        *engine.compositor.lock().unwrap() = Compositor::Gpu("a card".into());
+        let sized = |n: u32, size: &str, rate_div: u32| StreamCfg {
+            size: size.into(),
+            rate_div,
+            kbps: 4000,
+            codec: "libx264".into(),
+            ..dest(n, true)
+        };
+        // 1 and 3 come out the same (not marked as sharing); 2 is smaller.
+        set_streams(&engine, [sized(1, "", 1), sized(2, "720p", 2), sized(3, "", 1)]);
+        let (groups, count) = engine.stream_groups().unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(groups.iter().map(|g| g.slot).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(groups[0].keys, vec!["key1", "key3"]);
+        assert_eq!(groups[1].keys, vec!["key2"]);
+        running(&engine);
+        let small = Format { w: 1280, h: 720, fps: 25, every: 2 };
+        assert_eq!(made(&engine, 1), Some(small));
+        assert_eq!(made(&engine, 0), Some(Format { w: 1920, h: 1080, fps: 50, every: 1 }));
+        // The project and the destination change mid-show: the restart does
+        // not follow them.
+        {
+            let mut s = engine.state.lock().unwrap();
+            (s.project.out_w, s.project.out_h, s.project.fps) = (1280, 720, 25);
+            s.project.streams[1].size = "360p".into();
+        }
+        assert_eq!(made(&engine, 1), Some(small), "slot 2 restarts as it was made");
+        engine.shutdown();
     }
 
     #[test]
