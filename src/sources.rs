@@ -1376,7 +1376,7 @@ mod tests {
     #[test]
     fn what_should_be_moving_is_live_feeds_and_files() {
         let net = Kind::Network { url: String::new(), buffer_ms: 0 };
-        let cam = Kind::Camera { device: String::new(), ptz_host: String::new() };
+        let cam = Kind::Camera { device: String::new(), ptz_host: String::new(), mode: String::new() };
         for k in [
             &net,
             &cam,
