@@ -388,6 +388,7 @@ impl Engine {
         if self.is_recording() {
             return Ok(String::new());
         }
+        *self.output_failure.lock().unwrap() = None;
         let (w, h, fps) = self.format();
         let on_card = self.composing_on_card();
         let cfgs = self.state.lock().unwrap().project.records.clone();
@@ -542,6 +543,7 @@ impl Engine {
         if self.is_streaming() {
             return Ok(0);
         }
+        *self.output_failure.lock().unwrap() = None;
         let (groups, count) = self.stream_groups()?;
         let mut started: Vec<Encoder> = Vec::new();
         for g in &groups {
@@ -622,7 +624,9 @@ impl Engine {
                 if !heals {
                     self.stream_wish.lock().unwrap().give_up(slot);
                     eprintln!("stream: attempt {attempt} failed for good: {line}; giving up");
-                    *self.output_error.lock().unwrap() = Some(t!("outputs.streaming_stopped", reason = line));
+                    let said = t!("outputs.streaming_stopped", reason = line);
+                    *self.output_failure.lock().unwrap() = Some(said.clone());
+                    *self.output_error.lock().unwrap() = Some(said);
                     return;
                 }
                 eprintln!(
@@ -868,23 +872,28 @@ impl Engine {
     }
 
     /// A stream encoder ended on its own. While the stream is wanted, a restart
-    /// is scheduled; returns what to tell the operator.
-    fn stream_lost(&self, slot: usize, reason: &str) -> String {
+    /// is scheduled; returns what to tell the operator, and whether the stream
+    /// is given up on (no longer wanted, or it cannot heal). Only then does it
+    /// stay said in `output_failure`: a stream that is reconnecting is not a
+    /// stopped output, and may yet heal.
+    fn stream_lost(&self, slot: usize, reason: &str) -> (String, bool) {
         let reason = mask_keys(reason, &self.stream_keys());
         let mut wish = self.stream_wish.lock().unwrap();
-        if !wish.wanted {
-            return t!("outputs.streaming_stopped", reason = reason);
-        }
-        if cannot_heal(&reason) {
-            wish.give_up(slot);
+        let wanted = wish.wanted;
+        if !wanted || cannot_heal(&reason) {
+            if wanted {
+                wish.give_up(slot);
+                eprintln!("stream: lost for good ({reason}); giving up");
+            }
             drop(wish);
-            eprintln!("stream: lost for good ({reason}); giving up");
-            return t!("outputs.streaming_stopped", reason = reason);
+            let said = t!("outputs.streaming_stopped", reason = reason);
+            *self.output_failure.lock().unwrap() = Some(said.clone());
+            return (said, true);
         }
         let (n, wait) = wish.lost(slot, Instant::now());
         drop(wish);
         eprintln!("stream: lost ({reason}); reconnecting in {}s (attempt {n})", wait.as_secs());
-        t!("outputs.stream_reconnecting", reason = reason, secs = wait.as_secs(), n = n)
+        (t!("outputs.stream_reconnecting", reason = reason, secs = wait.as_secs(), n = n), false)
     }
 
     /// Lock order: `state` comes before `recorders`, `streamers` and
@@ -892,7 +901,7 @@ impl Engine {
     /// `state` is never taken while one of these is held. `streamers` comes
     /// before `stream_wish`.
     pub(crate) fn check_outputs(&self) {
-        let mut problem = None;
+        let (mut problem, mut stopped) = (None, None);
         for (slot, recording) in [(&self.recorders, true), (&self.streamers, false)] {
             let mut list = slot.lock().unwrap();
             for enc in list.iter() {
@@ -916,11 +925,14 @@ impl Engine {
                         // stream_lost takes `state` (for the keys) and `stream_wish`.
                         drop(list);
                         let reason = enc.failure().unwrap_or_default();
-                        problem = Some(if recording {
-                            t!("outputs.recording_stopped", reason = reason)
+                        if recording {
+                            stopped = Some(t!("outputs.recording_stopped", reason = reason));
                         } else {
-                            self.stream_lost(enc.slot, &reason)
-                        });
+                            match self.stream_lost(enc.slot, &reason) {
+                                (said, true) => stopped = Some(said),
+                                (said, false) => problem = Some(said),
+                            }
+                        }
                     }
                 }
                 finish_later(vec![enc], Duration::from_secs(2));
@@ -942,7 +954,7 @@ impl Engine {
                     problem = Some(said);
                 }
                 None => {
-                    problem = Some(t!("outputs.multi_failed", reason = enc.failure().unwrap_or_default()))
+                    stopped = Some(t!("outputs.multi_failed", reason = enc.failure().unwrap_or_default()))
                 }
             }
             finish_later(vec![enc], Duration::from_secs(2));
@@ -951,12 +963,16 @@ impl Engine {
         let mut srt = self.srt.lock().unwrap();
         if let Some(i) = srt.iter().position(|(_, e)| e.failure().is_some() && e.last_words_in()) {
             let (_, enc) = srt.remove(i);
-            problem = Some(t!("outputs.srt_stopped", reason = enc.failure().unwrap_or_default()));
+            stopped = Some(t!("outputs.srt_stopped", reason = enc.failure().unwrap_or_default()));
             finish_later(vec![enc], Duration::from_secs(2));
         }
         drop(srt);
-        if problem.is_some() {
-            *self.output_error.lock().unwrap() = problem;
+        // A warning is said once; only an output that stopped stays said.
+        if stopped.is_some() {
+            *self.output_failure.lock().unwrap() = stopped.clone();
+        }
+        if let Some(msg) = stopped.or(problem) {
+            *self.output_error.lock().unwrap() = Some(msg);
         }
     }
 }
@@ -984,6 +1000,7 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
     // The same destination group, so that a later restart brings back that
     // group alone.
     replacement.slot = ended.slot;
+    ended.file_taken_over();
     let said = t!(
         "outputs.hardware_fallback",
         label = label,
@@ -1041,6 +1058,67 @@ mod tests {
         engine.call("StartStopNetOutput", &Args::new()).unwrap();
         assert!(!engine.is_net());
         engine.shutdown();
+    }
+
+    /// A recording whose encoder will not open, as h264_nvenc on a driver
+    /// too old for the FFmpeg build, leaves no empty file, and its reason stays
+    /// readable in the API until recording starts again.
+    #[test]
+    fn a_recording_whose_encoder_will_not_open_leaves_no_empty_file_and_says_why() {
+        use crate::output::{Encoder, Spec, Target};
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("livecraft-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("failed.mp4");
+        // libx264 refuses an odd size when it opens, after ffmpeg has made the
+        // file: the same order as an NVENC driver that is too old.
+        let (w, h) = (161, 91);
+        let spec = Spec {
+            label: "test".into(),
+            target: Target::File { path: path.to_string_lossy().into(), split_minutes: 0 },
+            codec: "libx264".into(),
+            w,
+            h,
+            fps: 25,
+            kbps: 1000,
+            quality: None,
+            audio_kbps: 64,
+            audio: crate::model::AudioPick::MASTER,
+        };
+        let engine = Engine::start(Project::blank());
+        let encoder = Encoder::start(spec).unwrap();
+        let picture = std::sync::Arc::new(crate::frame::Frame::new(w, h));
+        let gave_up = Instant::now() + Duration::from_secs(15);
+        while encoder.failure().is_none() {
+            assert!(Instant::now() < gave_up, "the encoder never failed");
+            let now = crate::clock::now();
+            encoder.push_video(picture.clone(), now);
+            encoder.push_audio(vec![0i16; 2 * 960], now);
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(path.exists(), "ffmpeg made the file before failing, as reported");
+        engine.recorders.lock().unwrap().push(encoder);
+        engine.check_outputs();
+        // It is finished on its own thread, once ffmpeg has exited.
+        let removed_by = Instant::now() + Duration::from_secs(10);
+        while path.exists() {
+            assert!(Instant::now() < removed_by, "the empty file is still there");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let said = engine.output_failure.lock().unwrap().clone().unwrap_or_default();
+        assert!(said.contains("divisible by 2"), "ffmpeg's reason is kept: {said}");
+        assert!(engine.output_error.lock().unwrap().is_some(), "the window is told");
+        let xml = engine.xml_state();
+        assert!(xml.contains("<outputError>") && xml.contains("divisible by 2"), "{xml}");
+        // Starting again clears it, whatever then happens.
+        let _ = engine.start_recording(&dir.to_string_lossy());
+        engine.stop_recording();
+        assert!(engine.output_failure.lock().unwrap().is_none());
+        assert!(engine.xml_state().contains("<outputError></outputError>"));
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stopped recording whose picture or sound never comes, as when a loop
@@ -1462,7 +1540,9 @@ mod reconnect_tests {
         let engine = Engine::start(Project::blank());
         set_streams(&engine, [dest(1, false)]);
         running(&engine);
-        let said = engine.stream_lost(0, "rtmp://host1.example.com/app/key1: Server returned 403 Forbidden");
+        let (said, gave_up) =
+            engine.stream_lost(0, "rtmp://host1.example.com/app/key1: Server returned 403 Forbidden");
+        assert!(gave_up);
         assert!(said.contains("Server returned 403") && !said.contains("key1"), "{said}");
         assert_eq!(engine.stream_state(), StreamState::Off);
         assert!(!engine.is_streaming());
@@ -1471,8 +1551,29 @@ mod reconnect_tests {
         let engine = Engine::start(Project::blank());
         set_streams(&engine, [dest(1, false)]);
         running(&engine);
-        engine.stream_lost(0, "Connection refused");
+        let (_, gave_up) = engine.stream_lost(0, "Connection refused");
+        assert!(!gave_up);
         assert_eq!(engine.stream_state(), StreamState::Reconnecting(1));
+        engine.shutdown();
+    }
+
+    #[test]
+    fn only_a_stream_given_up_on_stays_said_as_a_failure() {
+        // Reconnecting: told once, not kept, so a heal leaves nothing red.
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [dest(1, false)]);
+        running(&engine);
+        let (said, gave_up) = engine.stream_lost(0, "Connection refused");
+        assert!(!gave_up && said.contains("Connection refused"), "{said}");
+        assert!(engine.output_failure.lock().unwrap().is_none());
+        engine.shutdown();
+        // Given up on: kept until something starts again.
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [dest(1, false)]);
+        running(&engine);
+        let (said, gave_up) = engine.stream_lost(0, "Server returned 403 Forbidden");
+        assert!(gave_up);
+        assert_eq!(engine.output_failure.lock().unwrap().clone(), Some(said));
         engine.shutdown();
     }
     /// A receiver for one publisher, as a streaming service would be. `None`
