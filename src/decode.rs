@@ -16,6 +16,7 @@
 //! (eight such files at once: 7.4 cores against 3.8). So a file of
 //! `CARD_BITRATE` or more goes to the card whatever its size.
 
+use crate::deinterlace::FieldOrder;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -55,6 +56,10 @@ const LOOK_WAIT: Duration = Duration::from_millis(1500);
 pub struct Look {
     /// No alpha channel.
     pub opaque: bool,
+    /// How the frames' fields were taken, for deinterlacing.
+    pub order: FieldOrder,
+    /// Frames a second, when the file says.
+    pub fps: Option<f64>,
 }
 
 /// Whether a pixel format ffprobe names has no alpha, of the ones known to
@@ -132,25 +137,36 @@ struct Picture {
     fps: f64,
     /// Missing when the line did not ask for it.
     pix_fmt: Option<String>,
+    /// Missing when the line did not ask for it.
+    order: Option<FieldOrder>,
+    /// What the container said, `None` when it did not.
+    declared_fps: Option<f64>,
     /// Bits per second of the video, or of the whole file where the container
     /// does not say (Matroska); `None` when neither is known.
     bit_rate: Option<u64>,
 }
 
 impl Picture {
-    /// Reads ffprobe's `codec_name,width,height,pix_fmt,avg_frame_rate,bit_rate`
-    /// line, the pixel format and the bitrate being optional.
+    /// Reads ffprobe's `codec_name,width,height,pix_fmt,field_order,
+    /// avg_frame_rate,bit_rate` line, the pixel format, the field order and
+    /// the bitrate being optional.
     fn parse(line: &str) -> Option<Self> {
         let mut f = line.trim().split(',');
         let codec = f.next()?.to_string();
         let width = f.next()?.parse().ok()?;
         let height = f.next()?.parse().ok()?;
-        let rest: Vec<&str> = f.collect();
-        let (pix_fmt, rate, bit_rate) = match rest[..] {
-            [rate] => (None, rate, None),
-            [pix, rate] => (Some(pix.to_string()), rate, None),
-            // "N/A" where the container does not say.
-            [pix, rate, bits] => (Some(pix.to_string()), rate, bits.parse().ok()),
+        let rest: Vec<&str> = f.filter(|s| !s.is_empty()).collect();
+        let (pix_fmt, order, rate, bit_rate) = match rest.as_slice() {
+            [rate] => (None, None, *rate, None),
+            [pix, rate] => (Some(pix.to_string()), None, *rate, None),
+            // The rate is the one field with a slash; "N/A" bits do not parse.
+            [pix, rate, bits] if rate.contains('/') => {
+                (Some(pix.to_string()), None, *rate, bits.parse().ok())
+            }
+            [pix, order, rate] => (Some(pix.to_string()), Some(FieldOrder::parse(order)), *rate, None),
+            [pix, order, rate, bits] => {
+                (Some(pix.to_string()), Some(FieldOrder::parse(order)), *rate, bits.parse().ok())
+            }
             _ => return None,
         };
         let fps = match rate.split_once('/') {
@@ -160,13 +176,18 @@ impl Picture {
             None => 0.0,
         };
         // Some containers do not say; the common rate is the fair guess.
-        let fps = if fps > 0.0 { fps } else { 30.0 };
-        Some(Self { codec, width, height, fps, pix_fmt, bit_rate })
+        let declared_fps = (fps > 0.0).then_some(fps);
+        let fps = declared_fps.unwrap_or(30.0);
+        Some(Self { codec, width, height, fps, pix_fmt, order, declared_fps, bit_rate })
     }
 
     fn look(&self) -> Option<Look> {
         let pix = self.pix_fmt.as_deref()?;
-        Some(Look { opaque: opaque(pix) })
+        Some(Look {
+            opaque: opaque(pix),
+            order: self.order.unwrap_or(FieldOrder::Unknown),
+            fps: self.declared_fps,
+        })
     }
 
     fn worth_the_card(&self) -> bool {
@@ -212,7 +233,7 @@ fn probe(path: &str) -> Result<Option<Picture>, ()> {
     cmd.args(["-v", "error", "-select_streams", "v:0"])
         .args([
             "-show_entries",
-            "stream=codec_name,width,height,pix_fmt,avg_frame_rate,bit_rate:format=bit_rate",
+            "stream=codec_name,width,height,pix_fmt,field_order,avg_frame_rate,bit_rate:format=bit_rate",
         ])
         .args(["-of", "csv=p=0"])
         .arg(path);
@@ -321,7 +342,7 @@ mod tests {
     fn the_pixel_format_tells_whether_there_is_alpha() {
         let p = Picture::parse("h264,1920,1080,yuv420p,50/1\r").unwrap();
         assert_eq!(p.fps, 50.0);
-        assert_eq!(p.look(), Some(Look { opaque: true }));
+        assert_eq!(p.look(), Some(Look { opaque: true, order: FieldOrder::Unknown, fps: Some(50.0) }));
         for opaque_one in ["yuvj422p", "nv12", "yuv422p10le", "rgb24", "gbrp", "p010le"] {
             assert!(opaque(opaque_one), "{opaque_one}");
         }
@@ -332,6 +353,17 @@ mod tests {
         }
         assert_eq!(Picture::parse("png,64,64,rgba,25/1").unwrap().look().map(|l| l.opaque), Some(false));
         assert_eq!(Picture::parse("h264,1920,1080,25/1").unwrap().look(), None, "no format asked for");
+    }
+
+    #[test]
+    fn the_field_order_and_rate_are_read_for_deinterlacing() {
+        let look = |line: &str| Picture::parse(line).unwrap().look().unwrap();
+        let i = look("mpeg2video,1920,1080,yuv422p,tt,25/1,");
+        assert_eq!((i.order, i.fps), (FieldOrder::Tff, Some(25.0)));
+        assert_eq!(look("mpeg2video,720,576,yuv420p,bb,25/1").order, FieldOrder::Bff);
+        assert_eq!(look("h264,1920,1080,yuv420p,progressive,50/1").order, FieldOrder::Progressive);
+        assert_eq!(look("vp9,1920,1080,yuv420p,unknown,30000/1001").order, FieldOrder::Unknown);
+        assert_eq!(look("h264,1920,1080,yuv420p,tt,0/0").fps, None, "a container that does not say");
     }
 
     #[test]
