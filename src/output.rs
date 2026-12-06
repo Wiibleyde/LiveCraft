@@ -1255,6 +1255,7 @@ pub(crate) mod tests {
             w: 1920,
             h: 1080,
             fps: 50,
+            every: 1,
             kbps: 6000,
             quality,
             audio_kbps: 160,
@@ -1310,6 +1311,7 @@ pub(crate) mod tests {
             w: 1920,
             h: 1080,
             fps: 50,
+            every: 1,
             kbps: 8000,
             quality: Some(70),
             audio_kbps: 160,
@@ -1468,6 +1470,7 @@ pub(crate) mod tests {
             fps: 25,
             every: 2,
             kbps: 500,
+            quality: None,
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };
@@ -1497,6 +1500,7 @@ pub(crate) mod tests {
             fps,
             every: 2,
             kbps: 3000,
+            quality: None,
             audio_kbps: 128,
             audio: AudioPick::MASTER,
         };

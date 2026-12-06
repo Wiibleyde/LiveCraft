@@ -1099,6 +1099,7 @@ fn outputs_of_one_size_ask_for_one_readback() {
             fps: 25,
             every: 1,
             kbps: 500,
+            quality: None,
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };

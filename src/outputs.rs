@@ -557,7 +557,10 @@ impl Engine {
                 },
                 urls: members.iter().map(|n| address(ready[*n])).collect(),
                 format: setup.format,
-                codec: setup.codec,
+                // The destination's own setting, not what it resolved to when
+                // grouping: a restart asks again, so an encoder rested after
+                // a fall-back is not tried by name on every reconnect.
+                codec: ready[members[0]].codec.clone(),
                 kbps: setup.kbps,
                 audio_kbps: setup.audio_kbps,
                 keys: members.iter().map(|n| ready[*n].key.trim().to_string()).collect(),
@@ -1180,6 +1183,7 @@ mod tests {
             w,
             h,
             fps: 25,
+            every: 1,
             kbps: 1000,
             quality: None,
             audio_kbps: 64,
@@ -1783,6 +1787,32 @@ mod reconnect_tests {
             s.project.streams[1].size = "360p".into();
         }
         assert_eq!(made(&engine, 1), Some(small), "slot 2 restarts as it was made");
+        engine.shutdown();
+    }
+
+    /// A group of "automatic" destinations keeps "automatic" in the wish, even
+    /// when grouping resolved it, so that a reconnect resolves it again and
+    /// follows the rest an early failure gave the hardware encoder.
+    #[test]
+    fn a_group_of_automatic_destinations_keeps_automatic_in_the_wish() {
+        // Grouping resolves "automatic" only once the tries are done, so let
+        // them end first: the wish must still say "automatic" after that.
+        let until = Instant::now() + Duration::from_secs(120);
+        while crate::hwenc::resolved_if_known().is_none() {
+            let _ = crate::hwenc::resolve(crate::hwenc::AUTO);
+            assert!(Instant::now() < until, "the tries for a hardware encoder did not end");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let engine = Engine::start(Project::blank());
+        let auto = |n: u32| StreamCfg { codec: crate::hwenc::AUTO.into(), ..dest(n, true) };
+        set_streams(&engine, [auto(1), auto(2)]);
+        running(&engine);
+        let wish = engine.stream_wish.lock().unwrap();
+        let codecs: Vec<String> =
+            wish.slots.values().filter_map(|s| s.group.as_ref()).map(|g| g.codec.clone()).collect();
+        assert!(!codecs.is_empty());
+        assert!(codecs.iter().all(|c| c == crate::hwenc::AUTO), "{codecs:?}");
+        drop(wish);
         engine.shutdown();
     }
 
