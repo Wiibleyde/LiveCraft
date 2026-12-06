@@ -467,6 +467,18 @@ fn cause_of(line: &str, previous: &str) -> String {
     }
 }
 
+/// Takes one line of ffmpeg's log into `shown`, the reason to give. A line
+/// naming the fault is the one to show, with the line before it where ffmpeg
+/// only guesses (`cause_of`), in the hardware case (`encoder_fault`) as well.
+fn read_line(line: &str, previous: &str, encoder_fault: bool, found: &mut bool, shown: &mut String) {
+    if encoder_fault || (is_cause(line) && !*found) {
+        *found = true;
+        *shown = cause_of(line, previous);
+    } else if !*found {
+        *shown = line.to_string();
+    }
+}
+
 impl Encoder {
     pub fn start(s: Spec) -> Result<Self, String> {
         Self::start_as(s, false)
@@ -558,20 +570,13 @@ impl Encoder {
                 let mut previous = String::new();
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
                     // The first line that names the fault is the one to show.
-                    if hardware && hwenc::is_encoder_fault(&line) && !fault.swap(true, Ordering::Relaxed) {
-                        found_cause = true;
-                        *sink.lock().unwrap() = line.clone();
-                    }
+                    let encoder_fault =
+                        hardware && hwenc::is_encoder_fault(&line) && !fault.swap(true, Ordering::Relaxed);
                     // One tee destination dropping out leaves the others running.
                     if line.contains("Slave") && line.to_lowercase().contains("fail") {
                         *warn.lock().unwrap() = Some(t!("output.destination_not_responding").to_string());
                     }
-                    if is_cause(&line) && !found_cause {
-                        found_cause = true;
-                        *sink.lock().unwrap() = cause_of(&line, &previous);
-                    } else if !found_cause {
-                        *sink.lock().unwrap() = line.clone();
-                    }
+                    read_line(&line, &previous, encoder_fault, &mut found_cause, &mut sink.lock().unwrap());
                     previous = line;
                 }
                 done.store(true, Ordering::Release);
@@ -1082,6 +1087,21 @@ pub(crate) mod tests {
         assert_eq!(cause_of(generic, ""), generic, "nothing better to show");
         let plain = "[out#0/mp4 @ 0x3] Error opening output C:/rec/x.mp4: Permission denied";
         assert_eq!(cause_of(plain, "anything"), plain);
+    }
+
+    #[test]
+    fn a_card_encoder_that_will_not_open_shows_the_drivers_reason() {
+        let driver = "[h264_nvenc @ 0x2] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0";
+        let generic = "[vost#0:0/h264_nvenc @ 0x1] [enc:h264_nvenc @ 0x2] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.";
+        assert!(!hwenc::is_encoder_fault(driver), "the driver's line is not recognised on its own");
+        assert!(hwenc::is_encoder_fault(generic));
+        let (mut shown, mut found, mut previous) = (String::new(), false, String::new());
+        for line in [driver, generic] {
+            let fault = hwenc::is_encoder_fault(line);
+            read_line(line, &previous, fault, &mut found, &mut shown);
+            previous = line.to_string();
+        }
+        assert_eq!(shown, driver);
     }
 
     #[test]
