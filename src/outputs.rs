@@ -624,7 +624,9 @@ impl Engine {
                 if !heals {
                     self.stream_wish.lock().unwrap().give_up(slot);
                     eprintln!("stream: attempt {attempt} failed for good: {line}; giving up");
-                    *self.output_error.lock().unwrap() = Some(t!("outputs.streaming_stopped", reason = line));
+                    let said = t!("outputs.streaming_stopped", reason = line);
+                    *self.output_failure.lock().unwrap() = Some(said.clone());
+                    *self.output_error.lock().unwrap() = Some(said);
                     return;
                 }
                 eprintln!(
@@ -870,23 +872,28 @@ impl Engine {
     }
 
     /// A stream encoder ended on its own. While the stream is wanted, a restart
-    /// is scheduled; returns what to tell the operator.
-    fn stream_lost(&self, slot: usize, reason: &str) -> String {
+    /// is scheduled; returns what to tell the operator, and whether the stream
+    /// is given up on (no longer wanted, or it cannot heal). Only then does it
+    /// stay said in `output_failure`: a stream that is reconnecting is not a
+    /// stopped output, and may yet heal.
+    fn stream_lost(&self, slot: usize, reason: &str) -> (String, bool) {
         let reason = mask_keys(reason, &self.stream_keys());
         let mut wish = self.stream_wish.lock().unwrap();
-        if !wish.wanted {
-            return t!("outputs.streaming_stopped", reason = reason);
-        }
-        if cannot_heal(&reason) {
-            wish.give_up(slot);
+        let wanted = wish.wanted;
+        if !wanted || cannot_heal(&reason) {
+            if wanted {
+                wish.give_up(slot);
+                eprintln!("stream: lost for good ({reason}); giving up");
+            }
             drop(wish);
-            eprintln!("stream: lost for good ({reason}); giving up");
-            return t!("outputs.streaming_stopped", reason = reason);
+            let said = t!("outputs.streaming_stopped", reason = reason);
+            *self.output_failure.lock().unwrap() = Some(said.clone());
+            return (said, true);
         }
         let (n, wait) = wish.lost(slot, Instant::now());
         drop(wish);
         eprintln!("stream: lost ({reason}); reconnecting in {}s (attempt {n})", wait.as_secs());
-        t!("outputs.stream_reconnecting", reason = reason, secs = wait.as_secs(), n = n)
+        (t!("outputs.stream_reconnecting", reason = reason, secs = wait.as_secs(), n = n), false)
     }
 
     /// Lock order: `state` comes before `recorders`, `streamers` and
@@ -918,11 +925,14 @@ impl Engine {
                         // stream_lost takes `state` (for the keys) and `stream_wish`.
                         drop(list);
                         let reason = enc.failure().unwrap_or_default();
-                        stopped = Some(if recording {
-                            t!("outputs.recording_stopped", reason = reason)
+                        if recording {
+                            stopped = Some(t!("outputs.recording_stopped", reason = reason));
                         } else {
-                            self.stream_lost(enc.slot, &reason)
-                        });
+                            match self.stream_lost(enc.slot, &reason) {
+                                (said, true) => stopped = Some(said),
+                                (said, false) => problem = Some(said),
+                            }
+                        }
                     }
                 }
                 finish_later(vec![enc], Duration::from_secs(2));
@@ -1530,7 +1540,9 @@ mod reconnect_tests {
         let engine = Engine::start(Project::blank());
         set_streams(&engine, [dest(1, false)]);
         running(&engine);
-        let said = engine.stream_lost(0, "rtmp://host1.example.com/app/key1: Server returned 403 Forbidden");
+        let (said, gave_up) =
+            engine.stream_lost(0, "rtmp://host1.example.com/app/key1: Server returned 403 Forbidden");
+        assert!(gave_up);
         assert!(said.contains("Server returned 403") && !said.contains("key1"), "{said}");
         assert_eq!(engine.stream_state(), StreamState::Off);
         assert!(!engine.is_streaming());
@@ -1539,8 +1551,29 @@ mod reconnect_tests {
         let engine = Engine::start(Project::blank());
         set_streams(&engine, [dest(1, false)]);
         running(&engine);
-        engine.stream_lost(0, "Connection refused");
+        let (_, gave_up) = engine.stream_lost(0, "Connection refused");
+        assert!(!gave_up);
         assert_eq!(engine.stream_state(), StreamState::Reconnecting(1));
+        engine.shutdown();
+    }
+
+    #[test]
+    fn only_a_stream_given_up_on_stays_said_as_a_failure() {
+        // Reconnecting: told once, not kept, so a heal leaves nothing red.
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [dest(1, false)]);
+        running(&engine);
+        let (said, gave_up) = engine.stream_lost(0, "Connection refused");
+        assert!(!gave_up && said.contains("Connection refused"), "{said}");
+        assert!(engine.output_failure.lock().unwrap().is_none());
+        engine.shutdown();
+        // Given up on: kept until something starts again.
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [dest(1, false)]);
+        running(&engine);
+        let (said, gave_up) = engine.stream_lost(0, "Server returned 403 Forbidden");
+        assert!(gave_up);
+        assert_eq!(engine.output_failure.lock().unwrap().clone(), Some(said));
         engine.shutdown();
     }
     /// A receiver for one publisher, as a streaming service would be. `None`
