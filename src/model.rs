@@ -1138,6 +1138,20 @@ impl AudioPick {
     }
 }
 
+/// How a recording's size is set. Streams are always at their bitrate.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RateMode {
+    /// An average bitrate, as recordings always were.
+    #[default]
+    Bitrate,
+    /// The encoder's own constant quality, from `RecordCfg::quality`.
+    Quality,
+}
+
+/// The quality a recording starts with: visually good 1080p.
+pub const DEFAULT_QUALITY: u32 = 70;
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct RecordCfg {
@@ -1148,6 +1162,10 @@ pub struct RecordCfg {
     /// "" records with `container` and `codec`; otherwise a profile for
     /// editing that sets both itself (see `EDITING_PROFILES`).
     pub profile: String,
+    #[serde(alias = "rate")]
+    pub rate_mode: RateMode,
+    /// 0 (smallest, worst) to 100 (largest, best), used in `RateMode::Quality`.
+    pub quality: u32,
     pub video_kbps: u32,
     pub audio_kbps: u32,
     pub audio: AudioPick,
@@ -1163,12 +1181,19 @@ impl RecordCfg {
             container: "mp4".into(),
             codec: crate::hwenc::AUTO.into(),
             profile: String::new(),
+            rate_mode: RateMode::Bitrate,
+            quality: DEFAULT_QUALITY,
             video_kbps,
             audio_kbps: 192,
             audio: AudioPick::MASTER,
             folder: String::new(),
             split_minutes: 0,
         }
+    }
+
+    /// The quality to record at, if the recording is set by quality.
+    pub fn quality(&self) -> Option<u32> {
+        (self.rate_mode == RateMode::Quality && self.editing().is_none()).then_some(self.quality.min(100))
     }
 
     /// The profile for editing chosen, if any.
@@ -1624,5 +1649,45 @@ mod record_tests {
         }
         let unknown = RecordCfg { profile: "gone".into(), ..RecordCfg::default() };
         assert_eq!(unknown.extension(), "mp4", "an unknown profile records as before");
+    }
+
+    #[test]
+    fn an_old_recorder_is_at_its_bitrate_and_a_new_one_says_so() {
+        let old = r#"{"enabled":true,"container":"mkv","codec":"libx265","video_kbps":9000,
+            "audio_kbps":192,"audio":{"buses":[0,0,0,0],"count":0},"folder":"","split_minutes":0}"#;
+        let r: RecordCfg = serde_json::from_str(old).unwrap();
+        assert_eq!(r.rate_mode, RateMode::Bitrate);
+        assert_eq!(r.quality(), None);
+        assert_eq!(r.video_kbps, 9000, "the bitrate an old file saved is kept");
+        assert_eq!(RecordCfg::default().rate_mode, RateMode::Bitrate);
+        assert_eq!(RecordCfg::default().quality, DEFAULT_QUALITY);
+        assert_eq!(DEFAULT_QUALITY, 70);
+
+        let q = RecordCfg { rate_mode: RateMode::Quality, quality: 55, ..RecordCfg::default() };
+        let saved = serde_json::to_string(&q).unwrap();
+        assert!(saved.contains(r#""rate_mode":"quality""#), "{saved}");
+        let back: RecordCfg = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back, q);
+        assert_eq!(back.quality(), Some(55));
+        assert_eq!(RecordCfg { quality: 250, ..q }.quality(), Some(100), "a quality is kept in range");
+    }
+
+    /// The mode was saved as `rate` before it was named `rate_mode`.
+    #[test]
+    fn a_file_saved_with_the_old_rate_name_still_loads_its_mode() {
+        let old = r#"{"enabled":true,"rate":"quality","quality":40,"video_kbps":9000}"#;
+        let r: RecordCfg = serde_json::from_str(old).unwrap();
+        assert_eq!(r.rate_mode, RateMode::Quality);
+        assert_eq!(r.quality(), Some(40));
+        assert_eq!(r.video_kbps, 9000);
+    }
+
+    /// An editing profile sets its own rate, so a saved Quality is not acted on.
+    #[test]
+    fn an_editing_profile_is_not_recorded_by_quality() {
+        let q = RecordCfg { rate_mode: RateMode::Quality, quality: 55, ..RecordCfg::default() };
+        assert_eq!(q.quality(), Some(55));
+        let editing = RecordCfg { profile: EDITING_PROFILES[0].id.into(), ..q };
+        assert_eq!(editing.quality(), None);
     }
 }
