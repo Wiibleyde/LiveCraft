@@ -1,4 +1,4 @@
-use crate::audio::{FRAMES, fill};
+use crate::audio::FRAMES;
 use crate::clock::Drift;
 use crate::frame::Frame;
 use crate::nv12::Nv12;
@@ -73,7 +73,7 @@ fn arrive(po: &mut Playout, m: &mut u64, t: &mut f64, secs: f64, gap: f64) {
 fn latency_rises_at_once_with_a_longer_gap_and_falls_slowly() {
     let mut po = Playout::new(30, 0);
     let (mut t, mut m) = (0.0, 0u64);
-    arrive(&mut po, &mut m, &mut t, 60.0, 0.02);
+    arrive(&mut po, &mut m, &mut t, 600.0, 0.02);
     assert!(po.latency() < 0.11, "calm: {}", po.latency());
     arrive(&mut po, &mut m, &mut t, 0.4, 0.42);
     assert!(po.latency() >= 0.42 + MARGIN - 1e-9, "rises at once: {}", po.latency());
@@ -82,7 +82,7 @@ fn latency_rises_at_once_with_a_longer_gap_and_falls_slowly() {
     assert!(po.latency() > high - 0.03, "kept while the long gap is remembered: {}", po.latency());
     arrive(&mut po, &mut m, &mut t, 34.0, 0.02);
     assert!(po.latency() < high && po.latency() > 0.1, "falls slowly: {}", po.latency());
-    arrive(&mut po, &mut m, &mut t, 40.0, 0.02);
+    arrive(&mut po, &mut m, &mut t, 600.0, 0.02);
     assert!(po.latency() < 0.11, "then settles: {}", po.latency());
     // A gap past the cap does not take it further, and the buffer is a floor.
     arrive(&mut po, &mut m, &mut t, 0.4, 3.0);
@@ -92,7 +92,7 @@ fn latency_rises_at_once_with_a_longer_gap_and_falls_slowly() {
 }
 
 #[test]
-fn the_picture_shown_is_the_latest_at_or_before_the_position() {
+fn the_picture_shown_is_the_nearest_to_the_position() {
     let mut po = Playout::new(10, 0);
     let ring = Ring::new(2.5);
     // Picture n is at n / 10 s; the first 3 s all arrive together at t = 3.
@@ -104,7 +104,7 @@ fn the_picture_shown_is_the_latest_at_or_before_the_position() {
     let p = po.behind(3.0, 0).unwrap() as f64 / AUDIO_RATE as f64;
     assert!((0.0..3.0).contains(&p), "{p}");
     let shown = number(&po.shown(3.0).unwrap());
-    assert!(shown as f64 / 10.0 <= p + 1e-9 && p - shown as f64 / 10.0 < 0.1 + 1e-9, "{shown} at {p}");
+    assert!((shown as f64 / 10.0 - p).abs() <= 0.05 + 1e-9, "{shown} at {p}");
     assert!(po.queued() <= 30 - shown as usize, "the ones before it are dropped");
     // A second on it has moved on, never past what has arrived.
     let later = number(&po.shown(4.0).unwrap());
@@ -113,6 +113,41 @@ fn the_picture_shown_is_the_latest_at_or_before_the_position() {
     po.reset();
     assert_eq!(number(&po.shown(5.0).unwrap()), later);
     assert!(po.behind(5.0, 0).is_none(), "not started until something arrives");
+}
+
+/// Past the midpoint between two pictures the later one is shown, before it
+/// the earlier: the picture and the sound at `P` then differ by half a frame
+/// at most, and by none on average, where the latest at or before `P` leaves
+/// the picture a fraction of a frame behind the sound.
+#[test]
+fn the_picture_changes_at_the_midpoint_between_two() {
+    let mut po = Playout::new(10, 0);
+    let ring = Ring::new(2.5);
+    ring.push(&vec![0.0; 3 * AUDIO_RATE * 2]);
+    po.sound(3.0, ring.pushed());
+    for n in 0..30 {
+        po.picture(3.0, picture_n(n));
+    }
+    let (mut before, mut after) = (0, 0);
+    for k in 0..400 {
+        let now = 3.0 + k as f64 * 0.001;
+        let p = po.behind(now, 0).unwrap() as f64 / AUDIO_RATE as f64;
+        let shown = number(&po.shown(now).unwrap());
+        // Pictures are 0.1 s apart: the midpoint after picture n is n + 0.5.
+        let at = p * 10.0;
+        let frac = at - at.floor();
+        if (frac - 0.5).abs() < 0.01 {
+            continue;
+        }
+        if frac < 0.5 {
+            assert_eq!(shown, at.floor() as u32, "just before the midpoint, at {p}");
+            before += 1;
+        } else {
+            assert_eq!(shown, at.floor() as u32 + 1, "just past the midpoint, at {p}");
+            after += 1;
+        }
+    }
+    assert!(before > 50 && after > 50, "both sides seen: {before}, {after}");
 }
 
 #[test]
@@ -134,7 +169,7 @@ fn lumpy_delivery_is_heard_in_step_without_cuts() {
         let ring = Ring::new(2.5);
         let mut drift = Drift::default();
         let mut feed = Feed::new(fps, skew);
-        let (mut raw, mut out) = (vec![0f32; 2 * FRAMES + 2], vec![0f32; 2 * FRAMES]);
+        let mut out = vec![0f32; 2 * FRAMES];
         let (mut longest, mut worst, mut speed, mut most_l) = (0f64, 0f64, 0f64, 0f64);
         let (mut cuts, mut holds, mut dry, mut off_by) = (0, 0, 0, 0);
         let (mut last_heard, mut last_t) = (0.0, 0.0);
@@ -167,7 +202,8 @@ fn lumpy_delivery_is_heard_in_step_without_cuts() {
             } else {
                 (last_heard, last_t) = (heard, now);
             }
-            fill(&ring, &take, &mut raw, &mut out);
+            ring.discard(take.discard);
+            drift.play_timed(&take, &mut out, &mut |b| ring.pull(b));
         }
         assert!(longest > 0.4, "lumps up to 420 ms: {longest}");
         assert_eq!((cuts, holds, dry), (0, 0, 0), "{fps} fps: cuts, holds, dry blocks after warm-up");
