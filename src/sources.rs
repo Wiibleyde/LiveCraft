@@ -1917,8 +1917,6 @@ mod tests {
         rt.shutdown();
     }
 
-    /// What is piped follows what composes: NV12 only on the card, and only
-    /// for even sizes. A running source is told when that changes.
     /// How much a picture's lines disagree with their neighbours: what combing adds.
     fn comb(n: &Nv12) -> f64 {
         let y = &n.data[..n.w * n.h];
@@ -1980,6 +1978,8 @@ mod tests {
         }
     }
 
+    /// What is piped follows what composes: NV12 only on the card, and only
+    /// for even sizes. A running source is told when that changes.
     #[test]
     fn nv12_is_piped_only_while_the_card_composes() {
         assert_eq!(Pipe::live(true, 1920, 1080), Pipe::Nv12);
