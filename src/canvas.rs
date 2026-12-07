@@ -58,6 +58,11 @@ pub trait Canvas {
 pub trait Painter: Sized {
     type Canvas: Canvas;
 
+    /// The size this painter makes pictures at, for an output of `full`.
+    fn picture_size(&self, full: (usize, usize)) -> (usize, usize) {
+        full
+    }
+
     /// Wraps a source's latest frame.
     fn source(&mut self, f: Arc<Frame>) -> Pic<Self>;
     /// Wraps a decoder's NV12 picture. `rgba` makes it on the processor, for

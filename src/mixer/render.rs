@@ -1,90 +1,16 @@
 use super::*;
 
-impl Mixer {
-    /// An input as its card shows it, made at card size: a scene off air costs
-    /// a few thousand pixels instead of being composed in full six times a
-    /// second for a picture a few centimetres wide.
-    pub(super) fn small_picture(
-        &mut self,
-        id: u64,
-        c: &Ctx,
-        depth: u8,
-        size: (usize, usize),
-    ) -> Option<Arc<Frame>> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
-        let sig = sig(id, c, depth);
-        if let Some(m) = self.small.get(&id)
-            && m.sig == sig
-        {
-            return m.pic.clone();
-        }
-        let pic = self.render_small(id, c, depth, size);
-        self.small.insert(id, Memo { sig, pic: pic.clone() });
-        pic
-    }
-
-    /// A virtual set at card size, made from card-size pictures.
-    pub(super) fn small_set_picture(
-        &mut self,
-        id: u64,
-        c: &Ctx,
-        depth: u8,
-        size: (usize, usize),
-    ) -> Option<Arc<Frame>> {
-        let mut out = Frame::new(size.0, size.1);
-        draw_set(&mut out, id, c, |part| match part {
-            SetPart::Input(i) => self.small_picture(i, c, depth + 1, size),
-            SetPart::Decor(look, front) => self.pics.decor(&mut self.cpu, look, front, size.0, size.1),
-        })?;
-        Some(Arc::new(out))
-    }
-
-    pub(super) fn render_small(
-        &mut self,
-        id: u64,
-        c: &Ctx,
-        depth: u8,
-        size: (usize, usize),
-    ) -> Option<Arc<Frame>> {
-        let input = c.plan.snap.inputs.get(&id)?;
-        let (w, h) = size;
-        let mut base = match input.kind {
-            Kind::Scene => None,
-            Kind::Mix { output, .. } => output.and_then(|o| self.small_picture(o, c, depth + 1, size)),
-            Kind::VirtualSet { .. } => self.small_set_picture(id, c, depth, size),
-            _ => c.rts.get(&id).and_then(|r| r.latest_picture()).map(|p| match p {
-                InputPicture::Rgba(f) => Arc::new(f.thumbnail(w, h)),
-                // Only the pixels the card looks at are converted.
-                InputPicture::Nv12(n) => Arc::new(n.thumbnail(w, h)),
-            }),
-        };
-        if let (true, Some(src)) = (input.needs_processing(), &base) {
-            let fill = input
-                .key
-                .fill_input
-                .filter(|_| input.key.mode == KeyMode::Fill)
-                .and_then(|f| self.small_picture(f, c, depth + 1, size));
-            base = Some(Arc::new(processed(src, input, fill.as_deref())));
-        }
-        if !draws_layers_on_top(input) {
-            return base;
-        }
-        let mut out = base.map_or_else(|| Frame::new(w, h), |b| (*b).clone());
-        for l in input.layers.iter().filter(|l| l.visible && l.input != id) {
-            if let Some(p) = self.small_picture(l.input, c, depth + 1, size) {
-                draw_layer(&mut out, &p, l, 255);
-            }
-        }
-        if matches!(input.kind, Kind::Scene) && input.needs_processing() {
-            return Some(Arc::new(processed(&out, input, None)));
-        }
-        Some(Arc::new(out))
-    }
-}
-
 impl<P: Painter> Pictures<P> {
+    /// The size pictures are made at: the output's, or the card's.
+    fn size(p: &P, c: &Ctx) -> (usize, usize) {
+        p.picture_size((c.plan.snap.w, c.plan.snap.h))
+    }
+
+    /// Closed inputs must not keep their last pictures in memory.
+    pub(super) fn forget_closed(&mut self, open: &impl Fn(&u64) -> bool) {
+        self.memo.retain(|id, _| open(id));
+    }
+
     /// The input's finished picture, reused until something in it changes.
     pub(super) fn picture(&mut self, p: &mut P, id: u64, c: &Ctx, depth: u8) -> Option<Pic<P>> {
         if depth > MAX_DEPTH {
@@ -138,7 +64,7 @@ impl<P: Painter> Pictures<P> {
         let to = output.and_then(|o| self.picture(p, o, c, depth + 1));
         let Some((from, t)) = c.plan.fades.get(&id).copied() else { return to };
         let from = from.and_then(|o| self.picture(p, o, c, depth + 1));
-        let (w, h) = (c.plan.snap.w, c.plan.snap.h);
+        let (w, h) = Self::size(p, c);
         let black = p.black(w, h);
         let usable =
             |f: Option<Pic<P>>| f.filter(|f| P::Canvas::pic_size(f) == (w, h)).unwrap_or(black.clone());
@@ -148,9 +74,9 @@ impl<P: Painter> Pictures<P> {
         Some(p.done(out))
     }
 
-    /// A virtual set at full size, see `draw_set`.
+    /// A virtual set at the painter's size, see `draw_set`.
     pub(super) fn set_picture(&mut self, p: &mut P, id: u64, c: &Ctx, depth: u8) -> Option<Pic<P>> {
-        let (w, h) = (c.plan.snap.w, c.plan.snap.h);
+        let (w, h) = Self::size(p, c);
         let mut out = p.canvas(w, h);
         draw_set(&mut out, id, c, |part| match part {
             SetPart::Input(i) => self.picture(p, i, c, depth + 1),
@@ -173,10 +99,6 @@ impl<P: Painter> Pictures<P> {
             return Some(pic.clone());
         }
         let f = if front { sets::desk(look, w, h) } else { sets::backdrop(look, w, h) }?;
-        // Sizes left behind by a change of format are not worth keeping.
-        if self.looks.len() >= 8 {
-            self.looks.clear();
-        }
         let pic = p.source(Arc::new(f));
         self.looks.insert(key, pic.clone());
         Some(pic)
@@ -189,7 +111,7 @@ impl<P: Painter> Pictures<P> {
             return base;
         }
         let scene = matches!(input.kind, Kind::Scene);
-        let (w, h) = (c.plan.snap.w, c.plan.snap.h);
+        let (w, h) = Self::size(p, c);
         let mut out = match &base {
             Some(b) if P::Canvas::pic_size(b) == (w, h) => p.canvas_from(b),
             _ => p.canvas(w, h),
@@ -275,7 +197,7 @@ impl<P: Painter> Pictures<P> {
     /// The output picture: the base or the transition under way, then the
     /// stinger, overlays and fade to black.
     pub(super) fn compose(&mut self, p: &mut P, c: &Ctx, out: &mut P::Canvas) {
-        let (w, h) = (c.plan.snap.w, c.plan.snap.h);
+        let (w, h) = Self::size(p, c);
         let full = |f: &Pic<P>| P::Canvas::pic_size(f) == (w, h);
         match c.plan.base {
             Base::One(id) => match id.and_then(|i| self.picture(p, i, c, 0)) {

@@ -910,7 +910,7 @@ fn an_input_piping_nv12_looks_the_same_on_the_card_with_settings() {
     // The scene layering them, and the small copy the input cards show.
     let (a, b) = (cpu.picture(SCENE, &c, 0).unwrap(), gpu.picture(SCENE, &c, 0).unwrap());
     assert_close("the scene", &a, &b);
-    let small = cpu.small_picture(1, &c, 0, (64, 36)).unwrap();
+    let small = cpu.cards.picture(1, &c, (64, 36)).unwrap();
     let from_rgba = d.rts[&1].latest().unwrap().thumbnail(64, 36);
     assert_eq!(small.data, from_rgba.data, "a thumbnail of NV12 is the thumbnail of its RGBA");
 }

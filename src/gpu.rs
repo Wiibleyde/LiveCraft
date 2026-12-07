@@ -3,10 +3,11 @@
 //! (`gpu.wgsl`), and only the pictures needed in memory come back: the output
 //! for the encoders, the preview for the window.
 
+use crate::cache::{Capped, PtrKey};
 use crate::canvas;
 use crate::frame::{Frame, ROWS};
-use crate::fx::{self, Placed, Turn};
-use crate::model::{EffectKind, Input, KeyMode, Position};
+use crate::fx::{self, Placed, Step, Turn};
+use crate::model::{Effect, EffectKind, Input, KeyMode, Position};
 use crate::nv12::Nv12;
 use rayon::prelude::*;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -1111,14 +1112,15 @@ impl canvas::Canvas for Canvas {
 /// Composes on the graphics card for one mixer.
 pub struct Painter {
     work: Rc<Work>,
-    /// Source frames already on the card, by where they sit in memory, for
-    /// as long as something drawn from them is kept. Holding them here would
-    /// keep every frame a source has moved on from, and its copy on the card.
-    sources: HashMap<usize, Weak<PicData>>,
+    /// Source pictures already on the card, for as long as something drawn
+    /// from them is kept. Holding them here would keep every frame a source
+    /// has moved on from, and its copy on the card.
+    sources: HashMap<PtrKey<Frame>, Weak<PicData>>,
+    nv12_sources: HashMap<PtrKey<Nv12>, Weak<PicData>>,
     black: Option<Pic>,
-    tables: HashMap<Vec<u8>, Rc<Tex>>,
-    luts: HashMap<usize, (Arc<fx::Lut>, wgpu::Buffer)>,
-    masks: HashMap<usize, (Arc<Vec<u8>>, Rc<Tex>)>,
+    tables: Capped<Vec<u8>, Rc<Tex>, 16>,
+    luts: Capped<PtrKey<fx::Lut>, wgpu::Buffer, 8>,
+    masks: Capped<PtrKey<Vec<u8>>, Rc<Tex>, 8>,
 }
 
 impl Painter {
@@ -1149,10 +1151,11 @@ impl Painter {
         Painter {
             work: Rc::new(Work::new(dev)),
             sources: HashMap::new(),
+            nv12_sources: HashMap::new(),
             black: None,
-            tables: HashMap::new(),
-            luts: HashMap::new(),
-            masks: HashMap::new(),
+            tables: Capped::default(),
+            luts: Capped::default(),
+            masks: Capped::default(),
         }
     }
 
@@ -1246,9 +1249,6 @@ impl Painter {
         if let Some(t) = self.tables.get(&bytes) {
             return t.clone();
         }
-        if self.tables.len() >= 16 {
-            self.tables.clear();
-        }
         let t = Rc::new(new_tex(&self.work.dev.device, 256, 1, FORMAT, 0));
         let layout =
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 4), rows_per_image: Some(1) };
@@ -1258,12 +1258,9 @@ impl Painter {
     }
 
     fn lut(&mut self, lut: &Arc<fx::Lut>) -> wgpu::Buffer {
-        let key = Arc::as_ptr(lut) as usize;
-        if let Some((_, b)) = self.luts.get(&key) {
+        let key = PtrKey::of(lut);
+        if let Some(b) = self.luts.get(&key) {
             return b.clone();
-        }
-        if self.luts.len() >= 8 {
-            self.luts.clear();
         }
         let packed = lut.packed();
         let buffer = self.work.dev.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1271,17 +1268,14 @@ impl Painter {
             contents: bytemuck::cast_slice(&packed),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        self.luts.insert(key, (lut.clone(), buffer.clone()));
+        self.luts.insert(key, buffer.clone());
         buffer
     }
 
     fn mask(&mut self, mask: &Arc<Vec<u8>>, w: usize, h: usize) -> Rc<Tex> {
-        let key = Arc::as_ptr(mask) as usize;
-        if let Some((_, t)) = self.masks.get(&key) {
+        let key = PtrKey::of(mask);
+        if let Some(t) = self.masks.get(&key) {
             return t.clone();
-        }
-        if self.masks.len() >= 8 {
-            self.masks.clear();
         }
         let t = Rc::new(new_tex(&self.work.dev.device, w, h, wgpu::TextureFormat::R8Unorm, 0));
         let layout = wgpu::TexelCopyBufferLayout {
@@ -1290,7 +1284,7 @@ impl Painter {
             rows_per_image: Some(h as u32),
         };
         self.work.dev.queue.write_texture(t.texture.as_image_copy(), mask, layout, t.extent());
-        self.masks.insert(key, (mask.clone(), t.clone()));
+        self.masks.insert(key, t.clone());
         t
     }
 
@@ -1336,40 +1330,61 @@ impl Painter {
             params.key[3] = c.alpha.clamp(0.0, 1.0);
         }
         let key = &input.key;
-        let colour = key.color.map(|v| v as f32);
+        let k = fx::KeyParams::of(key);
+        params.key[..3].copy_from_slice(&[k.lo, k.span, k.spill]);
+        params.key_colour = [k.colour[0], k.colour[1], k.colour[2], 0.0];
+        params.flags[2] = k.spill_channel as u32;
         let mut fill_tex = None;
-        match key.mode {
-            KeyMode::Off => {}
-            KeyMode::Colour => {
-                params.flags[1] = 1;
-                params.key[0] = key.tolerance * 441.0;
-                params.key[1] = key.softness.max(0.002) * 441.0;
-                params.key_colour = [colour[0], colour[1], colour[2], 0.0];
-            }
-            KeyMode::Chroma => {
-                let (kb, kr) = crate::frame::chroma(colour[0], colour[1], colour[2]);
-                params.flags[1] = 2;
-                params.flags[2] = fx::spill_channel(key) as u32;
-                params.key[0] = key.tolerance.max(0.0) * 180.0;
-                params.key[1] = key.softness.max(0.01) * 180.0;
-                params.key[2] = key.spill.clamp(0.0, 1.0);
-                params.key_colour = [kb, kr, 0.0, 0.0];
-            }
-            KeyMode::Luma => {
-                params.flags[1] = 3;
-                params.key[0] = key.tolerance * 255.0;
-                params.key[1] = key.softness.max(0.002) * 255.0;
-            }
+        params.flags[1] = match key.mode {
+            KeyMode::Off => 0,
+            KeyMode::Colour => 1,
+            KeyMode::Chroma => 2,
+            KeyMode::Luma => 3,
             KeyMode::Fill => {
-                params.flags[1] = 4;
                 fill_tex = fill.filter(|f| (f.0.w, f.0.h) == (w, h)).map(|f| self.work.tex(f));
                 params.flags[3] = fill_tex.is_some() as u32;
+                4
             }
-        }
+        };
         let out = self.work.texture(w, h, FORMAT);
         let images = [Some(&**cur), fill_tex.as_deref(), table.as_deref()];
         self.work.draw(&out, Pass::Process, [0, 0, w, h], &params, images, None);
         out
+    }
+
+    /// See `Frame::transform`.
+    fn place(&self, cur: &Rc<Tex>, input: &Input) -> Rc<Tex> {
+        let (w, h) = (cur.w, cur.h);
+        let out = self.work.texture(w, h, FORMAT);
+        self.work.clear(&out);
+        match fx::placement(w, h, &input.position, input.mirror) {
+            Placed::Box { crop, x, y, w, h } => self.work.blit(&out, cur, crop, x, y, w, h, 255, 0.0),
+            Placed::Turned(t) => self.work.turn(&out, cur, &t, 255),
+        }
+        out
+    }
+
+    /// An effect made on the card; `None` leaves the picture as it is.
+    fn apply_effect(&mut self, cur: &Rc<Tex>, e: &Effect) -> Option<Rc<Tex>> {
+        match e.kind {
+            EffectKind::Lut => {
+                let lut = fx::load_lut(&e.path)?;
+                let table = self.lut(&lut);
+                let params = Params {
+                    flags: [(e.strength.clamp(0.0, 1.0) * 256.0) as u32, 0, 0, 0],
+                    ..Params::default()
+                };
+                Some(self.effect(cur, e.crop, Pass::Lut, &params, None, Some(&table)))
+            }
+            EffectKind::AlphaMask => {
+                let (w, h) = (cur.w, cur.h);
+                let mask = fx::load_mask(&e.path, w, h)?;
+                let mask = self.mask(&mask, w, h);
+                Some(self.effect(cur, e.crop, Pass::Mask, &Params::default(), Some(&mask), None))
+            }
+            // Made by the processor: see `process`.
+            EffectKind::Blur | EffectKind::Sharpen => None,
+        }
     }
 }
 
@@ -1389,15 +1404,7 @@ impl canvas::Painter for Painter {
             small.blit_region(&f, [0.0; 4], 0.0, 0.0, w as f32, h as f32, 255, 0.0);
             return Pic::of_frame(Arc::new(small));
         }
-        let key = Arc::as_ptr(&f) as usize;
-        // While the entry lives it holds the frame, so the address is its own.
-        if let Some(p) = self.sources.get(&key).and_then(Weak::upgrade) {
-            return Pic(p);
-        }
-        self.sources.retain(|_, p| p.strong_count() > 0);
-        let pic = Pic::of_frame(f);
-        self.sources.insert(key, Rc::downgrade(&pic.0));
-        pic
+        known(&mut self.sources, &f, || Pic::of_frame(f.clone()))
     }
 
     fn source_nv12(&mut self, n: Arc<Nv12>, rgba: &dyn Fn() -> Arc<Frame>) -> Pic {
@@ -1405,15 +1412,7 @@ impl canvas::Painter for Painter {
         if n.w > max || n.h > max || n.w < 2 || n.h < 2 {
             return self.source(rgba());
         }
-        let key = Arc::as_ptr(&n) as usize;
-        // While the entry lives it holds the picture, so the address is its own.
-        if let Some(p) = self.sources.get(&key).and_then(Weak::upgrade) {
-            return Pic(p);
-        }
-        self.sources.retain(|_, p| p.strong_count() > 0);
-        let pic = Pic::of_nv12(n);
-        self.sources.insert(key, Rc::downgrade(&pic.0));
-        pic
+        known(&mut self.nv12_sources, &n, || Pic::of_nv12(n.clone()))
     }
 
     fn canvas(&mut self, w: usize, h: usize) -> Canvas {
@@ -1446,48 +1445,36 @@ impl canvas::Painter for Painter {
     }
 
     fn process(&mut self, src: &Pic, input: &Input, fill: Option<&Pic>) -> Pic {
-        let effects = || input.effects.iter().filter(|e| e.enabled);
         // Blurs work across many pixels at once: they stay on the processor.
-        if effects().any(|e| matches!(e.kind, EffectKind::Blur | EffectKind::Sharpen)) {
+        let blurs = |s: Step| matches!(s, Step::Effect(e) if matches!(e.kind, EffectKind::Blur | EffectKind::Sharpen));
+        if fx::steps(input).any(blurs) {
             let f = self.frame(src);
             let fill = fill.map(|p| self.frame(p));
             return Pic::of_frame(Arc::new(canvas::processed(&f, input, fill.as_deref())));
         }
         let mut cur = self.work.tex(src);
-        let (w, h) = (cur.w, cur.h);
-        if !input.position.is_identity() || input.mirror {
-            let out = self.work.texture(w, h, FORMAT);
-            self.work.clear(&out);
-            match fx::placement(w, h, &input.position, input.mirror) {
-                Placed::Box { crop, x, y, w, h } => self.work.blit(&out, &cur, crop, x, y, w, h, 255, 0.0),
-                Placed::Turned(t) => self.work.turn(&out, &cur, &t, 255),
-            }
-            cur = out;
-        }
-        if !input.colour.is_identity() || input.key.mode != KeyMode::Off {
-            cur = self.colour_and_key(&cur, input, fill);
-        }
-        for e in effects() {
-            match e.kind {
-                EffectKind::Lut => {
-                    let Some(lut) = fx::load_lut(&e.path) else { continue };
-                    let table = self.lut(&lut);
-                    let params = Params {
-                        flags: [(e.strength.clamp(0.0, 1.0) * 256.0) as u32, 0, 0, 0],
-                        ..Params::default()
-                    };
-                    cur = self.effect(&cur, e.crop, Pass::Lut, &params, None, Some(&table));
-                }
-                EffectKind::AlphaMask => {
-                    let Some(mask) = fx::load_mask(&e.path, w, h) else { continue };
-                    let mask = self.mask(&mask, w, h);
-                    cur = self.effect(&cur, e.crop, Pass::Mask, &Params::default(), Some(&mask), None);
-                }
-                EffectKind::Blur | EffectKind::Sharpen => {}
-            }
+        for step in fx::steps(input) {
+            cur = match step {
+                Step::Place => self.place(&cur, input),
+                Step::ColourKey => self.colour_and_key(&cur, input, fill),
+                Step::Effect(e) => self.apply_effect(&cur, e).unwrap_or(cur),
+            };
         }
         Pic::of_tex(cur)
     }
+}
+
+/// A source picture already on the card, else `make`'s, remembered for as
+/// long as something drawn from it is kept.
+fn known<T>(map: &mut HashMap<PtrKey<T>, Weak<PicData>>, src: &Arc<T>, make: impl FnOnce() -> Pic) -> Pic {
+    let key = PtrKey::of(src);
+    if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
+        return Pic(p);
+    }
+    map.retain(|_, p| p.strong_count() > 0);
+    let pic = make();
+    map.insert(key, Rc::downgrade(&pic.0));
+    pic
 }
 
 #[cfg(test)]

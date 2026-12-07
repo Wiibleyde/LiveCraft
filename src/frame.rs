@@ -249,32 +249,6 @@ impl Frame {
         });
         out
     }
-
-    /// Keyed copy: pixels close to `key` in chroma become transparent.
-    /// `tolerance` and `softness` are 0..1.
-    pub fn chroma_key(&self, key: [u8; 3], tolerance: f32, softness: f32) -> Frame {
-        let mut out = self.clone();
-        let (kb, kr) = chroma(key[0] as f32, key[1] as f32, key[2] as f32);
-        let lo = tolerance.max(0.0) * 180.0;
-        let span = (softness.max(0.01)) * 180.0;
-        out.data.par_chunks_mut(self.w * 4).for_each(|row| {
-            for p in row.as_chunks_mut::<4>().0 {
-                let (cb, cr) = chroma(p[0] as f32, p[1] as f32, p[2] as f32);
-                let d = ((cb - kb).powi(2) + (cr - kr).powi(2)).sqrt();
-                let a = ((d - lo) / span).clamp(0.0, 1.0);
-                if a < 1.0 {
-                    for v in p.iter_mut() {
-                        *v = (*v as f32 * a) as u8;
-                    }
-                }
-            }
-        });
-        out
-    }
-}
-
-pub fn chroma(r: f32, g: f32, b: f32) -> (f32, f32) {
-    (-0.169 * r - 0.331 * g + 0.5 * b, 0.5 * r - 0.419 * g - 0.081 * b)
 }
 
 #[inline]
@@ -354,14 +328,5 @@ mod tests {
         assert_eq!(d.data[(9 * 10 + 9) * 4], 255);
         assert_eq!(d.data[0], 0);
         d.blit_scaled(&s, 20, 20, 4, 4, 255); // fully outside: no panic
-    }
-
-    #[test]
-    fn chroma_key_removes_green_keeps_red() {
-        let mut f = Frame::solid(2, 1, [0, 255, 0]);
-        f.data[4..8].copy_from_slice(&[255, 0, 0, 255]);
-        let k = f.chroma_key([0, 255, 0], 0.3, 0.1);
-        assert_eq!(k.data[3], 0);
-        assert_eq!(k.data[7], 255);
     }
 }

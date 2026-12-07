@@ -483,7 +483,8 @@ impl State {
     /// Moves the playlist on by itself once its item is over at `now`: see
     /// `playlist_step`.
     pub fn playlist_tick(&mut self, now: Instant, remaining_ms: impl Fn(u64) -> u64) -> Option<PlaylistItem> {
-        let due = self.playlist_on && !self.project.playlist.manual && self.playlist_next.is_none_or(|n| now >= n);
+        let due =
+            self.playlist_on && !self.project.playlist.manual && self.playlist_next.is_none_or(|n| now >= n);
         if due { self.playlist_step(now, remaining_ms) } else { None }
     }
 
@@ -507,15 +508,15 @@ impl State {
             self.playlist_index = 0;
         }
         if self.playlist_index == 0 && list.clear_overlays {
-            self.all_overlays_off();
+            self.all_overlays_off(now);
         }
         let item = self.project.playlist.items[self.playlist_index].clone();
         self.playlist_index += 1;
         if item.overlay {
-            self.set_overlay(0, Some(item.input));
+            self.set_overlay(now, 0, Some(item.input));
         } else {
             self.set_preview(item.input);
-            self.run_transition(item.trans, item.trans_ms);
+            self.run_transition(now, item.trans, item.trans_ms);
         }
         let wait = if item.duration_ms > 0 { item.duration_ms } else { remaining_ms(item.input).max(1000) };
         self.playlist_next = Some(now + Duration::from_millis(wait));

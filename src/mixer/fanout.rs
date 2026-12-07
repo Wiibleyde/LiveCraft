@@ -144,48 +144,4 @@ impl Engine {
         }
         m.forget_unused_fits();
     }
-
-    /// Brings the input cards up to date, a few at a time. Each is a pass
-    /// over a picture of the input, a few milliseconds at 1080p, so doing all
-    /// of them on one tick made that tick late once enough inputs played: a
-    /// round goes on over the ticks after it starts, each spending at most
-    /// `budget` (one card at least). A round starts at least `interval` ticks
-    /// after the last one started (`fps / 6`, so six a second) and only when
-    /// the last one has ended: with `n` inputs and one card per tick a card
-    /// is redone every `max(interval, n)` ticks, not every `interval`.
-    pub(super) fn update_thumbs(&self, m: &mut Mixer, c: &Ctx, interval: usize, budget: Duration) {
-        let order = &c.plan.snap.order;
-        m.thumb_wait = m.thumb_wait.saturating_sub(1);
-        if m.thumb_left == 0 && m.thumb_wait == 0 {
-            m.thumb_left = order.len();
-            m.thumb_wait = interval;
-        }
-        let start = Instant::now();
-        let mut any = false;
-        let mut first = true;
-        while m.thumb_left > 0 && !order.is_empty() && (first || start.elapsed() < budget) {
-            m.thumb_left -= 1;
-            // Where the last round stopped, so every card gets its turn.
-            let id = order[m.thumb_next % order.len()];
-            m.thumb_next = (m.thumb_next + 1) % order.len();
-            let sig = sig(id, c, 0);
-            if m.thumb_sig.get(&id) == Some(&sig) {
-                continue;
-            }
-            first = false;
-            // Keeps the output's shape, wide or vertical.
-            let (w, h) = (c.plan.snap.w, c.plan.snap.h);
-            let th = (THUMB_W * h / w.max(1)).clamp(1, THUMB_H);
-            let size = ((th * w / h.max(1)).max(1), th);
-            if let Some(small) = m.small_picture(id, c, 0, size) {
-                let stamp = self.thumb_clock.fetch_add(1, Ordering::Relaxed) + 1;
-                self.thumbs.lock().unwrap().insert(id, (stamp, small));
-                m.thumb_sig.insert(id, sig);
-                any = true;
-            }
-        }
-        if any {
-            self.ping();
-        }
-    }
 }

@@ -743,6 +743,7 @@ script.bad_duration = « duration » doit être un nombre de millisecondes
 script.unknown_key = Clé inconnue « {name} » (input, value, duration ou selected_name)
 script.failed = Script arrêté : {error}
 script.too_much_work = Trop de travail sans pause (une boucle sans sleep, ou des données qui grossissent sans fin)
+trigger.failed = Déclencheur « {event} » de {input} ({function}) : {error}
 functions.unknown_function = Fonction inconnue : {name}
 functions.unknown_channel = Canal inconnu
 functions.unreadable_duration = Durée illisible : {value}

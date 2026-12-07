@@ -98,11 +98,38 @@ fn a_card_is_made_at_card_size_with_its_layers() {
     let rts = HashMap::from([(1, rt)]);
     let c = Ctx { plan: &plan, rts: &rts };
     let mut m = Mixer::default();
-    let f = m.small_picture(2, &c, 0, (64, 36)).unwrap();
+    let f = m.cards.picture(2, &c, (64, 36)).unwrap();
     assert_eq!((f.w, f.h), (64, 36));
     assert_eq!(f.data[(5 * 64 + 48) * 4], 255, "inside the layer");
     assert_eq!(f.data[(30 * 64 + 10) * 4 + 3], 0, "outside it");
     assert!(m.pics.memo.is_empty(), "nothing composed at full size");
+}
+
+/// A Mix input fading between its two pictures shows the fade on its card,
+/// as on the output: the card is made by the same steps.
+#[test]
+fn a_mix_card_shows_its_fade() {
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (640, 360);
+    p.inputs = vec![
+        Input::new(1, "Rouge", Kind::Bars),
+        Input::new(2, "Bleu", Kind::Bars),
+        Input::new(3, "Mix", Kind::Mix { preview: None, output: Some(2), ms: 1000 }),
+    ];
+    let started = Instant::now();
+    let mut s = State::new(p, started);
+    s.mix_fades.insert(3, MixFade { from: Some(1), started, ms: 1000 });
+    let plan = s.plan(started + Duration::from_millis(500), Vec::new());
+    let (red, blue) = (InputRt::new(false, true), InputRt::new(false, true));
+    red.publish(Frame::solid(640, 360, [255, 0, 0]));
+    blue.publish(Frame::solid(640, 360, [0, 0, 255]));
+    let rts = HashMap::from([(1, red), (2, blue)]);
+    let c = Ctx { plan: &plan, rts: &rts };
+    let mut m = Mixer::default();
+    let full = px(&m.picture(3, &c, 0).unwrap(), 0.5, 0.5);
+    let card = px(&m.cards.picture(3, &c, (64, 36)).unwrap(), 0.5, 0.5);
+    assert_eq!(card, full, "half way, as the output shows it");
+    assert!(card[0] > 100 && card[2] > 100, "both pictures show: {card:?}");
 }
 
 #[test]
@@ -300,7 +327,7 @@ fn a_keyed_presenter_stands_between_the_decor_and_the_desk() {
 
     let plan = s.plan(Instant::now(), Vec::new());
     let c = Ctx { plan: &plan, rts: &rts };
-    let card = Mixer::default().small_picture(2, &c, 0, (64, 36)).unwrap();
+    let card = Cards::default().picture(2, &c, (64, 36)).unwrap();
     assert!(red(px(&card, 0.5, 0.5)) && !red(px(&card, 0.3, 0.5)), "the card shows the same set");
 }
 
@@ -357,10 +384,10 @@ fn a_round_of_input_cards_is_spread_over_ticks() {
     thread::sleep(Duration::from_millis(300));
     let rts: HashMap<u64, Arc<InputRt>> = (1..=8).map(|id| (id, engine.rt(id).unwrap())).collect();
     let cards = || engine.thumb_clock.load(Ordering::Relaxed);
-    let mut m = Mixer::default();
+    let mut m = Cards::default();
     let mut round = |new_picture: bool, restart: bool, ticks: usize| -> Vec<u64> {
         if restart {
-            m.thumb_wait = 0;
+            m.wait = 0;
         }
         if new_picture {
             rts.values().for_each(|rt| {
@@ -407,7 +434,7 @@ fn a_round_of_input_cards_is_not_restarted_before_it_ends() {
     let stamps = || -> HashMap<u64, u64> {
         engine.thumbs.lock().unwrap().iter().map(|(id, (stamp, _))| (*id, *stamp)).collect()
     };
-    let mut m = Mixer::default();
+    let mut m = Cards::default();
     let mut made: Vec<Vec<u64>> = Vec::new();
     let mut left = Vec::new();
     for _ in 0..32 {
@@ -417,7 +444,7 @@ fn a_round_of_input_cards_is_not_restarted_before_it_ends() {
         });
         let plan = engine.state.lock().unwrap().plan(Instant::now(), Vec::new());
         let c = Ctx { plan: &plan, rts: &rts };
-        let (before, was) = (stamps(), m.thumb_left);
+        let (before, was) = (stamps(), m.left);
         engine.update_thumbs(&mut m, &c, 4, Duration::ZERO);
         let after = stamps();
         let mut ids: Vec<u64> =
@@ -425,7 +452,7 @@ fn a_round_of_input_cards_is_not_restarted_before_it_ends() {
         ids.sort();
         made.push(ids);
         // A round in progress only goes down, until it has ended.
-        left.push((was, m.thumb_left));
+        left.push((was, m.left));
     }
     assert!(made.iter().all(|ids| ids.len() == 1), "one card on each tick: {made:?}");
     for (was, now) in &left {

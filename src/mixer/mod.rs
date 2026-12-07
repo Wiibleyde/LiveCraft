@@ -1,7 +1,8 @@
 //! The picture thread. Each tick it works out what should be on screen and
 //! recomposes only if something in it changed, so a still desk costs nothing.
 
-use crate::canvas::{Canvas, Cpu, Painter, Pic, processed};
+use crate::cache::Capped;
+use crate::canvas::{Canvas, Cpu, Painter, Pic};
 use crate::clock::{self, Pace};
 use crate::delay;
 use crate::engine::*;
@@ -15,6 +16,7 @@ use crate::sets;
 use crate::sources::{InputPicture, InputRt};
 use crate::text;
 use crate::transitions;
+use crate::triggers::Timelines;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -24,18 +26,56 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_DEPTH: u8 = 3;
-/// What a tick may spend on input cards, besides the one it always makes.
-const THUMB_BUDGET: Duration = Duration::from_millis(2);
+/// Retired output buffers kept for the next pictures.
+const POOL_MOST: usize = 12;
 
+#[derive(Clone, Copy, PartialEq)]
 enum Base {
     One(Option<u64>),
     Mix { from: Option<u64>, to: Option<u64>, kind: TransKind, t: f32 },
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct OverlayDraw {
     id: u64,
     t: f32,
     cfg: OverlayCfg,
+}
+
+/// Everything the output picture is made from: equal to the last tick's, it
+/// is the same picture. Made of the plan's own parts, so whatever
+/// `Pictures::compose` reads of them is compared.
+#[derive(PartialEq)]
+struct ProgramKey {
+    version: u64,
+    size: (usize, usize),
+    base: Base,
+    stinger: Option<(u64, bool)>,
+    overlays: Vec<OverlayDraw>,
+    ftb: f32,
+    /// Fingerprints of the pictures drawn: base, stinger, then overlays.
+    sigs: Vec<u64>,
+}
+
+impl ProgramKey {
+    fn of(c: &Ctx) -> ProgramKey {
+        let plan = c.plan;
+        let (from, to) = match plan.base {
+            Base::One(id) => (id, None),
+            Base::Mix { from, to, .. } => (from, to),
+        };
+        let drawn = [from, to].into_iter().chain(plan.stinger.map(|(id, _)| Some(id)));
+        let sigs = drawn.chain(plan.overlays.iter().map(|o| Some(o.id))).map(|id| opt_sig(id, c)).collect();
+        ProgramKey {
+            version: plan.snap.version,
+            size: (plan.snap.w, plan.snap.h),
+            base: plan.base,
+            stinger: plan.stinger,
+            overlays: plan.overlays.clone(),
+            ftb: plan.ftb,
+            sigs,
+        }
+    }
 }
 
 struct Plan {
@@ -126,13 +166,14 @@ struct Memo<T> {
 /// Finished pictures of one painter, reused until their fingerprint changes.
 struct Pictures<P: Painter> {
     memo: HashMap<u64, Memo<Pic<P>>>,
-    /// Built-in set decors, by look, back or front, and size.
-    looks: HashMap<(SetLook, bool, usize, usize), Pic<P>>,
+    /// Built-in set decors, by look, back or front, and size. Sizes left
+    /// behind by a change of format are not worth keeping.
+    looks: Capped<(SetLook, bool, usize, usize), Pic<P>, 8>,
 }
 
 impl<P: Painter> Default for Pictures<P> {
     fn default() -> Self {
-        Self { memo: HashMap::new(), looks: HashMap::new() }
+        Self { memo: HashMap::new(), looks: Capped::default() }
     }
 }
 
@@ -160,7 +201,8 @@ struct Mixer {
     /// the picture it came from (held, so that its address is its own), the
     /// scaled one, and whether this tick asked for it.
     fitted: HashMap<(usize, (usize, usize)), (Arc<Frame>, Arc<Frame>, bool)>,
-    last_sig: u64,
+    /// What the last output was made from.
+    last_program: Option<ProgramKey>,
     cpu: Cpu,
     pics: Pictures<Cpu>,
     /// Set while the graphics card composes; the processor does otherwise.
@@ -171,19 +213,10 @@ struct Mixer {
     gpu_lost: Option<String>,
     /// The card was left with the output on its way back.
     program_owed: bool,
-    /// Card-sized pictures, which never touch the full-size compositing.
-    small: HashMap<u64, Memo<Arc<Frame>>>,
+    /// The input cards, made at card size apart from the full-size pictures.
+    cards: Cards,
     preview_sig: u64,
     route_sig: [u64; ROUTES],
-    thumb_sig: HashMap<u64, u64>,
-    /// Where the round of input cards stopped, how many of the round are
-    /// still to do, and how many ticks must pass before the next round may
-    /// start: see `update_thumbs`.
-    thumb_next: usize,
-    thumb_left: usize,
-    thumb_wait: usize,
-    completions: HashMap<u64, u64>,
-    positions: HashMap<u64, u64>,
     /// What each Video Delay keeps of its source, by input.
     delays: HashMap<u64, delay::Pictures>,
     /// The project those pictures belong to, counted as the engine does.
@@ -237,7 +270,7 @@ impl Mixer {
     /// A retired buffer nobody reads any more, else a fresh one.
     fn take_buffer(&mut self, w: usize, h: usize) -> Frame {
         self.pool.retain(|a| a.w == w && a.h == h);
-        if self.pool.len() > 12 {
+        if self.pool.len() > POOL_MOST {
             self.pool.remove(0);
         }
         self.pool
@@ -250,14 +283,11 @@ impl Mixer {
     /// Closed inputs must not keep their last pictures in memory.
     fn forget_closed(&mut self, snap: &Snapshot) {
         let open = |id: &u64| snap.inputs.contains_key(id);
-        self.pics.memo.retain(|id, _| open(id));
+        self.pics.forget_closed(&open);
         if let Some(g) = &mut self.gpu {
-            g.pics.memo.retain(|id, _| open(id));
+            g.pics.forget_closed(&open);
         }
-        self.small.retain(|id, _| open(id));
-        self.thumb_sig.retain(|id, _| open(id));
-        self.completions.retain(|id, _| open(id));
-        self.positions.retain(|id, _| open(id));
+        self.cards.forget_closed(&open);
     }
 
     /// Moves composing to or from the graphics card. Everything is composed
@@ -275,7 +305,7 @@ impl Mixer {
         if !wanted {
             self.gpu_refused = false;
             if self.gpu.take().is_some() {
-                self.last_sig = 0;
+                self.last_program = None;
                 self.preview_sig = 0;
             }
             return Some(Compositor::Cpu(t!("mixer.cpu_chosen").into()));
@@ -288,7 +318,7 @@ impl Mixer {
         match open() {
             None => Some(Compositor::Starting),
             Some(Ok(painter)) => {
-                self.last_sig = 0;
+                self.last_program = None;
                 self.preview_sig = 0;
                 let name = painter.adapter_name().to_string();
                 self.gpu = Some(Box::new(OnGpu {
@@ -320,7 +350,7 @@ impl Mixer {
         self.program_owed |= self.gpu.take().is_some_and(|g| g.program.is_some());
         self.gpu_refused = true;
         self.gpu_lost = Some(why);
-        self.last_sig = 0;
+        self.last_program = None;
         self.preview_sig = 0;
         true
     }
@@ -514,11 +544,13 @@ impl Mixer {
     }
 }
 
+mod cards;
 mod fanout;
 mod multiview;
 mod render;
 mod video_loop;
 
+use cards::{CARD_BUDGET, CARD_RATE, Cards};
 use multiview::multiview;
 
 #[cfg(test)]
