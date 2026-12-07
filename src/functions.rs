@@ -5,7 +5,8 @@
 use crate::engine::{Engine, State};
 use crate::model::*;
 use crate::sources::Transport;
-use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -16,6 +17,14 @@ pub struct Args {
     pub value: Option<String>,
     pub duration: Option<u32>,
     pub selected_name: Option<String>,
+}
+
+/// What `Args::from_pairs` could not take. The remote control and line scripts
+/// pass over it; a Rhai script refuses it, as a misspelt key would do nothing.
+#[derive(Debug, PartialEq)]
+pub enum ArgProblem {
+    UnknownKey(String),
+    BadDuration(String),
 }
 
 impl Args {
@@ -37,14 +46,39 @@ impl Args {
         self
     }
 
-    pub fn from_query(q: &HashMap<String, String>) -> Self {
-        let get = |k: &str| q.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
-        Self {
-            input: get("Input"),
-            value: get("Value"),
-            duration: get("Duration").and_then(|v| v.parse().ok()),
-            selected_name: get("SelectedName"),
+    /// The arguments of every caller, by key in any case: `Input`, `Value`,
+    /// `Duration` in milliseconds and `SelectedName` (also `selected_name`).
+    /// A later key replaces an earlier one; an empty value is still given.
+    pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> (Self, Vec<ArgProblem>) {
+        let mut a = Self::default();
+        let mut problems = Vec::new();
+        for (key, v) in pairs {
+            let (key, v) = (key.as_ref(), v.as_ref());
+            let is = |name: &str| key.eq_ignore_ascii_case(name);
+            if is("input") {
+                a.input = Some(v.to_string());
+            } else if is("value") {
+                a.value = Some(v.to_string());
+            } else if is("selectedname") || is("selected_name") {
+                a.selected_name = Some(v.to_string());
+            } else if is("duration") {
+                a.duration = v.trim().parse().ok();
+                if a.duration.is_none() {
+                    problems.push(ArgProblem::BadDuration(v.to_string()));
+                }
+            } else {
+                problems.push(ArgProblem::UnknownKey(key.to_string()));
+            }
         }
+        (a, problems)
+    }
+
+    /// The input named, or the one in Preview without one, as on the desk.
+    fn target(&self, s: &State) -> Result<u64, String> {
+        resolve(s, self.input.as_deref().or(Some("0")))
+            .ok_or_else(|| t!("functions.input_not_found").to_string())
     }
 
     fn number(&self) -> Result<f32, String> {
@@ -67,97 +101,202 @@ pub fn resolve(s: &State, spec: Option<&str>) -> Option<u64> {
     s.project.inputs.iter().find(|i| i.name == spec || i.key_id().eq_ignore_ascii_case(spec)).map(|i| i.id)
 }
 
-/// Every function reached by its exact name below.
-pub const NAMES: &[&str] = &[
-    "ActiveInput",
-    "Audio",
-    "AudioAuto",
-    "AudioAutoOff",
-    "AudioAutoOn",
-    "AudioBus",
-    "AudioBusOff",
-    "AudioBusOn",
-    "AudioOff",
-    "AudioOn",
-    "CutDirect",
-    "FadeToBlack",
-    "LayerOff",
-    "LayerOn",
-    "LayerOnOff",
-    "Loop",
-    "LoopOff",
-    "LoopOn",
-    "MasterAudio",
-    "MasterAudioOff",
-    "MasterAudioOn",
-    "MirrorOff",
-    "MirrorOn",
-    "NextItem",
-    "NextPicture",
-    "NextPlayListEntry",
-    "Pause",
-    "PauseShowClock",
-    "PauseCountdown",
-    "Play",
-    "PlayPause",
-    "PreviewInput",
-    "PreviewInputNext",
-    "PreviewInputPrevious",
-    "PreviousItem",
-    "PreviousPicture",
-    "QuickPlay",
-    "RemoveInput",
-    "ResetShowClock",
-    "Restart",
-    "ScriptStart",
-    "ScriptStopAll",
-    "SelectIndex",
-    "SetAlpha",
-    "SetBalance",
-    "SetCountdown",
-    "SetFader",
-    "SetGain",
-    "SetInputName",
-    "SetMasterVolume",
-    "SetPanX",
-    "SetPanY",
-    "SetPosition",
-    "SetText",
-    "SetVideoDelay",
-    "SetVideoDelaySource",
-    "SetVolume",
-    "SetZoom",
-    "Solo",
-    "SoloAllOff",
-    "SoloOff",
-    "SoloOn",
-    "StartShowClock",
-    "StartCountdown",
-    "StartMultiCorder",
-    "StartNetOutput",
-    "StartPauseShowClock",
-    "StartPlayList",
-    "StartRecording",
-    "StartSRTOutput",
-    "StartStopMultiCorder",
-    "StartStopNetOutput",
-    "StartStopRecording",
-    "StartStopStreaming",
-    "StartStreaming",
-    "StopCountdown",
-    "StopMultiCorder",
-    "StopNetOutput",
-    "StopPlayList",
-    "StopRecording",
-    "StopSRTOutput",
-    "StopStreaming",
-    "Undo",
-    "VirtualSet",
-];
+/// What an `OverlayInputN` function does with its channel, after the number.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum OverlayAction {
+    /// `OverlayInput1`: the input in or out of the channel.
+    Toggle,
+    In,
+    Out,
+    Off,
+    /// The channel's last input back, or out.
+    Last,
+}
+
+impl OverlayAction {
+    const ALL: [(&str, OverlayAction); 5] = [
+        ("", OverlayAction::Toggle),
+        ("In", OverlayAction::In),
+        ("Out", OverlayAction::Out),
+        ("Off", OverlayAction::Off),
+        ("Last", OverlayAction::Last),
+    ];
+}
+
+/// The functions with a name of their own: each name once, written as in the reference.
+macro_rules! named_functions {
+    ($($name:ident),* $(,)?) => {
+        /// A function, read once from its name by `parse` (any case, as control
+        /// surfaces and hand-written scripts vary).
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum Function {
+            $($name,)*
+            /// `Fade`, `Merge`, `Stinger1`...: a transition by its kind.
+            Transition(TransKind),
+            /// `Transition1` to `Transition4`: one of the four transition buttons, from 0.
+            TransitionButton(usize),
+            /// `OverlayInput1` to `OverlayInput8`, the channel from 0, and what to do.
+            Overlay(usize, OverlayAction),
+            OverlayAllOff,
+        }
+
+        impl Function {
+            pub const NAMED: &[(&str, Function)] = &[$((stringify!($name), Function::$name)),*];
+        }
+    };
+}
+
+named_functions! {
+    ActiveInput,
+    Audio,
+    AudioAuto,
+    AudioAutoOff,
+    AudioAutoOn,
+    AudioBus,
+    AudioBusOff,
+    AudioBusOn,
+    AudioOff,
+    AudioOn,
+    CutDirect,
+    FadeToBlack,
+    LayerOff,
+    LayerOn,
+    LayerOnOff,
+    Loop,
+    LoopOff,
+    LoopOn,
+    MasterAudio,
+    MasterAudioOff,
+    MasterAudioOn,
+    MirrorOff,
+    MirrorOn,
+    NextItem,
+    NextPicture,
+    NextPlayListEntry,
+    Pause,
+    PauseShowClock,
+    PauseCountdown,
+    Play,
+    PlayPause,
+    PreviewInput,
+    PreviewInputNext,
+    PreviewInputPrevious,
+    PreviousItem,
+    PreviousPicture,
+    QuickPlay,
+    RemoveInput,
+    ResetShowClock,
+    Restart,
+    ScriptStart,
+    ScriptStopAll,
+    SelectIndex,
+    SetAlpha,
+    SetBalance,
+    SetCountdown,
+    SetFader,
+    SetGain,
+    SetInputName,
+    SetMasterVolume,
+    SetPanX,
+    SetPanY,
+    SetPosition,
+    SetText,
+    SetVideoDelay,
+    SetVideoDelaySource,
+    SetVolume,
+    SetZoom,
+    Solo,
+    SoloAllOff,
+    SoloOff,
+    SoloOn,
+    StartShowClock,
+    StartCountdown,
+    StartMultiCorder,
+    StartNetOutput,
+    StartPauseShowClock,
+    StartPlayList,
+    StartRecording,
+    StartSRTOutput,
+    StartStopMultiCorder,
+    StartStopNetOutput,
+    StartStopRecording,
+    StartStopStreaming,
+    StartStreaming,
+    StopCountdown,
+    StopMultiCorder,
+    StopNetOutput,
+    StopPlayList,
+    StopRecording,
+    StopSRTOutput,
+    StopStreaming,
+    Undo,
+    VirtualSet,
+}
+
+impl Function {
+    /// The name of a function with a name of its own.
+    fn named(self) -> Option<&'static str> {
+        Self::NAMED.iter().find(|(_, f)| *f == self).map(|(n, _)| *n)
+    }
+
+    /// `OverlayInput` without its prefix: `1In`, `AllOff`...
+    fn overlay(rest: &str) -> Result<Self, String> {
+        if rest.eq_ignore_ascii_case("AllOff") {
+            return Ok(Function::OverlayAllOff);
+        }
+        let digit =
+            rest.chars().next().and_then(|c| c.to_digit(10)).ok_or(t!("functions.unknown_channel"))?;
+        if !(1..=8).contains(&digit) {
+            return Err(t!("functions.unknown_channel").into());
+        }
+        let action = OverlayAction::ALL.iter().find(|(n, _)| n.eq_ignore_ascii_case(&rest[1..]));
+        let (_, action) =
+            action.ok_or_else(|| t!("functions.unknown_function", name = format!("OverlayInput{rest}")))?;
+        Ok(Function::Overlay(digit as usize - 1, *action))
+    }
+}
 
 fn strip_prefix_any_case<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     let head = name.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix).then(|| &name[prefix.len()..])
+}
+
+/// Unknown names are an error, not silence.
+impl FromStr for Function {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        if let Some((_, f)) = Self::NAMED.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return Ok(*f);
+        }
+        if let Some(kind) = TransKind::from_api(name) {
+            return Ok(Function::Transition(kind));
+        }
+        if let Some(rest) = strip_prefix_any_case(name, "OverlayInput") {
+            return Self::overlay(rest);
+        }
+        if let Some(n) = strip_prefix_any_case(name, "Transition").and_then(|v| v.parse::<usize>().ok())
+            && (1..=4).contains(&n)
+        {
+            return Ok(Function::TransitionButton(n - 1));
+        }
+        Err(t!("functions.unknown_function", name = name))
+    }
+}
+
+impl fmt::Display for Function {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match *self {
+            Function::Transition(kind) => f.write_str(&kind.api_name()),
+            Function::TransitionButton(n) => write!(f, "Transition{}", n + 1),
+            Function::Overlay(n, action) => {
+                let suffix = OverlayAction::ALL.iter().find(|(_, a)| *a == action).map_or("", |(s, _)| s);
+                write!(f, "OverlayInput{}{suffix}", n + 1)
+            }
+            Function::OverlayAllOff => f.write_str("OverlayInputAllOff"),
+            named => f.write_str(named.named().unwrap_or_default()),
+        }
+    }
 }
 
 fn volume_from_value(v: f32) -> f32 {
@@ -174,57 +313,50 @@ fn parse_time(v: &str) -> Option<u64> {
 
 impl Engine {
     fn target(&self, a: &Args) -> Result<u64, String> {
-        let s = self.state.lock().unwrap();
-        // A function with no input means the one in Preview, as on the desk.
-        resolve(&s, a.input.as_deref().or(Some("0")))
-            .ok_or_else(|| t!("functions.input_not_found").to_string())
+        a.target(&self.state.lock().unwrap())
     }
 
     fn with_input(&self, a: &Args, f: impl FnOnce(&mut Input)) -> Result<(), String> {
-        let id = self.target(a)?;
         let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
         s.input_mut(id).map(f).ok_or_else(|| t!("functions.input_not_found").to_string())
     }
 
     /// Runs a function by name, written in any case, as control surfaces and
     /// hand-written scripts vary. Unknown names are an error, not silence.
     pub fn call(self: &Arc<Self>, name: &str, a: &Args) -> Result<(), String> {
-        let name = NAMES.iter().find(|n| n.eq_ignore_ascii_case(name)).copied().unwrap_or(name);
-        if let Some(kind) = TransKind::from_api(name) {
-            return self.transition(kind, a);
-        }
-        if let Some(rest) = strip_prefix_any_case(name, "OverlayInput") {
-            return self.overlay_function(rest, a);
-        }
-        if let Some(n) = strip_prefix_any_case(name, "Transition").and_then(|v| v.parse::<usize>().ok())
-            && (1..=4).contains(&n)
-        {
-            self.state.lock().unwrap().auto(Instant::now(), n - 1);
-            return Ok(());
-        }
-        match name {
-            "CutDirect" => {
-                let id = self.target(a)?;
-                self.state.lock().unwrap().cut_to(id);
+        use Function as F;
+        let function: Function = name.parse()?;
+        match function {
+            F::Transition(kind) => return self.transition(kind, a),
+            F::TransitionButton(n) => self.state.lock().unwrap().auto(Instant::now(), n),
+            F::Overlay(slot, action) => return self.overlay_function(slot, action, a),
+            F::OverlayAllOff => self.state.lock().unwrap().all_overlays_off(Instant::now()),
+            F::CutDirect | F::ActiveInput => {
+                let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
+                s.cut_to(id);
             }
-            "QuickPlay" => {
-                let id = self.target(a)?;
-                self.state.lock().unwrap().quick_play(Instant::now(), id);
+            F::QuickPlay => {
+                let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
+                s.quick_play(Instant::now(), id);
             }
-            "FadeToBlack" => {
+            F::FadeToBlack => {
                 let mut s = self.state.lock().unwrap();
                 s.ftb = !s.ftb;
             }
-            "SetFader" => {
+            F::SetFader => {
                 let v = a.number()? / 255.0;
                 self.state.lock().unwrap().set_tbar(v);
             }
-            "PreviewInput" => {
-                let id = self.target(a)?;
-                self.state.lock().unwrap().set_preview(id);
+            F::PreviewInput => {
+                let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
+                s.set_preview(id);
             }
-            "PreviewInputNext" | "PreviewInputPrevious" => {
-                let step = if name.ends_with("Next") { 1 } else { -1 };
+            F::PreviewInputNext | F::PreviewInputPrevious => {
+                let step = if function == F::PreviewInputNext { 1 } else { -1 };
                 let mut s = self.state.lock().unwrap();
                 let list: Vec<u64> = s.project.inputs.iter().map(|i| i.id).collect();
                 if !list.is_empty() {
@@ -234,181 +366,186 @@ impl Engine {
                     s.set_preview(list[i as usize]);
                 }
             }
-            "ActiveInput" => {
-                let id = self.target(a)?;
-                self.state.lock().unwrap().cut_to(id);
+            F::Play
+            | F::Pause
+            | F::PlayPause
+            | F::Restart
+            | F::Loop
+            | F::LoopOn
+            | F::LoopOff
+            | F::SetPosition
+            | F::NextItem
+            | F::PreviousItem
+            | F::NextPicture
+            | F::PreviousPicture
+            | F::SelectIndex => {
+                return self.playback_function(function.named().unwrap_or_default(), a);
             }
-            "Play" | "Pause" | "PlayPause" | "Restart" | "Loop" | "LoopOn" | "LoopOff" | "SetPosition"
-            | "NextItem" | "PreviousItem" | "NextPicture" | "PreviousPicture" | "SelectIndex" => {
-                return self.playback_function(name, a);
+            F::StartCountdown | F::StopCountdown | F::PauseCountdown | F::SetCountdown => {
+                return self.countdown_function(function.named().unwrap_or_default(), a);
             }
-            "StartCountdown" | "StopCountdown" | "PauseCountdown" | "SetCountdown" => {
-                return self.countdown_function(name, a);
-            }
-            "SetText" => return self.set_text(a),
-            "SetInputName" => {
+            F::SetText => return self.set_text(a),
+            F::SetInputName => {
                 let v = a.value.clone().unwrap_or_default();
                 self.with_input(a, |i| i.name = v)?;
             }
-            "SetZoom" => {
+            F::SetZoom => {
                 let v = a.number()?;
                 self.with_input(a, |i| i.position.zoom = v)?;
             }
-            "SetPanX" => {
+            F::SetPanX => {
                 let v = a.number()?;
                 self.with_input(a, |i| i.position.pan_x = v)?;
             }
-            "SetPanY" => {
+            F::SetPanY => {
                 let v = a.number()?;
                 self.with_input(a, |i| i.position.pan_y = v)?;
             }
-            "SetAlpha" => {
+            F::SetAlpha => {
                 let v = a.number()? / 255.0;
                 self.with_input(a, |i| i.colour.alpha = v)?;
             }
-            "MirrorOn" => self.with_input(a, |i| i.mirror = true)?,
-            "MirrorOff" => self.with_input(a, |i| i.mirror = false)?,
-            "RemoveInput" => {
+            F::MirrorOn => self.with_input(a, |i| i.mirror = true)?,
+            F::MirrorOff => self.with_input(a, |i| i.mirror = false)?,
+            F::RemoveInput => {
                 let id = self.target(a)?;
                 self.close_input(id);
             }
-            "LayerOn" | "LayerOff" | "LayerOnOff" => return self.layer_function(name, a),
-            "VirtualSet" => return self.virtual_set_function(a),
+            F::LayerOn | F::LayerOff | F::LayerOnOff => return self.layer_function(function, a),
+            F::VirtualSet => return self.virtual_set_function(a),
             // Milliseconds, held to what memory allows at the project's size.
-            "SetVideoDelay" => {
-                let id = self.target(a)?;
+            F::SetVideoDelay => {
+                let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
                 let ms = a.number()?.max(0.0) as u32;
-                self.state.lock().unwrap().set_delay_ms(id, ms)?;
+                s.set_delay_ms(id, ms)?;
             }
             // The source by number, name or key; none without a value.
-            "SetVideoDelaySource" => {
-                let id = self.target(a)?;
+            F::SetVideoDelaySource => {
                 let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
                 let source = match a.value.as_deref() {
                     None => None,
                     v => Some(resolve(&s, v).ok_or(t!("functions.input_not_found"))?),
                 };
                 s.set_delay_source(id, source)?;
             }
-            "Audio" | "AudioOn" | "AudioOff" => {
+            F::Audio | F::AudioOn | F::AudioOff => {
                 self.with_input(a, |i| {
-                    i.audio.muted = match name {
-                        "AudioOn" => false,
-                        "AudioOff" => true,
+                    i.audio.muted = match function {
+                        F::AudioOn => false,
+                        F::AudioOff => true,
                         _ => !i.audio.muted,
                     }
                 })?;
             }
-            "AudioAuto" | "AudioAutoOn" | "AudioAutoOff" => {
+            F::AudioAuto | F::AudioAutoOn | F::AudioAutoOff => {
                 self.with_input(a, |i| {
-                    i.audio.follow = match name {
-                        "AudioAutoOn" => true,
-                        "AudioAutoOff" => false,
+                    i.audio.follow = match function {
+                        F::AudioAutoOn => true,
+                        F::AudioAutoOff => false,
                         _ => !i.audio.follow,
                     }
                 })?;
             }
-            "SetVolume" => {
+            F::SetVolume => {
                 let v = volume_from_value(a.number()?);
                 self.with_input(a, |i| i.audio.volume = v)?;
             }
-            "SetBalance" => {
+            F::SetBalance => {
                 let v = a.number()?;
                 self.with_input(a, |i| i.audio.balance = v)?;
             }
-            "SetGain" => {
+            F::SetGain => {
                 let v = a.number()?;
                 self.with_input(a, |i| i.audio.gain_db = v)?;
             }
-            "SetMasterVolume" => {
+            F::SetMasterVolume => {
                 let v = volume_from_value(a.number()?);
                 self.state.lock().unwrap().project.master_level = v;
             }
-            "MasterAudio" | "MasterAudioOn" | "MasterAudioOff" => {
+            F::MasterAudio | F::MasterAudioOn | F::MasterAudioOff => {
                 let mut s = self.state.lock().unwrap();
-                s.project.master_muted = match name {
-                    "MasterAudioOn" => false,
-                    "MasterAudioOff" => true,
+                s.project.master_muted = match function {
+                    F::MasterAudioOn => false,
+                    F::MasterAudioOff => true,
                     _ => !s.project.master_muted,
                 };
             }
-            "AudioBus" | "AudioBusOn" | "AudioBusOff" => {
+            F::AudioBus | F::AudioBusOn | F::AudioBusOff => {
                 let letter = a.value.as_deref().unwrap_or("M").to_uppercase();
                 let bit = "MABCDEFG".find(&letter).ok_or(t!("functions.unknown_bus"))?;
                 self.with_input(a, |i| {
                     let mask = 1u8 << bit;
-                    i.audio.buses = match name {
-                        "AudioBusOn" => i.audio.buses | mask,
-                        "AudioBusOff" => i.audio.buses & !mask,
+                    i.audio.buses = match function {
+                        F::AudioBusOn => i.audio.buses | mask,
+                        F::AudioBusOff => i.audio.buses & !mask,
                         _ => i.audio.buses ^ mask,
                     };
                 })?;
             }
-            "Solo" | "SoloOn" | "SoloOff" | "SoloAllOff" => {
-                if name == "SoloAllOff" {
-                    self.state.lock().unwrap().solo.clear();
+            F::SoloAllOff => self.state.lock().unwrap().solo.clear(),
+            F::Solo | F::SoloOn | F::SoloOff => {
+                let mut s = self.state.lock().unwrap();
+                let id = a.target(&s)?;
+                let on = match function {
+                    F::SoloOn => true,
+                    F::SoloOff => false,
+                    _ => !s.solo.contains(&id),
+                };
+                if on {
+                    s.solo.insert(id);
                 } else {
-                    let id = self.target(a)?;
-                    let mut s = self.state.lock().unwrap();
-                    let on = match name {
-                        "SoloOn" => true,
-                        "SoloOff" => false,
-                        _ => !s.solo.contains(&id),
-                    };
-                    if on {
-                        s.solo.insert(id);
-                    } else {
-                        s.solo.remove(&id);
-                    }
+                    s.solo.remove(&id);
                 }
             }
-            "StartRecording" => {
+            F::StartRecording => {
                 self.start_recording(&default_record_dir())?;
             }
-            "StopRecording" => self.stop_recording(),
-            "StartStopRecording" => {
+            F::StopRecording => self.stop_recording(),
+            F::StartStopRecording => {
                 if self.is_recording() {
                     self.stop_recording();
                 } else {
                     self.start_recording(&default_record_dir())?;
                 }
             }
-            "StartStreaming" => {
+            F::StartStreaming => {
                 self.start_streaming()?;
             }
-            "StopStreaming" => self.stop_streaming(),
-            "StartStopStreaming" => {
+            F::StopStreaming => self.stop_streaming(),
+            F::StartStopStreaming => {
                 if self.is_streaming() {
                     self.stop_streaming();
                 } else {
                     self.start_streaming()?;
                 }
             }
-            "StartMultiCorder" => self.start_multi_live()?,
-            "StopMultiCorder" => self.stop_multi(),
-            "StartStopMultiCorder" => {
+            F::StartMultiCorder => self.start_multi_live()?,
+            F::StopMultiCorder => self.stop_multi(),
+            F::StartStopMultiCorder => {
                 if self.is_multi() {
                     self.stop_multi();
                 } else {
                     self.start_multi_live()?;
                 }
             }
-            "StartSRTOutput" => {
+            F::StartSRTOutput => {
                 self.start_srt()?;
             }
-            "StopSRTOutput" => self.stop_srt(),
+            F::StopSRTOutput => self.stop_srt(),
             // Value: NDI, OMT or both ("NDI,OMT") to tick before starting, so
             // a show can be put on the network without the settings. Without
             // one, what is ticked in the project starts. Already sending, it
             // changes nothing: a tick then would only start at the next start.
-            "StartNetOutput" => {
+            F::StartNetOutput => {
                 if !self.is_net() {
                     self.tick_net_outputs(a.value.as_deref())?;
                     self.start_net()?;
                 }
             }
-            "StopNetOutput" => self.stop_net(),
-            "StartStopNetOutput" => {
+            F::StopNetOutput => self.stop_net(),
+            F::StartStopNetOutput => {
                 if self.is_net() {
                     self.stop_net();
                 } else {
@@ -416,22 +553,22 @@ impl Engine {
                     self.start_net()?;
                 }
             }
-            "StartShowClock" => self.state.lock().unwrap().clock.start(Instant::now()),
-            "PauseShowClock" => self.state.lock().unwrap().clock.pause(Instant::now()),
-            "StartPauseShowClock" => self.state.lock().unwrap().clock.toggle(Instant::now()),
-            "ResetShowClock" => self.state.lock().unwrap().clock.reset(),
-            "StartPlayList" => {
+            F::StartShowClock => self.state.lock().unwrap().clock.start(Instant::now()),
+            F::PauseShowClock => self.state.lock().unwrap().clock.pause(Instant::now()),
+            F::StartPauseShowClock => self.state.lock().unwrap().clock.toggle(Instant::now()),
+            F::ResetShowClock => self.state.lock().unwrap().clock.reset(),
+            F::StartPlayList => {
                 let mut s = self.state.lock().unwrap();
                 s.playlist_on = true;
                 s.playlist_index = 0;
                 s.playlist_next = None;
             }
-            "StopPlayList" => self.state.lock().unwrap().playlist_on = false,
-            "NextPlayListEntry" => self.playlist_step(),
-            "Undo" => {
+            F::StopPlayList => self.state.lock().unwrap().playlist_on = false,
+            F::NextPlayListEntry => self.playlist_step(),
+            F::Undo => {
                 self.undo();
             }
-            "ScriptStart" => {
+            F::ScriptStart => {
                 let wanted = a.value.clone().unwrap_or_default();
                 let script = {
                     let s = self.state.lock().unwrap();
@@ -440,10 +577,9 @@ impl Engine {
                 // A Rhai script that does not compile is an error here, with its line.
                 self.start_script(&script.ok_or(t!("functions.script_not_found"))?)?;
             }
-            "ScriptStopAll" => {
+            F::ScriptStopAll => {
                 self.script_stop.fetch_add(1, Ordering::Relaxed);
             }
-            _ => return Err(t!("functions.unknown_function", name = name)),
         }
         Ok(())
     }
@@ -468,27 +604,15 @@ impl Engine {
         Ok(())
     }
 
-    /// OverlayInput1, OverlayInput1In, OverlayInput1Out, OverlayInput1Off.
-    fn overlay_function(&self, rest: &str, a: &Args) -> Result<(), String> {
-        if rest.eq_ignore_ascii_case("AllOff") {
-            self.state.lock().unwrap().all_overlays_off(Instant::now());
-            return Ok(());
-        }
-        let digit =
-            rest.chars().next().and_then(|c| c.to_digit(10)).ok_or(t!("functions.unknown_channel"))?;
-        if !(1..=8).contains(&digit) {
-            return Err(t!("functions.unknown_channel").into());
-        }
-        let slot = digit as usize - 1;
-        let action = rest[1..].to_ascii_lowercase();
-        let id = self.target(a);
+    /// OverlayInput1, OverlayInput1In, OverlayInput1Out, OverlayInput1Off, OverlayInput1Last.
+    fn overlay_function(&self, slot: usize, action: OverlayAction, a: &Args) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
-        match action.as_str() {
-            "" => s.toggle_overlay(Instant::now(), slot, id?),
-            "in" => s.set_overlay(Instant::now(), slot, Some(id?)),
-            "out" | "off" => s.set_overlay(Instant::now(), slot, None),
-            "last" => s.overlay_button(Instant::now(), slot),
-            _ => return Err(t!("functions.unknown_function", name = format!("OverlayInput{rest}"))),
+        let id = a.target(&s);
+        match action {
+            OverlayAction::Toggle => s.toggle_overlay(Instant::now(), slot, id?),
+            OverlayAction::In => s.set_overlay(Instant::now(), slot, Some(id?)),
+            OverlayAction::Out | OverlayAction::Off => s.set_overlay(Instant::now(), slot, None),
+            OverlayAction::Last => s.overlay_button(Instant::now(), slot),
         }
         Ok(())
     }
@@ -559,29 +683,30 @@ impl Engine {
     }
 
     fn set_text(&self, a: &Args) -> Result<(), String> {
-        let id = self.target(a)?;
         let value = a.value.clone().unwrap_or_default();
         let second =
             a.selected_name.as_deref().is_some_and(|n| n.to_lowercase().contains("sub") || n.ends_with('1'));
-        {
+        let id = {
             let mut s = self.state.lock().unwrap();
+            let id = a.target(&s)?;
             let kind = s.input_mut(id).map(|i| &mut i.kind).ok_or(t!("functions.input_not_found"))?;
             let Kind::Title { text, sub, .. } = kind else {
                 return Err(t!("functions.not_a_title").into());
             };
             *(if second { sub } else { text }) = value;
-        }
+            id
+        };
         self.restart_input(id, true);
         Ok(())
     }
 
-    fn layer_function(&self, name: &str, a: &Args) -> Result<(), String> {
+    fn layer_function(&self, function: Function, a: &Args) -> Result<(), String> {
         let n = a.number()? as usize;
         self.with_input(a, |i| {
             if let Some(l) = n.checked_sub(1).and_then(|n| i.layers.get_mut(n)) {
-                l.visible = match name {
-                    "LayerOn" => true,
-                    "LayerOff" => false,
+                l.visible = match function {
+                    Function::LayerOn => true,
+                    Function::LayerOff => false,
                     _ => !l.visible,
                 };
             }
@@ -591,9 +716,9 @@ impl Engine {
     /// Moves a virtual set's camera to a preset, by number from 1 or by name.
     /// A Duration replaces the set's own move time; 0 cuts straight there.
     fn virtual_set_function(&self, a: &Args) -> Result<(), String> {
-        let id = self.target(a)?;
         let wanted = a.value.as_deref().unwrap_or("").trim();
         let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
         let Some(Kind::VirtualSet { cameras, .. }) = s.input(id).map(|i| &i.kind) else {
             return Err(t!("functions.not_a_set").into());
         };
@@ -639,21 +764,28 @@ mod tests {
         assert_eq!(parse_time("x"), None);
     }
 
-    /// A name missing from the list would work only with its exact capitals.
+    /// Every function reads back from its own name, in any case.
     #[test]
-    fn every_function_below_is_in_the_list_of_names() {
-        let source = include_str!("functions.rs");
-        let start = source.find("        match name {").unwrap();
-        let end = source.find("fn default_record_dir").unwrap();
-        for (n, text) in source[start..end].split('"').enumerate() {
-            let is_name = n % 2 == 1
-                && !["Next", "AllOff", "MABCDEFG"].contains(&text)
-                && text.len() > 2
-                && text.starts_with(|c: char| c.is_ascii_uppercase())
-                && text.chars().all(|c| c.is_ascii_alphanumeric());
-            if is_name {
-                assert!(NAMES.contains(&text), "{text} n'est pas dans NAMES");
-            }
+    fn every_function_name_reads_back_as_its_function() {
+        let mut all: Vec<Function> = Function::NAMED.iter().map(|(_, f)| *f).collect();
+        all.extend(TransKind::ALL.map(Function::Transition));
+        all.extend((0..8).map(|n| Function::Transition(TransKind::Stinger(n))));
+        all.extend((0..4).map(Function::TransitionButton));
+        for slot in 0..8 {
+            all.extend(OverlayAction::ALL.map(|(_, action)| Function::Overlay(slot, action)));
+        }
+        all.push(Function::OverlayAllOff);
+        for f in all {
+            let name = f.to_string();
+            assert_eq!(name.parse::<Function>(), Ok(f), "{name}");
+            assert_eq!(name.to_lowercase().parse::<Function>(), Ok(f), "{name}");
+            assert_eq!(name.to_uppercase().parse::<Function>(), Ok(f), "{name}");
+        }
+        for (name, f) in Function::NAMED {
+            assert_eq!(f.to_string(), *name);
+        }
+        for wrong in ["", "Stinger9", "Transition5", "OverlayInput9", "OverlayInput1Up", "PasUneFonction"] {
+            assert!(wrong.parse::<Function>().is_err(), "{wrong}");
         }
     }
 
@@ -682,12 +814,17 @@ mod tests {
     }
 
     #[test]
-    fn query_names_ignore_case() {
-        let mut q = HashMap::new();
-        q.insert("input".to_string(), "3".to_string());
-        q.insert("DURATION".to_string(), "500".to_string());
-        let a = Args::from_query(&q);
+    fn argument_keys_ignore_case_and_both_spellings_of_the_selected_name() {
+        let (a, problems) = Args::from_pairs([("input", "3"), ("DURATION", "500"), ("SelectedName", "Sub")]);
         assert_eq!(a.input.as_deref(), Some("3"));
         assert_eq!(a.duration, Some(500));
+        assert_eq!(a.selected_name.as_deref(), Some("Sub"));
+        assert!(problems.is_empty());
+        let (a, problems) =
+            Args::from_pairs([("selected_name", "x"), ("Function", "Cut"), ("Duration", "vite")]);
+        assert_eq!(a.selected_name.as_deref(), Some("x"));
+        assert_eq!(a.duration, None);
+        let expected = [ArgProblem::UnknownKey("Function".into()), ArgProblem::BadDuration("vite".into())];
+        assert_eq!(problems, expected);
     }
 }

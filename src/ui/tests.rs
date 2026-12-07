@@ -1467,7 +1467,7 @@ fn a_video_delay_is_added_from_the_menu_and_shows_its_source() {
 /// files is left to the end-to-end run.
 #[test]
 fn every_named_function_is_known_and_leaves_the_desk_working() {
-    use crate::functions::NAMES;
+    use crate::functions::Function;
     let h = desk(small_project());
     let engine = h.state().engine.clone();
     let writes = [
@@ -1479,7 +1479,7 @@ fn every_named_function_is_known_and_leaves_the_desk_working() {
         "StartNetOutput",
         "StartStopNetOutput",
     ];
-    for name in NAMES.iter().filter(|n| !writes.contains(n) && **n != "RemoveInput") {
+    for (name, _) in Function::NAMED.iter().filter(|(n, _)| !writes.contains(n) && *n != "RemoveInput") {
         for value in ["1", "50", "A", ""] {
             let a = Args::new().input("2").value(value);
             if let Err(e) = engine.call(name, &a) {

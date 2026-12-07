@@ -856,7 +856,8 @@ impl App {
         });
         let custom = !to_run.is_empty();
         for s in to_run {
-            let a = Args::new().input(&s.input).value(&s.value);
+            let given = [("Input", &s.input), ("Value", &s.value)].into_iter().filter(|(_, v)| !v.is_empty());
+            let (a, _) = Args::from_pairs(given);
             self.call(&s.function, &a);
         }
         if custom {

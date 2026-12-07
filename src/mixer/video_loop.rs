@@ -159,7 +159,9 @@ impl Engine {
             for t in list {
                 thread::sleep(Duration::from_millis(t.delay_ms.min(30_000) as u64));
                 let input = if t.input.is_empty() { id.to_string() } else { t.input.clone() };
-                let args = crate::functions::Args::new().input(&input).value(&t.value);
+                let given =
+                    [("Input", &input), ("Value", &t.value)].into_iter().filter(|(_, v)| !v.is_empty());
+                let (args, _) = crate::functions::Args::from_pairs(given);
                 let _ = engine.call(&t.function, &args);
             }
         });

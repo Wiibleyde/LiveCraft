@@ -1125,11 +1125,34 @@ impl TransKind {
     }
 
     pub fn from_api(name: &str) -> Option<TransKind> {
+        use TransKind::*;
+        const NAMES: [(&str, TransKind); 20] = [
+            ("Cut", Cut),
+            ("Fade", Fade),
+            ("AlphaFade", AlphaFade),
+            ("Merge", Merge),
+            ("Zoom", Zoom),
+            ("Wipe", Wipe),
+            ("WipeReverse", WipeReverse),
+            ("VerticalWipe", VerticalWipe),
+            ("VerticalWipeReverse", VerticalWipeReverse),
+            ("Slide", Slide),
+            ("SlideReverse", SlideReverse),
+            ("VerticalSlide", VerticalSlide),
+            ("VerticalSlideReverse", VerticalSlideReverse),
+            ("Fly", Fly),
+            ("FlyRotate", FlyRotate),
+            ("CrossZoom", CrossZoom),
+            ("Cube", Cube),
+            ("CubeZoom", CubeZoom),
+            ("BarnDoor", BarnDoor),
+            ("RollerDoor", RollerDoor),
+        ];
         let number = name.get(..7).filter(|p| p.eq_ignore_ascii_case("Stinger")).map(|_| &name[7..]);
         if let Some(n) = number.and_then(|v| v.parse::<usize>().ok()) {
-            return (1..=8).contains(&n).then_some(TransKind::Stinger(n - 1));
+            return (1..=8).contains(&n).then_some(Stinger(n - 1));
         }
-        TransKind::ALL.into_iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(name))
+        NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, k)| *k)
     }
 }
 

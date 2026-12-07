@@ -397,7 +397,7 @@ impl Engine {
     }
 
     fn handle_function(self: &Arc<Self>, name: &str, q: &HashMap<String, String>) -> Result<(), String> {
-        let args = Args::from_query(q);
+        let (args, _) = Args::from_pairs(q);
         if name.starts_with("Telestrator") {
             let id = {
                 let s = self.state.lock().unwrap();
