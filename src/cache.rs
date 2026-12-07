@@ -14,11 +14,6 @@ impl<T> PtrKey<T> {
     pub fn of(a: &Arc<T>) -> Self {
         PtrKey(Arc::downgrade(a))
     }
-
-    /// Whether the value is still held by someone.
-    pub fn alive(&self) -> bool {
-        self.0.strong_count() > 0
-    }
 }
 
 impl<T> PartialEq for PtrKey<T> {
@@ -75,7 +70,6 @@ mod tests {
         let key = PtrKey::of(&first);
         assert!(key == PtrKey::of(&first));
         drop(first);
-        assert!(!key.alive());
         let later: Vec<_> = (0..64).map(|_| Arc::new([0u8; 64])).collect();
         assert!(later.iter().all(|a| PtrKey::of(a) != key));
     }
