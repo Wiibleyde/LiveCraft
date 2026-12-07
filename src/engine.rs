@@ -137,7 +137,7 @@ impl Engine {
         let (w, h) = (project.out_w, project.out_h);
         let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
         let engine = Arc::new(Self {
-            state: Mutex::new(State::new(project)),
+            state: Mutex::new(State::new(project, Instant::now())),
             rts: Mutex::new(HashMap::new()),
             program: Mutex::new(Arc::new(Frame::solid(w, h, [0, 0, 0]))),
             program_seq: AtomicU64::new(1),
@@ -276,7 +276,7 @@ impl Engine {
         // The running source first, so the input never appears without one.
         let rt = sources::start(&closed.input, w, h, fps, card);
         self.rts.lock().unwrap().insert(closed.input.id, rt);
-        let unlinked = self.state.lock().unwrap().restore(closed);
+        let unlinked = self.state.lock().unwrap().restore(Instant::now(), closed);
         (!unlinked.is_empty()).then(|| t!("inputs.undo_unlinked", names = unlinked.join(", ")))
     }
 
@@ -337,7 +337,7 @@ impl Engine {
             let (ftb, ftb_level) = (s.ftb, s.ftb_level);
             // Opening a project mid-show must not reset the show clock.
             let clock = s.clock;
-            *s = State::new(project);
+            *s = State::new(project, Instant::now());
             s.version = version + 1;
             s.padlock = padlock;
             s.ftb = ftb;
@@ -369,18 +369,9 @@ impl Engine {
                 }
                 None => false,
             });
-            renumber(&mut input.key.fill_input);
+            // Every link follows its input.
+            input.links_mut(|_, v| renumber(v));
             match &mut input.kind {
-                Kind::Mix { preview, output, .. } => {
-                    renumber(preview);
-                    renumber(output);
-                }
-                Kind::Telestrator { background } => renumber(background),
-                Kind::VideoDelay { source, .. } => renumber(source),
-                Kind::VirtualSet { background, foreground, .. } => {
-                    renumber(background);
-                    renumber(foreground);
-                }
                 Kind::Title { data, .. } => *data = None,
                 // Never the link of a call already on this desk.
                 Kind::VideoCall { token, .. } => *token = crate::call::new_token(),
@@ -440,5 +431,47 @@ impl Engine {
         }
         image::save_buffer(path, &frame.data, frame.w as u32, frame.h as u32, image::ColorType::Rgba8)
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each link follows its input to its new number; one to an input left
+    /// behind is dropped.
+    #[test]
+    fn appending_a_project_renumbers_every_link() {
+        let engine = Engine::start(Project::blank());
+        let set = Kind::VirtualSet {
+            look: SetLook::default(),
+            background: Some(1),
+            foreground: Some(99),
+            cameras: Vec::new(),
+            camera: 0,
+            move_ms: 0,
+        };
+        let mut keyed = Input::new(3, "Clé", Kind::Telestrator { background: Some(1) });
+        keyed.key.fill_input = Some(1);
+        let mut p = Project::blank();
+        p.inputs = vec![
+            Input::new(1, "Source", Kind::Scene),
+            Input::new(2, "Décor", set),
+            keyed,
+            Input::new(4, "Retard", Kind::VideoDelay { source: Some(1), ms: 500 }),
+        ];
+        engine.append_project(p);
+        let s = engine.state.lock().unwrap();
+        let source = s.project.inputs.iter().find(|i| i.name == "Source").unwrap().id;
+        let links: Vec<(Link, u64)> = s.project.inputs.iter().flat_map(|i| i.links()).collect();
+        assert_eq!(
+            links,
+            [
+                (Link::SetBackdrop, source),
+                (Link::Fill { active: false }, source),
+                (Link::TelestratorBackdrop, source),
+                (Link::DelaySource, source),
+            ]
+        );
     }
 }

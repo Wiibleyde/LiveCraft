@@ -30,7 +30,7 @@ impl App {
                     input_combo(ui, "canal", &mut current, project, 0);
                 });
                 if current != project.overlays[n] {
-                    self.with(|s| s.set_overlay(n, current));
+                    self.with(|s| s.set_overlay(Instant::now(), n, current));
                 }
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut c.pip, false, t!("windows.full_frame"));

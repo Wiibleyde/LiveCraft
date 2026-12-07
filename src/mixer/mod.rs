@@ -205,26 +205,26 @@ fn sig(id: u64, c: &Ctx, depth: u8) -> u64 {
     c.plan.snap.version.hash(&mut h);
     c.rts.get(&id).map_or(0, |r| r.seq()).hash(&mut h);
     let Some(input) = c.plan.snap.inputs.get(&id) else { return h.finish() };
-    for l in input.layers.iter().filter(|l| l.visible) {
-        sig(l.input, c, depth + 1).hash(&mut h);
+    let drawn = input.links().filter(|(link, _)| match *link {
+        Link::Layer { visible } => visible,
+        Link::Fill { active } => active,
+        Link::MixOutput | Link::SetBackdrop | Link::SetFront => true,
+        // Not part of its picture now.
+        Link::MixPreview | Link::TelestratorBackdrop | Link::DelaySource => false,
+    });
+    for (_, to) in drawn {
+        sig(to, c, depth + 1).hash(&mut h);
     }
-    if let Kind::Mix { output, .. } = input.kind {
-        output.map(|o| sig(o, c, depth + 1)).hash(&mut h);
-        if let Some((from, t)) = c.plan.fades.get(&id) {
-            from.map(|o| sig(o, c, depth + 1)).hash(&mut h);
-            t.to_bits().hash(&mut h);
-        }
+    if matches!(input.kind, Kind::Mix { .. })
+        && let Some((from, t)) = c.plan.fades.get(&id)
+    {
+        from.map(|o| sig(o, c, depth + 1)).hash(&mut h);
+        t.to_bits().hash(&mut h);
     }
-    if let Kind::VirtualSet { background, foreground, .. } = input.kind {
-        for part in [background, foreground].into_iter().flatten() {
-            sig(part, c, depth + 1).hash(&mut h);
-        }
-        if let Some(v) = c.plan.set_views.get(&id) {
-            [v.zoom, v.x, v.y].map(f32::to_bits).hash(&mut h);
-        }
-    }
-    if let Some(fill) = input.key.fill_input.filter(|_| input.key.mode == KeyMode::Fill) {
-        sig(fill, c, depth + 1).hash(&mut h);
+    if matches!(input.kind, Kind::VirtualSet { .. })
+        && let Some(v) = c.plan.set_views.get(&id)
+    {
+        [v.zoom, v.x, v.y].map(f32::to_bits).hash(&mut h);
     }
     h.finish()
 }

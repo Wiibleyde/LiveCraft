@@ -862,13 +862,13 @@ impl App {
         });
         if let Some(input) = digit.and_then(|n| project.inputs.get(n)) {
             let id = input.id;
-            self.with(|s| if shift { s.quick_play(id) } else { s.set_preview(id) });
+            self.with(|s| if shift { s.quick_play(Instant::now(), id) } else { s.set_preview(id) });
         }
         if space {
             self.with(State::cut);
         }
         if enter {
-            self.with(State::quick_play_preview);
+            self.with(|s| s.quick_play_preview(Instant::now()));
         }
     }
 

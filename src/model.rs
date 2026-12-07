@@ -1,6 +1,7 @@
 //! The saved description of a production (a "preset"): inputs, outputs,
 //! transitions, audio routing. Everything here is plain data.
 
+use crate::desk::OVERLAYS;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -132,9 +133,10 @@ pub enum Kind {
         size: f32,
         #[serde(default)]
         presets: Vec<TitlePreset>,
-        /// Data source row binding: column for the text, column for the sub.
+        /// Data source row binding: which source, its column for the text
+        /// and its column for the sub.
         #[serde(default)]
-        data: Option<(usize, usize, usize)>,
+        data: Option<DataLink>,
     },
     Designed {
         objects: Vec<TitleObject>,
@@ -200,6 +202,39 @@ pub enum Kind {
     },
 }
 
+/// A title's text and sub read from a data source row. Saved as the
+/// `[source, text, sub]` triple it always was.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(from = "(usize, usize, usize)", into = "(usize, usize, usize)")]
+pub struct DataLink {
+    pub source: usize,
+    /// Column for the text.
+    pub text: usize,
+    /// Column for the sub.
+    pub sub: usize,
+}
+
+impl From<(usize, usize, usize)> for DataLink {
+    fn from((source, text, sub): (usize, usize, usize)) -> Self {
+        Self { source, text, sub }
+    }
+}
+
+impl From<DataLink> for (usize, usize, usize) {
+    fn from(l: DataLink) -> Self {
+        (l.source, l.text, l.sub)
+    }
+}
+
+/// Sound buses besides Master, A to G.
+pub const BUSES: usize = 7;
+/// Stinger transitions.
+pub const STINGERS: usize = 8;
+/// Master then the buses, as their names are shown.
+pub const BUS_LETTERS: [&str; BUSES + 1] = ["M", "A", "B", "C", "D", "E", "F", "G"];
+/// The sound route to the headphones, after Master (0) and the buses.
+pub const PHONES: u8 = BUSES as u8 + 1;
+
 /// What a video call guest hears back, along with the program picture.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum ReturnSound {
@@ -207,7 +242,7 @@ pub enum ReturnSound {
     /// voice come back late.
     #[default]
     MasterMinusGuest,
-    /// One bus, 1 to 7 for A to G: a mix built for the guest.
+    /// One bus, 1 to `BUSES` for A to G: a mix built for the guest.
     Bus(u8),
     Off,
 }
@@ -215,7 +250,7 @@ pub enum ReturnSound {
 impl ReturnSound {
     pub fn all() -> Vec<ReturnSound> {
         let mut v = vec![ReturnSound::MasterMinusGuest];
-        v.extend((1..=7).map(ReturnSound::Bus));
+        v.extend((1..=BUSES as u8).map(ReturnSound::Bus));
         v.push(ReturnSound::Off);
         v
     }
@@ -223,9 +258,7 @@ impl ReturnSound {
     pub fn label(self) -> String {
         match self {
             ReturnSound::MasterMinusGuest => t!("model.return.master_minus_guest").into(),
-            ReturnSound::Bus(n) => {
-                t!("model.return.bus", name = "ABCDEFG".chars().nth(n as usize - 1).unwrap_or('?'))
-            }
+            ReturnSound::Bus(n) => t!("model.return.bus", name = BUS_LETTERS.get(n as usize).unwrap_or(&"?")),
             ReturnSound::Off => t!("model.return.off").into(),
         }
     }
@@ -642,7 +675,7 @@ pub struct AudioCfg {
     pub follow: bool,
     /// Bit 0 is Master, bits 1 to 7 are buses A to G.
     pub buses: u8,
-    pub bus_levels: [f32; 8],
+    pub bus_levels: [f32; BUSES + 1],
     pub gain_db: f32,
     pub delay_ms: f32,
     /// 0 stereo, 1 left only, 2 right only.
@@ -674,7 +707,7 @@ impl Default for AudioCfg {
             muted: false,
             follow: true,
             buses: 1,
-            bus_levels: [1.0; 8],
+            bus_levels: [1.0; BUSES + 1],
             gain_db: 0.0,
             delay_ms: 0.0,
             channel: 0,
@@ -840,7 +873,66 @@ impl Default for Input {
     }
 }
 
+/// One way an input points to another one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link {
+    /// One of its layers, shown now when `visible`.
+    Layer {
+        visible: bool,
+    },
+    /// The picture a key fills with, used now when `active`.
+    Fill {
+        active: bool,
+    },
+    MixPreview,
+    MixOutput,
+    /// A Virtual Set's own backdrop.
+    SetBackdrop,
+    /// A Virtual Set's own desk, in front of the presenters.
+    SetFront,
+    TelestratorBackdrop,
+    /// What a Video Delay shows later.
+    DelaySource,
+}
+
 impl Input {
+    /// Every input this one points to, and how.
+    pub fn links(&self) -> impl Iterator<Item = (Link, u64)> + '_ {
+        let layers = self.layers.iter().map(|l| (Link::Layer { visible: l.visible }, l.input));
+        let fill = self.key.fill_input.map(|f| (Link::Fill { active: self.key.mode == KeyMode::Fill }, f));
+        let kind = match self.kind {
+            Kind::Mix { preview, output, .. } => {
+                [preview.map(|i| (Link::MixPreview, i)), output.map(|i| (Link::MixOutput, i))]
+            }
+            Kind::VirtualSet { background, foreground, .. } => {
+                [background.map(|i| (Link::SetBackdrop, i)), foreground.map(|i| (Link::SetFront, i))]
+            }
+            Kind::Telestrator { background } => [background.map(|i| (Link::TelestratorBackdrop, i)), None],
+            Kind::VideoDelay { source, .. } => [source.map(|i| (Link::DelaySource, i)), None],
+            _ => [None, None],
+        };
+        layers.chain(fill).chain(kind.into_iter().flatten())
+    }
+
+    /// Each link but the layers, which are removed rather than emptied, so
+    /// callers walk them on their own.
+    pub fn links_mut(&mut self, mut f: impl FnMut(Link, &mut Option<u64>)) {
+        f(Link::Fill { active: self.key.mode == KeyMode::Fill }, &mut self.key.fill_input);
+        match &mut self.kind {
+            Kind::Mix { preview, output, .. } => {
+                f(Link::MixPreview, preview);
+                f(Link::MixOutput, output);
+            }
+            Kind::VirtualSet { background, foreground, .. } => {
+                f(Link::SetBackdrop, background);
+                f(Link::SetFront, foreground);
+            }
+            Kind::Telestrator { background } => f(Link::TelestratorBackdrop, background),
+            Kind::VideoDelay { source, .. } => f(Link::DelaySource, source),
+            _ => {}
+        }
+    }
+
     /// Writes back only what an editor changed from `before`: the desk or a
     /// remote control may have moved something else in the meantime.
     pub fn merge_changes(&mut self, before: &Input, after: Input) {
@@ -1168,8 +1260,8 @@ impl AudioPick {
     /// The audio selections offered: single buses and the paired ones.
     pub fn all() -> Vec<(String, AudioPick)> {
         let mut v = vec![(t!("model.audio_pick.master").to_string(), Self::MASTER)];
-        for (n, c) in "ABCDEFG".chars().enumerate() {
-            v.push((c.to_string(), AudioPick { buses: [n as u8 + 1, 0, 0, 0], count: 1 }));
+        for (n, c) in BUS_LETTERS.iter().enumerate().skip(1) {
+            v.push((c.to_string(), AudioPick { buses: [n as u8, 0, 0, 0], count: 1 }));
         }
         for (name, list) in [
             ("AB", &[1u8, 2][..]),
@@ -1451,11 +1543,11 @@ pub struct Project {
     pub inputs: Vec<Input>,
     pub preview: Option<u64>,
     pub program: Option<u64>,
-    pub overlays: [Option<u64>; 8],
+    pub overlays: [Option<u64>; OVERLAYS],
     /// What each channel last showed, so switching it back on brings the same input.
-    pub overlay_last: [Option<u64>; 8],
-    pub overlay_cfg: [OverlayCfg; 8],
-    pub stingers: [StingerCfg; 8],
+    pub overlay_last: [Option<u64>; OVERLAYS],
+    pub overlay_cfg: [OverlayCfg; OVERLAYS],
+    pub stingers: [StingerCfg; STINGERS],
     pub trans: [TransSlot; 4],
     pub quick_play: TransSlot,
     pub categories: Vec<Category>,
@@ -1472,7 +1564,7 @@ pub struct Project {
     pub omt_out: NetOutCfg,
     pub master_level: f32,
     pub master_muted: bool,
-    pub buses: [BusCfg; 7],
+    pub buses: [BusCfg; BUSES],
     pub master_device: String,
     /// Run on the Master sum, before its level.
     pub master_plugins: Vec<PluginSlot>,
@@ -1528,10 +1620,10 @@ impl Project {
             inputs: Vec::new(),
             preview: None,
             program: None,
-            overlays: [None; 8],
-            overlay_last: [None; 8],
-            overlay_cfg: [OverlayCfg::default(); 8],
-            stingers: [StingerCfg::default(); 8],
+            overlays: [None; OVERLAYS],
+            overlay_last: [None; OVERLAYS],
+            overlay_cfg: [OverlayCfg::default(); OVERLAYS],
+            stingers: [StingerCfg::default(); STINGERS],
             trans: [
                 trans(TransKind::Fade),
                 trans(TransKind::Merge),

@@ -36,7 +36,7 @@ fn ctx_fixture() -> (Plan, HashMap<u64, Arc<InputRt>>) {
             .with_layers(vec![Layer::new(1, Placement { x: 0.5, y: 0.5, scale: 0.5 })]),
     ];
     p.program = Some(2);
-    let mut s = State::new(p);
+    let mut s = State::new(p, Instant::now());
     (s.plan(Instant::now(), Vec::new()), HashMap::new())
 }
 
@@ -78,7 +78,7 @@ fn only_what_can_be_seen_counts_as_showing() {
     ];
     p.program = Some(2);
     p.preview = Some(3);
-    let plan = State::new(p).plan(Instant::now(), vec![5]);
+    let plan = State::new(p, Instant::now()).plan(Instant::now(), vec![5]);
     assert_eq!(plan.showing, HashSet::from([1, 2, 3, 5]));
 }
 
@@ -92,7 +92,7 @@ fn a_card_is_made_at_card_size_with_its_layers() {
         Input::new(2, "Scène", Kind::Scene)
             .with_layers(vec![Layer::new(1, Placement { x: 0.5, y: 0.0, scale: 0.5 })]),
     ];
-    let plan = State::new(p).plan(Instant::now(), Vec::new());
+    let plan = State::new(p, Instant::now()).plan(Instant::now(), Vec::new());
     let rt = InputRt::new(false, true);
     rt.publish(Frame::solid(640, 360, [255, 0, 0]));
     let rts = HashMap::from([(1, rt)]);
@@ -133,7 +133,7 @@ fn layer_loops_stop_instead_of_hanging() {
         Input::new(1, "A", Kind::Scene).with_layers(vec![Layer::new(2, Placement::FULL)]),
         Input::new(2, "B", Kind::Scene).with_layers(vec![Layer::new(1, Placement::FULL)]),
     ];
-    let mut s = State::new(p);
+    let mut s = State::new(p, Instant::now());
     let plan = s.plan(Instant::now(), Vec::new());
     let rts = HashMap::new();
     let c = Ctx { plan: &plan, rts: &rts };
@@ -158,7 +158,7 @@ fn a_delay_shows_its_source_as_composed_ticks_later() {
         Input::new(2, "Scène", Kind::Scene).with_layers(vec![Layer::new(1, Placement::FULL)]),
         Input::new(3, "Retard", Kind::VideoDelay { source: Some(2), ms: 100 }),
     ];
-    let plan = State::new(p).plan(Instant::now(), Vec::new());
+    let plan = State::new(p, Instant::now()).plan(Instant::now(), Vec::new());
     assert!(plan.showing.contains(&1), "a delay watches its source, on air or not");
     let camera = InputRt::new(false, true);
     let rts =
@@ -197,7 +197,7 @@ fn a_delay_plays_out_what_it_kept_of_a_closed_source() {
         Input::new(1, "Caméra", Kind::Bars),
         Input::new(2, "Retard", Kind::VideoDelay { source: Some(1), ms: 100 }),
     ];
-    let mut s = State::new(p);
+    let mut s = State::new(p, Instant::now());
     let camera = InputRt::new(false, true);
     let rts = HashMap::from([(1, camera.clone()), (2, InputRt::new(false, true))]);
     let mut m = Mixer::default();
@@ -263,7 +263,7 @@ fn set_desk(camera: usize) -> (State, HashMap<u64, Arc<InputRt>>) {
     p.inputs = vec![person, set];
     let rt = InputRt::new(false, true);
     rt.publish(presenter(320, 180));
-    (State::new(p), HashMap::from([(1, rt)]))
+    (State::new(p, Instant::now()), HashMap::from([(1, rt)]))
 }
 
 fn px(f: &Frame, x: f32, y: f32) -> [u8; 4] {

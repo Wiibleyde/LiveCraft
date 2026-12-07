@@ -7,7 +7,7 @@ use crate::clock::{self, Drift, Pace, Take};
 use crate::delay;
 use crate::dsp::Chain;
 use crate::engine::{Engine, delays_to_run};
-use crate::model::{AudioCfg, AudioPick, Kind, ReturnSound};
+use crate::model::{AudioCfg, AudioPick, BUSES, Kind, PHONES, ReturnSound};
 use crate::playout::{self, Playout};
 use crate::plugins::{Owner, Rack};
 use crate::sources::Ring;
@@ -67,8 +67,8 @@ fn effective_routes(routes: &[(String, u8)], default_name: &str) -> Vec<(String,
         if d == DEFAULT_DEVICE && !default_name.is_empty() { default_name.to_string() } else { d.clone() }
     };
     let list: Vec<(String, u8)> = routes.iter().map(|(d, what)| (real(d), *what)).collect();
-    let phones = list.iter().find(|(_, what)| *what == 8).map(|(d, _)| d.clone());
-    list.into_iter().filter(|(d, what)| *what == 8 || Some(d) != phones.as_ref()).collect()
+    let phones = list.iter().find(|(_, what)| *what == PHONES).map(|(d, _)| d.clone());
+    list.into_iter().filter(|(d, what)| *what == PHONES || Some(d) != phones.as_ref()).collect()
 }
 
 fn device_name(d: &cpal::Device) -> Option<String> {
@@ -209,7 +209,7 @@ impl Engine {
         } else {
             p.headphones_device.clone()
         };
-        routes.push((phones, 8));
+        routes.push((phones, PHONES));
         Mix {
             strips,
             master,
@@ -245,7 +245,7 @@ impl Engine {
         let mut project = self.project_generation.load(Ordering::Acquire);
         let mut raw = vec![0f32; BLOCK + 2];
         let mut tmp = vec![0f32; BLOCK];
-        let mut buses = vec![vec![0f32; BLOCK]; 8];
+        let mut buses = vec![vec![0f32; BLOCK]; BUSES + 1];
         let mut solo = vec![0f32; BLOCK];
         // What each video call guest adds to Master, to take back out of
         // what they hear. It is taken out of `dry`, Master as the inputs
@@ -372,7 +372,7 @@ impl Engine {
                 }
             }
             // Buses first, because some of them feed Master.
-            for b in 1..8 {
+            for b in 1..=BUSES {
                 let (level, to_master) = mix.buses[b - 1];
                 let (head, tail) = buses.split_at_mut(b);
                 rack.run(Owner::Bus(b as u8), &mut tail[0]);
@@ -506,7 +506,7 @@ fn play_routes(
     let mut blocks: HashMap<&String, Vec<f32>> = HashMap::new();
     for (name, what) in &routes {
         let block = blocks.entry(name).or_insert_with(|| vec![0.0; BLOCK]);
-        if *what == 8 {
+        if *what == PHONES {
             let src = if mix.any_solo { solo } else { &buses[0][..] };
             block.iter_mut().zip(src).for_each(|(o, v)| *o += *v * mix.headphones);
         } else {
@@ -687,11 +687,11 @@ mod tests {
     #[test]
     fn a_device_named_twice_counts_once() {
         let r = |d: &str, w| (d.to_string(), w);
-        let routes = [r("Casque", 0), r("Enceintes", 1), r("Enceintes", 2), r(DEFAULT_DEVICE, 8)];
+        let routes = [r("Casque", 0), r("Enceintes", 1), r("Enceintes", 2), r(DEFAULT_DEVICE, PHONES)];
         let got = effective_routes(&routes, "Casque");
-        assert_eq!(got, [r("Enceintes", 1), r("Enceintes", 2), r("Casque", 8)]);
-        let got = effective_routes(&[r(DEFAULT_DEVICE, 8)], "");
-        assert_eq!(got, [r(DEFAULT_DEVICE, 8)]);
+        assert_eq!(got, [r("Enceintes", 1), r("Enceintes", 2), r("Casque", PHONES)]);
+        let got = effective_routes(&[r(DEFAULT_DEVICE, PHONES)], "");
+        assert_eq!(got, [r(DEFAULT_DEVICE, PHONES)]);
     }
 
     #[test]
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn paired_buses_come_out_as_four_channels() {
-        let mut buses = vec![vec![0f32; 4]; 8];
+        let mut buses = vec![vec![0f32; 4]; BUSES + 1];
         buses[1] = vec![0.5; 4];
         buses[2] = vec![-0.5; 4];
         let pick = AudioPick::all().into_iter().find(|(n, _)| n == "AB").unwrap().1;

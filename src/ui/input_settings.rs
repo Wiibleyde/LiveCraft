@@ -273,9 +273,9 @@ impl App {
                 if !project.data_sources.is_empty() {
                     let mut linked = data.is_some();
                     if ui.checkbox(&mut linked, t!("input_settings.data_linked")).changed() {
-                        *data = linked.then_some((0, 0, 1));
+                        *data = linked.then_some(DataLink { source: 0, text: 0, sub: 1 });
                     }
-                    if let Some((src, a, b)) = data {
+                    if let Some(DataLink { source: src, text: a, sub: b }) = data {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(src)
@@ -532,10 +532,10 @@ impl App {
                 ui.add(egui::DragValue::new(ms).range(50..=5000).suffix(" ms"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("input_settings.cut")).clicked() {
-                        self.with(|s| s.mix_switch(id, false));
+                        self.with(|s| s.mix_switch(Instant::now(), id, false));
                     }
                     if ui.button(t!("input_settings.fade")).clicked() {
-                        self.with(|s| s.mix_switch(id, true));
+                        self.with(|s| s.mix_switch(Instant::now(), id, true));
                     }
                 });
             }

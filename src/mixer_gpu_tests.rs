@@ -197,7 +197,7 @@ fn desk(w: usize, h: usize) -> Desk {
             (i.id, rt)
         })
         .collect();
-    Desk { state: State::new(p), rts }
+    Desk { state: State::new(p, Instant::now()), rts }
 }
 
 /// How far apart two pictures are: the share of pixels off by more than
@@ -652,7 +652,7 @@ fn delay_cost() {
         p.inputs.push(Input::new(k, "Caméra", Kind::Bars));
         p.inputs.push(Input::new(10 + k, "Retard", Kind::VideoDelay { source: Some(k), ms: 1000 }));
     }
-    let plan = State::new(p).plan(Instant::now(), Vec::new());
+    let plan = State::new(p, Instant::now()).plan(Instant::now(), Vec::new());
     let rts: HashMap<u64, Arc<InputRt>> =
         (1..=4).chain(11..=14).map(|id| (id, InputRt::new(false, true))).collect();
     let c = Ctx { plan: &plan, rts: &rts };

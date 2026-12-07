@@ -224,15 +224,15 @@ impl Engine {
             s.playlist_index = 0;
         }
         if s.playlist_index == 0 && list.clear_overlays {
-            s.all_overlays_off();
+            s.all_overlays_off(Instant::now());
         }
         let item = list.items[s.playlist_index].clone();
         s.playlist_index += 1;
         if item.overlay {
-            s.set_overlay(0, Some(item.input));
+            s.set_overlay(Instant::now(), 0, Some(item.input));
         } else {
             s.set_preview(item.input);
-            s.run_transition(item.trans, item.trans_ms);
+            s.run_transition(Instant::now(), item.trans, item.trans_ms);
         }
         let rt = self.rt(item.input);
         if let (Some(rt), Some(at)) = (&rt, item.start_ms) {

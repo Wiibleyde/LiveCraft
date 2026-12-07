@@ -199,7 +199,7 @@ impl Engine {
         if let Some(n) = strip_prefix_any_case(name, "Transition").and_then(|v| v.parse::<usize>().ok())
             && (1..=4).contains(&n)
         {
-            self.state.lock().unwrap().auto(n - 1);
+            self.state.lock().unwrap().auto(Instant::now(), n - 1);
             return Ok(());
         }
         match name {
@@ -209,7 +209,7 @@ impl Engine {
             }
             "QuickPlay" => {
                 let id = self.target(a)?;
-                self.state.lock().unwrap().quick_play(id);
+                self.state.lock().unwrap().quick_play(Instant::now(), id);
             }
             "FadeToBlack" => {
                 let mut s = self.state.lock().unwrap();
@@ -464,14 +464,14 @@ impl Engine {
             let id = resolve(&s, a.input.as_deref()).ok_or(t!("functions.input_not_found"))?;
             s.set_preview(id);
         }
-        s.run_transition(kind, a.duration.unwrap_or(1000));
+        s.run_transition(Instant::now(), kind, a.duration.unwrap_or(1000));
         Ok(())
     }
 
     /// OverlayInput1, OverlayInput1In, OverlayInput1Out, OverlayInput1Off.
     fn overlay_function(&self, rest: &str, a: &Args) -> Result<(), String> {
         if rest.eq_ignore_ascii_case("AllOff") {
-            self.state.lock().unwrap().all_overlays_off();
+            self.state.lock().unwrap().all_overlays_off(Instant::now());
             return Ok(());
         }
         let digit =
@@ -484,10 +484,10 @@ impl Engine {
         let id = self.target(a);
         let mut s = self.state.lock().unwrap();
         match action.as_str() {
-            "" => s.toggle_overlay(slot, id?),
-            "in" => s.set_overlay(slot, Some(id?)),
-            "out" | "off" => s.set_overlay(slot, None),
-            "last" => s.overlay_button(slot),
+            "" => s.toggle_overlay(Instant::now(), slot, id?),
+            "in" => s.set_overlay(Instant::now(), slot, Some(id?)),
+            "out" | "off" => s.set_overlay(Instant::now(), slot, None),
+            "last" => s.overlay_button(Instant::now(), slot),
             _ => return Err(t!("functions.unknown_function", name = format!("OverlayInput{rest}"))),
         }
         Ok(())
@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn inputs_resolve_by_number_name_and_key() {
-        let s = State::new(Project::sample());
+        let s = State::new(Project::sample(), Instant::now());
         assert_eq!(resolve(&s, Some("1")), Some(1));
         assert_eq!(resolve(&s, Some("0")), Some(8));
         assert_eq!(resolve(&s, Some("-1")), Some(7));

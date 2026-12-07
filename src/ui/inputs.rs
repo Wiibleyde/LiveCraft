@@ -117,9 +117,9 @@ impl App {
         let id = input.id;
         match input.click {
             ClickAction::Preview => self.with(|s| s.set_preview(id)),
-            ClickAction::QuickPlay => self.with(|s| s.quick_play(id)),
+            ClickAction::QuickPlay => self.with(|s| s.quick_play(Instant::now(), id)),
             ClickAction::Cut => self.with(|s| s.cut_to(id)),
-            ClickAction::Overlay(n) => self.with(|s| s.toggle_overlay(n, id)),
+            ClickAction::Overlay(n) => self.with(|s| s.toggle_overlay(Instant::now(), n, id)),
         }
     }
 
@@ -387,7 +387,7 @@ impl App {
             let r = tiny(&mut bottom, &format!("{}", slot + 1), on);
             let r = named(r, t!("inputs.overlay_named", n = slot + 1, name = input.name));
             if r.on_hover_text(t!("inputs.overlay_tip", n = slot + 1)).clicked() {
-                self.with(|s| s.toggle_overlay(slot, id));
+                self.with(|s| s.toggle_overlay(Instant::now(), slot, id));
             }
         }
         bottom.add_space(4.0);
@@ -423,12 +423,12 @@ impl App {
     pub(super) fn run_go(&mut self, input: &Input) {
         let id = input.id;
         match &input.go {
-            GoAction::QuickPlay => self.with(|s| s.quick_play(id)),
+            GoAction::QuickPlay => self.with(|s| s.quick_play(Instant::now(), id)),
             GoAction::Transition(n) => {
                 let n = *n;
                 self.with(|s| {
                     s.set_preview(id);
-                    s.auto(n);
+                    s.auto(Instant::now(), n);
                 });
             }
             GoAction::Shortcut { function, value } => {

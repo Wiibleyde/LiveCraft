@@ -70,7 +70,7 @@ impl App {
         ui.add_space(2.0);
         let quick = column_button(ui, t!("switcher.go_live"), width, btn_h, false);
         if quick.on_hover_text(t!("switcher.go_live_tip")).clicked() {
-            self.with(State::quick_play_preview);
+            self.with(|s| s.quick_play_preview(Instant::now()));
         }
         if column_button(ui, t!("switcher.cut"), width, btn_h, false).clicked() {
             self.with(State::cut);
@@ -111,7 +111,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             if column_button(ui, &t.kind.label(), width - 17.0, h, false).clicked() {
-                self.with(|s| s.auto(slot));
+                self.with(|s| s.auto(Instant::now(), slot));
             }
             let open = egui::Button::new("").fill(BTN).min_size(vec2(16.0, h));
             let menu = egui::containers::menu::MenuButton::from_button(open);
@@ -158,7 +158,7 @@ impl App {
         let r = ui.add(b).on_hover_text(shown);
         let r = named(r, t!("switcher.channel", n = slot + 1));
         if r.clicked() {
-            self.with(|s| s.overlay_button(slot));
+            self.with(|s| s.overlay_button(Instant::now(), slot));
         }
     }
 

@@ -2,6 +2,14 @@
 
 use crate::model::*;
 
+/// A title's data binding is still saved and read as `[source, text, sub]`.
+#[test]
+fn a_title_data_binding_keeps_its_saved_shape() {
+    let link: DataLink = serde_json::from_str("[2, 0, 3]").unwrap();
+    assert_eq!(link, DataLink { source: 2, text: 0, sub: 3 });
+    assert_eq!(serde_json::to_string(&link).unwrap(), "[2,0,3]");
+}
+
 /// A file saved by an earlier version has fewer fields, and must still open.
 #[test]
 fn older_files_keep_opening() {

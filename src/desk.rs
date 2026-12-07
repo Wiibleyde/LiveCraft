@@ -150,7 +150,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(project: Project) -> Self {
+    pub fn new(project: Project, now: Instant) -> Self {
         let shown = project.overlays;
         let t = shown.map(|o| if o.is_some() { 1.0 } else { 0.0 });
         Self {
@@ -160,7 +160,7 @@ impl State {
             tbar: 0.0,
             overlay_shown: shown,
             overlay_t: t,
-            overlay_since: shown.map(|o| o.map(|_| Instant::now())),
+            overlay_since: shown.map(|o| o.map(|_| now)),
             solo: HashSet::new(),
             ftb: false,
             ftb_level: 0.0,
@@ -339,7 +339,7 @@ impl State {
         }
     }
 
-    pub fn run_transition(&mut self, kind: TransKind, ms: u32) {
+    pub fn run_transition(&mut self, now: Instant, kind: TransKind, ms: u32) {
         if kind == TransKind::Cut {
             self.cut();
             return;
@@ -358,7 +358,7 @@ impl State {
         let held = self.tbar > 0.0;
         self.tbar = 0.0;
         let before = self.on_air();
-        let started = Instant::now().checked_sub(already).unwrap_or_else(Instant::now);
+        let started = now.checked_sub(already).unwrap_or(now);
         self.trans = Some(Trans { from, to, kind, started, ms, stinger });
         if !held {
             self.note_going_on(to, &before);
@@ -371,19 +371,19 @@ impl State {
     }
 
     /// Runs one of the four transition buttons.
-    pub fn auto(&mut self, slot: usize) {
+    pub fn auto(&mut self, now: Instant, slot: usize) {
         let t = self.project.trans[slot];
-        self.run_transition(t.kind, t.ms);
+        self.run_transition(now, t.kind, t.ms);
     }
 
-    pub fn quick_play_preview(&mut self) {
+    pub fn quick_play_preview(&mut self, now: Instant) {
         let t = self.project.quick_play;
-        self.run_transition(t.kind, t.ms);
+        self.run_transition(now, t.kind, t.ms);
     }
 
     /// Sends one given input to air. If another transition is running it is
     /// finished first, so this request is not lost.
-    pub fn take_to_air(&mut self, id: u64, kind: TransKind, ms: u32) {
+    pub fn take_to_air(&mut self, now: Instant, id: u64, kind: TransKind, ms: u32) {
         if let Some(tr) = self.trans {
             if tr.to == Some(id) {
                 return;
@@ -396,12 +396,12 @@ impl State {
         self.drop_tbar();
         self.project.preview = Some(id);
         self.version += 1;
-        self.run_transition(kind, ms);
+        self.run_transition(now, kind, ms);
     }
 
-    pub fn quick_play(&mut self, id: u64) {
+    pub fn quick_play(&mut self, now: Instant, id: u64) {
         let t = self.project.quick_play;
-        self.take_to_air(id, t.kind, t.ms);
+        self.take_to_air(now, id, t.kind, t.ms);
     }
 
     pub fn set_preview(&mut self, id: u64) {
@@ -436,19 +436,19 @@ impl State {
         self.version += 1;
     }
 
-    pub fn toggle_overlay(&mut self, slot: usize, id: u64) {
+    pub fn toggle_overlay(&mut self, now: Instant, slot: usize, id: u64) {
         let on = self.project.overlays[slot] == Some(id);
-        self.set_overlay(slot, if on { None } else { Some(id) });
+        self.set_overlay(now, slot, if on { None } else { Some(id) });
     }
 
-    pub fn set_overlay(&mut self, slot: usize, id: Option<u64>) {
+    pub fn set_overlay(&mut self, now: Instant, slot: usize, id: Option<u64>) {
         let old = self.project.overlays[slot];
         if old == id {
             return;
         }
         let before = self.on_air();
         self.project.overlays[slot] = id;
-        self.overlay_since[slot] = id.map(|_| Instant::now());
+        self.overlay_since[slot] = id.map(|_| now);
         if let Some(old) = old {
             self.project.overlay_last[slot] = Some(old);
             self.notes.push(Note::Trigger(old, TriggerEvent::OnOverlayOut));
@@ -463,19 +463,19 @@ impl State {
 
     /// The channel button: off if on, else back with what it last showed.
     /// A channel that never held anything takes the input in Preview.
-    pub fn overlay_button(&mut self, slot: usize) {
+    pub fn overlay_button(&mut self, now: Instant, slot: usize) {
         if self.project.overlays[slot].is_some() {
-            self.set_overlay(slot, None);
+            self.set_overlay(now, slot, None);
         } else {
             let last = self.project.overlay_last[slot].filter(|id| self.input(*id).is_some());
-            self.set_overlay(slot, last.or(self.project.preview));
+            self.set_overlay(now, slot, last.or(self.project.preview));
         }
     }
 
-    pub fn all_overlays_off(&mut self) {
+    pub fn all_overlays_off(&mut self, now: Instant) {
         for slot in 0..OVERLAYS {
             if self.project.overlays[slot].is_some() {
-                self.set_overlay(slot, None);
+                self.set_overlay(now, slot, None);
             }
         }
     }
@@ -507,7 +507,7 @@ impl State {
             if let (Some(since), true) = (self.overlay_since[i], cfg.duration_ms > 0)
                 && now.saturating_duration_since(since).as_millis() as u32 >= cfg.duration_ms
             {
-                self.set_overlay(i, None);
+                self.set_overlay(now, i, None);
             }
         }
         let dark = if self.ftb { 1.0 } else { 0.0 };
@@ -537,14 +537,14 @@ impl State {
     }
 
     /// Swaps a Mix input's two pictures, instantly or fading.
-    pub fn mix_switch(&mut self, id: u64, fade: bool) {
+    pub fn mix_switch(&mut self, now: Instant, id: u64, fade: bool) {
         let Some(input) = self.input_mut(id) else { return };
         let Kind::Mix { preview, output, ms } = &mut input.kind else { return };
         let from = *output;
         std::mem::swap(preview, output);
         let ms = *ms;
         if fade {
-            self.mix_fades.insert(id, MixFade { from, started: Instant::now(), ms: ms.max(1) });
+            self.mix_fades.insert(id, MixFade { from, started: now, ms: ms.max(1) });
         } else {
             self.mix_fades.remove(&id);
         }
@@ -688,7 +688,8 @@ impl State {
                 closed.overlays.push(slot);
             }
         }
-        // Nothing may keep pointing at an input that no longer exists.
+        // Nothing may keep pointing at an input that no longer exists: every
+        // link to it goes.
         let forget = |v: &mut Option<u64>| {
             if *v == Some(id) {
                 *v = None;
@@ -699,26 +700,14 @@ impl State {
                 closed.layers.push((i.id, n, *l));
             }
             i.layers.retain(|l| l.input != id);
-            forget(&mut i.key.fill_input);
-            match &mut i.kind {
-                Kind::Mix { preview, output, .. } => {
-                    forget(preview);
-                    forget(output);
+            let owner = i.id;
+            i.links_mut(|link, v| {
+                // What a delay holds still plays out, then it shows nothing.
+                if link == Link::DelaySource && *v == Some(id) {
+                    closed.delays.push(owner);
                 }
-                Kind::Telestrator { background } => forget(background),
-                Kind::VirtualSet { background, foreground, .. } => {
-                    forget(background);
-                    forget(foreground);
-                }
-                // What it holds still plays out, then the delay shows nothing.
-                Kind::VideoDelay { source, .. } => {
-                    if *source == Some(id) {
-                        closed.delays.push(i.id);
-                    }
-                    forget(source);
-                }
-                _ => {}
-            }
+                forget(v);
+            });
         }
         p.stingers.iter_mut().for_each(|s| forget(&mut s.input));
         for route in &mut p.fullscreen_route {
@@ -762,7 +751,7 @@ impl State {
     /// Puts a closed input back in every place it was. A Video Delay that
     /// would show itself through it, as edits since the close can make it,
     /// is left showing nothing instead; their names are returned.
-    pub fn restore(&mut self, closed: Closed) -> Vec<String> {
+    pub fn restore(&mut self, now: Instant, closed: Closed) -> Vec<String> {
         let looping = self.looping_delays();
         let input = closed.input;
         let id = input.id;
@@ -783,7 +772,7 @@ impl State {
         }
         for slot in closed.overlays {
             if self.project.overlays[slot].is_none() {
-                self.set_overlay(slot, Some(id));
+                self.set_overlay(now, slot, Some(id));
             }
         }
         if closed.was_preview && self.project.preview.is_none() {
@@ -926,22 +915,15 @@ pub fn shown_by<'a>(
     let mut todo: Vec<u64> = set.iter().copied().collect();
     while let Some(id) = todo.pop() {
         let Some(input) = input(id) else { continue };
-        let mut inner: Vec<u64> =
-            input.layers.iter().filter(|l| ever || l.visible).map(|l| l.input).collect();
-        inner.extend(input.key.fill_input.filter(|_| fills && input.key.mode == KeyMode::Fill));
-        match input.kind {
-            Kind::Mix { preview, output, .. } => {
-                inner.extend(preview);
-                inner.extend(output);
-            }
-            Kind::VirtualSet { background, foreground, .. } => {
-                inner.extend(background);
-                inner.extend(foreground);
-            }
-            Kind::VideoDelay { source, .. } if ever => inner.extend(source),
-            _ => {}
-        }
-        for i in inner {
+        let inner = input.links().filter(|(link, _)| match *link {
+            Link::Layer { visible } => ever || visible,
+            Link::Fill { active } => fills && active,
+            Link::MixPreview | Link::MixOutput | Link::SetBackdrop | Link::SetFront => true,
+            Link::DelaySource => ever,
+            // Drawn over, never shown by it.
+            Link::TelestratorBackdrop => false,
+        });
+        for (_, i) in inner {
             if set.insert(i) {
                 todo.push(i);
             }
@@ -995,12 +977,12 @@ mod tests {
     use super::*;
 
     fn state() -> State {
-        State::new(Project::sample())
+        State::new(Project::sample(), later(0))
     }
 
     #[test]
     fn the_show_clock_counts_pauses_resumes_and_resets_exactly() {
-        let t0 = Instant::now();
+        let t0 = later(0);
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut c = ShowClock::default();
         assert_eq!(c.elapsed(at(50)), Duration::ZERO, "a clock never started stays at zero");
@@ -1028,8 +1010,15 @@ mod tests {
         Input::new(id, "Clip", kind)
     }
 
+    thread_local! {
+        /// The one reading of the clock: from here on the desk sees only
+        /// the times a test gives it.
+        static T0: Instant = Instant::now();
+    }
+
+    /// `ms` after the test's start.
     fn later(ms: u64) -> Instant {
-        Instant::now() + Duration::from_millis(ms)
+        T0.with(|t| *t) + Duration::from_millis(ms)
     }
 
     #[test]
@@ -1054,7 +1043,7 @@ mod tests {
         let mut s = state();
         s.project.preview = None;
         s.cut();
-        s.auto(0);
+        s.auto(later(0), 0);
         s.set_tbar(1.0);
         assert_eq!(s.project.program, Some(7));
     }
@@ -1079,10 +1068,10 @@ mod tests {
     fn fade_to_black_reaches_black_and_returns() {
         let mut s = state();
         s.ftb = true;
-        s.advance(Instant::now(), 2.0);
+        s.advance(later(0), 2.0);
         assert_eq!(s.ftb_level, 1.0);
         s.ftb = false;
-        s.advance(Instant::now(), 2.0);
+        s.advance(later(0), 2.0);
         assert_eq!(s.ftb_level, 0.0);
     }
 
@@ -1090,7 +1079,7 @@ mod tests {
     fn transition_finishes_as_a_swap() {
         let mut s = state();
         s.project.trans[0].ms = 10;
-        s.auto(0);
+        s.auto(later(0), 0);
         assert!(s.trans.is_some());
         s.advance(later(50), 0.05);
         assert!(s.trans.is_none());
@@ -1102,7 +1091,7 @@ mod tests {
     fn a_preview_chosen_during_a_transition_stays() {
         let mut s = state();
         s.project.trans[0].ms = 10;
-        s.auto(0);
+        s.auto(later(0), 0);
         s.set_preview(3);
         s.advance(later(50), 0.05);
         assert_eq!(s.project.program, Some(8));
@@ -1114,7 +1103,7 @@ mod tests {
         let mut s = state();
         s.project.trans[0].ms = 100_000;
         s.notes.clear();
-        s.auto(0);
+        s.auto(later(0), 0);
         s.cut();
         assert!(s.trans.is_none());
         assert_eq!(s.project.program, Some(8));
@@ -1127,8 +1116,8 @@ mod tests {
         let mut s = state();
         s.project.trans[0].ms = 100_000;
         s.project.quick_play.ms = 10;
-        s.auto(0);
-        s.quick_play(3);
+        s.auto(later(0), 0);
+        s.quick_play(later(0), 3);
         s.advance(later(50), 0.05);
         assert_eq!(s.project.program, Some(3));
     }
@@ -1137,8 +1126,8 @@ mod tests {
     fn pressing_twice_does_not_bounce_back() {
         let mut s = state();
         s.project.quick_play.ms = 100_000;
-        s.quick_play(3);
-        s.quick_play(3);
+        s.quick_play(later(0), 3);
+        s.quick_play(later(0), 3);
         assert_eq!(s.trans.unwrap().to, Some(3));
     }
 
@@ -1157,7 +1146,7 @@ mod tests {
     fn tbar_is_ignored_during_a_transition() {
         let mut s = state();
         s.project.trans[0].ms = 100_000;
-        s.auto(0);
+        s.auto(later(0), 0);
         s.set_tbar(0.5);
         assert!(s.trans.is_some());
     }
@@ -1167,9 +1156,9 @@ mod tests {
         let mut s = state();
         s.project.trans[0].ms = 1000;
         s.set_tbar(0.5);
-        s.auto(0);
+        s.auto(later(0), 0);
         let tr = s.trans.unwrap();
-        let t = Instant::now().duration_since(tr.started).as_secs_f32();
+        let t = later(0).duration_since(tr.started).as_secs_f32();
         assert!(t >= 0.45, "starts halfway, not from zero");
     }
 
@@ -1185,15 +1174,15 @@ mod tests {
     #[test]
     fn all_eight_overlays_work_and_fade_out() {
         let mut s = state();
-        s.toggle_overlay(7, 11);
-        s.advance(Instant::now(), 0.01);
-        s.advance(Instant::now(), 1.0);
+        s.toggle_overlay(later(0), 7, 11);
+        s.advance(later(0), 0.01);
+        s.advance(later(0), 1.0);
         assert_eq!(s.overlay_t[7], 1.0);
-        s.toggle_overlay(7, 11);
+        s.toggle_overlay(later(0), 7, 11);
         assert_eq!(s.project.overlays[7], None);
-        s.advance(Instant::now(), 1.0);
+        s.advance(later(0), 1.0);
         assert_eq!(s.overlay_t[7], 0.0);
-        s.advance(Instant::now(), 0.01);
+        s.advance(later(0), 0.01);
         assert_eq!(s.overlay_shown[7], None);
     }
 
@@ -1201,7 +1190,7 @@ mod tests {
     fn overlay_closes_itself_after_its_duration() {
         let mut s = state();
         s.project.overlay_cfg[0].duration_ms = 100;
-        s.set_overlay(0, Some(11));
+        s.set_overlay(later(0), 0, Some(11));
         s.advance(later(200), 0.2);
         assert_eq!(s.project.overlays[0], None);
     }
@@ -1211,7 +1200,7 @@ mod tests {
         let mut p = Project::sample();
         p.overlays[0] = Some(11);
         p.overlay_cfg[0].duration_ms = 100;
-        let mut s = State::new(p);
+        let mut s = State::new(p, later(0));
         s.advance(later(200), 0.2);
         assert_eq!(s.project.overlays[0], None);
     }
@@ -1219,14 +1208,14 @@ mod tests {
     #[test]
     fn overlay_button_returns_to_its_last_input() {
         let mut s = state();
-        s.set_overlay(0, Some(11));
-        s.set_overlay(0, None);
+        s.set_overlay(later(0), 0, Some(11));
+        s.set_overlay(later(0), 0, None);
         s.set_preview(2);
-        s.overlay_button(0);
+        s.overlay_button(later(0), 0);
         assert_eq!(s.project.overlays[0], Some(11));
-        s.overlay_button(0);
+        s.overlay_button(later(0), 0);
         s.close_input(11);
-        s.overlay_button(0);
+        s.overlay_button(later(0), 0);
         assert_eq!(s.project.overlays[0], Some(2), "a closed input cannot return");
     }
 
@@ -1234,14 +1223,14 @@ mod tests {
     fn a_hidden_overlay_video_pauses_once_it_has_faded_out() {
         let mut s = state();
         s.project.inputs.push(clip(50));
-        s.set_overlay(0, Some(50));
-        s.advance(Instant::now(), 0.01);
-        s.advance(Instant::now(), 1.0);
+        s.set_overlay(later(0), 0, Some(50));
+        s.advance(later(0), 0.01);
+        s.advance(later(0), 1.0);
         s.notes.clear();
-        s.set_overlay(0, None);
+        s.set_overlay(later(0), 0, None);
         assert!(!s.notes.contains(&Note::Pause(50)), "still fading out");
-        s.advance(Instant::now(), 1.0);
-        s.advance(Instant::now(), 0.01);
+        s.advance(later(0), 1.0);
+        s.advance(later(0), 0.01);
         assert!(s.notes.contains(&Note::Pause(50)));
     }
 
@@ -1277,7 +1266,7 @@ mod tests {
         s.project.inputs.push(c);
         s.cut_to(50);
         s.notes.clear();
-        s.set_overlay(0, Some(50));
+        s.set_overlay(later(0), 0, Some(50));
         assert!(!s.notes.contains(&Note::Restart(50)));
     }
 
@@ -1286,7 +1275,7 @@ mod tests {
         let mut s = state();
         s.project.stingers[2].duration_ms = 1234;
         s.project.stingers[2].input = Some(2);
-        s.run_transition(TransKind::Stinger(2), 10);
+        s.run_transition(later(0), TransKind::Stinger(2), 10);
         assert_eq!(s.trans.unwrap().ms, 1234);
         s.project.stingers[2].cut_ms = 1;
         assert_eq!(s.trans.unwrap().stinger.unwrap().cut_ms, 1000);
@@ -1305,24 +1294,43 @@ mod tests {
             trans_ms: 100,
             overlay: false,
         });
-        s.set_overlay(2, Some(1));
+        s.set_overlay(later(0), 2, Some(1));
         s.close_input(1);
         assert!(s.input(8).unwrap().layers.is_empty());
         assert_eq!(s.project.stingers[0].input, None);
         assert_eq!(s.project.fullscreen_route[0], Route::Output);
         assert!(s.project.playlist.items.is_empty());
         let closed = s.undo.take().unwrap();
-        s.restore(closed);
+        s.restore(later(0), closed);
         assert_eq!(s.input(8).unwrap().layers.len(), 1);
         assert_eq!(s.project.playlist.items.len(), 1);
         assert_eq!(s.project.overlays[2], Some(1));
+    }
+
+    /// Every kind of link, layers aside, to the closed input goes.
+    #[test]
+    fn closing_an_input_clears_every_link_to_it() {
+        let mut s = state();
+        let set = Kind::VirtualSet {
+            look: SetLook::default(),
+            background: Some(1),
+            foreground: Some(1),
+            cameras: Vec::new(),
+            camera: 0,
+            move_ms: 0,
+        };
+        let mut keyed = Input::new(93, "Clé", Kind::Telestrator { background: Some(1) });
+        keyed.key.fill_input = Some(1);
+        s.project.inputs.extend([Input::new(91, "Décor", set), keyed]);
+        s.close_input(1);
+        assert!(s.project.inputs.iter().all(|i| i.links().all(|(_, to)| to != 1)));
     }
 
     #[test]
     fn closing_what_is_on_air_leaves_a_clean_desk() {
         let mut s = state();
         s.project.trans[0].ms = 10;
-        s.auto(0);
+        s.auto(later(0), 0);
         s.close_input(8);
         s.advance(later(50), 0.05);
         assert_eq!(s.project.program, None);
@@ -1353,10 +1361,10 @@ mod tests {
         let id = 99;
         let mix = Kind::Mix { preview: Some(1), output: Some(2), ms: 500 };
         s.project.inputs.push(Input::new(id, "Mix", mix));
-        s.mix_switch(id, true);
+        s.mix_switch(later(0), id, true);
         assert!(matches!(s.input(id).unwrap().kind, Kind::Mix { preview: Some(2), output: Some(1), .. }));
         assert!(s.mix_fades.contains_key(&id));
-        s.mix_switch(id, false);
+        s.mix_switch(later(0), id, false);
         assert!(!s.mix_fades.contains_key(&id));
     }
 
@@ -1372,7 +1380,7 @@ mod tests {
     #[test]
     fn a_set_camera_changes_course_without_a_jump() {
         let (mut s, id) = with_set();
-        let t0 = Instant::now();
+        let t0 = later(0);
         let wide = s.set_view(id, t0).unwrap();
         assert!(s.set_camera(id, 2, Some(1000), t0));
         assert_eq!(s.set_view(id, t0), Some(wide), "a move starts where the camera was");
@@ -1391,7 +1399,7 @@ mod tests {
     #[test]
     fn a_set_camera_with_no_time_cuts_and_bad_presets_are_refused() {
         let (mut s, id) = with_set();
-        let now = Instant::now();
+        let now = later(0);
         assert!(s.set_camera(id, 1, Some(0), now));
         assert!(s.set_moves.is_empty());
         assert!((s.set_view(id, now).unwrap().zoom - 1.5).abs() < 1e-5);
@@ -1495,7 +1503,7 @@ mod tests {
         s.close_input(1);
         assert!(matches!(s.input(50).unwrap().kind, Kind::VideoDelay { source: None, ms: 1000 }));
         let closed = s.undo.take().unwrap();
-        assert_eq!(s.restore(closed), Vec::<String>::new());
+        assert_eq!(s.restore(later(0), closed), Vec::<String>::new());
         assert!(matches!(s.input(50).unwrap().kind, Kind::VideoDelay { source: Some(1), .. }));
     }
 
@@ -1512,7 +1520,7 @@ mod tests {
         s.close_input(1);
         assert_eq!(s.set_delay_ms(51, 10_000), Ok(10_000), "camera 1 gone, B takes it all");
         let closed = s.undo.take().unwrap();
-        s.restore(closed);
+        s.restore(later(0), closed);
         let runs = delays_to_run(&s.project);
         let run = |id: u64| *runs.iter().find(|r| r.id == id).unwrap();
         assert_eq!((run(51).ms, run(51).pictures), (10_000, 301), "B keeps what it holds");
@@ -1532,7 +1540,7 @@ mod tests {
         s.close_input(50);
         assert_eq!(s.set_delay_ms(51, 10_000), Ok(10_000), "A gone, B takes it all");
         let closed = s.undo.take().unwrap();
-        s.restore(closed);
+        s.restore(later(0), closed);
         assert_eq!(s.project.inputs.iter().position(|i| i.id == 50), Some(16), "A back ahead of B");
         let runs = delays_to_run(&s.project);
         let run = |id: u64| *runs.iter().find(|r| r.id == id).unwrap();
@@ -1590,7 +1598,7 @@ mod tests {
         });
         s.put_input(edited.unwrap()).unwrap();
         let closed = s.undo.take().unwrap();
-        assert_eq!(s.restore(closed), vec!["Retard".to_string()]);
+        assert_eq!(s.restore(later(0), closed), vec!["Retard".to_string()]);
         assert!(s.input(60).is_some());
         assert!(matches!(s.input(50).unwrap().kind, Kind::VideoDelay { source: None, .. }));
     }

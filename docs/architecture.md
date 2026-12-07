@@ -51,8 +51,8 @@ Closing the program waits for that, and for every file still being finished. Str
 
 | File | Holds |
 | --- | --- |
-| `model.rs` | Everything that is saved: inputs, settings, the project |
-| `desk.rs` | What the buttons mean: preview, program, transitions, overlays. No threads |
+| `model.rs` | Everything that is saved: inputs, settings, the project. Also the counts of buses, overlay channels and stingers, and `Input::links`, the one list of the inputs an input points to; closing, appending, `desk::shown_by` and the mixer's picture fingerprint each pick the kinds of link they follow |
+| `desk.rs` | What the buttons mean: preview, program, transitions, overlays. No threads and no clock: every action that starts something in time is given the time |
 | `engine.rs` | Starts the threads, owns sources and outputs |
 | `mixer/` | The video loop: what to compose, and reusing what has not changed. `mod.rs` works out the plan and holds the picture pools and delays; `render.rs` draws inputs, mixes, sets, layers and overlays, and the small card pictures; `video_loop.rs` runs the tick, triggers, timelines and playlist; `fanout.rs` hands the program out to preview, routes, outputs and input cards; `multiview.rs` draws the multiview; `tests.rs` holds the tests |
 | `canvas.rs` | The steps of composing, which the processor and the graphics card both follow |

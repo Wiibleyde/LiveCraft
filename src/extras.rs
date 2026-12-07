@@ -2,7 +2,7 @@
 
 use crate::engine::Engine;
 use crate::functions::Args;
-use crate::model::Kind;
+use crate::model::{DataLink, Kind};
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -152,7 +152,7 @@ impl Engine {
                     }
                 }
                 let sources = s.project.data_sources.clone();
-                let bound: Vec<(u64, (usize, usize, usize), String, String)> = s
+                let bound: Vec<(u64, DataLink, String, String)> = s
                     .project
                     .inputs
                     .iter()
@@ -165,7 +165,7 @@ impl Engine {
                     .collect();
                 (sources, bound)
             };
-            for (id, (src, col_text, col_sub), text, sub) in bound {
+            for (id, DataLink { source: src, text: col_text, sub: col_sub }, text, sub) in bound {
                 let Some(source) = sources.get(src) else { continue };
                 let rows = read_table(&source.path);
                 if rows.is_empty() {
