@@ -308,8 +308,8 @@ struct Feed {
 }
 
 impl Feed {
-    fn of(list: &[crate::output::Encoder], fps: f64) -> Self {
-        let total = |f: fn(&crate::output::Encoder) -> u64| list.iter().map(f).sum::<u64>();
+    fn of(list: &[&crate::output::Encoder], fps: f64) -> Self {
+        let total = |f: fn(&crate::output::Encoder) -> u64| list.iter().map(|e| f(e)).sum::<u64>();
         let frames = total(|e| e.sent.load(Ordering::Relaxed));
         let rate = AUDIO_RATE as f64 * list.len().max(1) as f64;
         Self {
@@ -323,7 +323,7 @@ impl Feed {
                 / list.len().max(1) as f64,
             audio_s: total(|e| e.audio_written.load(Ordering::Relaxed)) as f64 / rate,
             audio_lost_s: total(|e| e.audio_dropped.load(Ordering::Relaxed)) as f64 / rate,
-            wall_s: list.first().and_then(file_start).map_or(0.0, |b| b.elapsed().as_secs_f64()),
+            wall_s: list.first().and_then(|e| file_start(e)).map_or(0.0, |b| b.elapsed().as_secs_f64()),
         }
     }
 
@@ -622,8 +622,12 @@ impl Watch {
             self.late_since = None;
         }
 
-        let rec = Feed::of(&e.recorders.lock().unwrap(), fps);
-        let stream = Feed::of(&e.streamers.lock().unwrap(), fps);
+        let rec = e
+            .outputs
+            .read(|l| Feed::of(&l.encoders(crate::outputs::List::Recorders).collect::<Vec<_>>(), fps));
+        let stream = e
+            .outputs
+            .read(|l| Feed::of(&l.encoders(crate::outputs::List::Streamers).collect::<Vec<_>>(), fps));
         let (replay_frames, replay_dropped) = {
             let r = e.replay.lock().unwrap();
             for c in &r.cams {
@@ -964,8 +968,10 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
         sleep(Duration::from_millis(100));
     }
     let end_counts = engine.stats.tick_times.counts();
-    let record_began = engine.recorders.lock().unwrap().first().and_then(file_start);
-    let stream_began = engine.streamers.lock().unwrap().first().and_then(file_start);
+    let record_began =
+        engine.outputs.read(|l| l.encoders(crate::outputs::List::Recorders).next().and_then(file_start));
+    let stream_began =
+        engine.outputs.read(|l| l.encoders(crate::outputs::List::Streamers).next().and_then(file_start));
     show.replay_close();
     let inputs: Vec<(u64, String)> =
         engine.state.lock().unwrap().project.inputs.iter().map(|i| (i.id, i.name.clone())).collect();

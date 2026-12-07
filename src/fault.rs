@@ -130,7 +130,8 @@ pub fn classify(line: &str) -> Said {
     // ffmpeg's description of a stream is never the problem, though an NV12
     // pipe's says "nv12(tv, bt709/unknown/unknown)"; nor is the generic line
     // it ends every failure with.
-    let cause = marks & CAUSE != 0 && !line.trim_start().starts_with("Stream #") && !l.contains("conversion failed");
+    let cause =
+        marks & CAUSE != 0 && !line.trim_start().starts_with("Stream #") && !l.contains("conversion failed");
     Said { fault, cause, lasting: marks & LASTING != 0 && marks & NETWORK == 0 }
 }
 
@@ -218,7 +219,12 @@ mod tests {
             false,
             false,
         ),
-        ("[aost#0:1/aac @ 0] Error submitting a packet to the muxer: Error number -10054 occurred", D, true, false),
+        (
+            "[aost#0:1/aac @ 0] Error submitting a packet to the muxer: Error number -10054 occurred",
+            D,
+            true,
+            false,
+        ),
         ("[vost#0:0 @ 0] Unknown encoder 'nothing_nvenc'", U, true, true),
         ("Conversion failed!", U, false, false),
         ("Connection to tcp://x failed: Connection refused", D, true, false),
@@ -236,7 +242,12 @@ mod tests {
         ),
         ("[out#0/mp4 @ 0x3] Error opening output C:/rec/x.mp4: Permission denied", D, true, true),
         ("[flv @ 0] Error number -10054 occurred: Connection reset", D, true, false),
-        ("[h264_nvenc @ 0000021] OpenEncodeSessionEx failed: out of memory (10): (no details)", E, true, false),
+        (
+            "[h264_nvenc @ 0000021] OpenEncodeSessionEx failed: out of memory (10): (no details)",
+            E,
+            true,
+            false,
+        ),
         ("[h264_nvenc @ 0000021] No capable devices found", E, false, false),
         (
             "[vost#0:0/h264_nvenc @ 0000] [enc:h264_nvenc @ 0000] Error while opening encoder - maybe incorrect parameters",
@@ -270,7 +281,12 @@ mod tests {
         ("[h264_amf @ 0000] Failed to open the encoder: Invalid argument", E, true, true),
         ("rtmp://live.example/app: Invalid argument", D, true, true),
         ("out.mp4: Invalid argument", D, true, true),
-        ("[vost#0:0/h264_nvenc @ 0000] Error submitting a packet to the muxer: Invalid argument", D, true, true),
+        (
+            "[vost#0:0/h264_nvenc @ 0000] Error submitting a packet to the muxer: Invalid argument",
+            D,
+            true,
+            true,
+        ),
         ("[out#0/mp4 @ 0000] Error writing trailer: No space left on device", D, true, false),
         ("av_interleaved_write_frame(): No space left on device", D, false, false),
         (
@@ -315,7 +331,7 @@ mod tests {
 
     #[test]
     fn each_line_is_read_as_the_table_says() {
-        for (line, fault, cause, lasting) in TABLE {
+        for &(line, fault, cause, lasting) in TABLE {
             assert_eq!(classify(line), Said { fault, cause, lasting }, "{line}");
         }
     }
@@ -342,7 +358,11 @@ mod tests {
     fn the_cause_beats_the_closing_line() {
         let lines = ["Connection to tcp://x failed: Connection refused", "Conversion failed!"];
         assert_eq!(cause_line(&lines, false), lines[0]);
-        assert_eq!(cause_line(&["just talking", "still talking"], false), "still talking", "the last, if none names it");
+        assert_eq!(
+            cause_line(&["just talking", "still talking"], false),
+            "still talking",
+            "the last, if none names it"
+        );
     }
 
     /// The first line blaming the card beats a cause said before it, but only

@@ -24,6 +24,7 @@ mod drift;
 mod dsp;
 mod dvd;
 mod engine;
+mod fault;
 mod ffmpeg;
 mod frame;
 mod functions;

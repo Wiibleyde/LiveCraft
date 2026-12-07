@@ -6,8 +6,7 @@ pub use crate::desk::*;
 use crate::frame::Frame;
 use crate::model::*;
 use crate::net_out::NetOut;
-use crate::output::Encoder;
-use crate::outputs::Endings;
+use crate::outputs::Outputs;
 use crate::plugins::PluginHost;
 use crate::replay::ReplayState;
 use crate::sources::{self, InputRt};
@@ -98,14 +97,11 @@ pub struct Engine {
     pub bus_peaks: [AtomicU32; 8],
     pub audio_devices: Mutex<Vec<String>>,
     pub plugins: PluginHost,
-    pub recorders: Mutex<Vec<Encoder>>,
-    pub streamers: Mutex<Vec<Encoder>>,
+    /// Every running encoder but the replay's, and the recordings stopped,
+    /// fed until they reach their end.
+    pub(crate) outputs: Outputs,
     /// Whether streaming is wanted, and the restarts waiting for a dropped stream.
     pub(crate) stream_wish: Mutex<crate::outputs::StreamWish>,
-    /// Recordings stopped, fed until they reach their end.
-    pub(crate) ending: Mutex<Endings>,
-    pub multi: Mutex<Vec<(u64, Encoder)>>,
-    pub srt: Mutex<Vec<(Route, Encoder)>>,
     /// NDI and OMT senders of the program.
     pub net: Mutex<Vec<NetOut>>,
     pub replay: Mutex<ReplayState>,
@@ -151,12 +147,8 @@ impl Engine {
             bus_peaks: Default::default(),
             audio_devices: Mutex::new(Vec::new()),
             plugins: PluginHost::default(),
-            recorders: Mutex::new(Vec::new()),
-            streamers: Mutex::new(Vec::new()),
+            outputs: Outputs::default(),
             stream_wish: Mutex::new(Default::default()),
-            ending: Mutex::new(Endings::default()),
-            multi: Mutex::new(Vec::new()),
-            srt: Mutex::new(Vec::new()),
             net: Mutex::new(Vec::new()),
             replay: Mutex::new(ReplayState::default()),
             output_error: Mutex::new(None),

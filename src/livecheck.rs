@@ -6,11 +6,11 @@
 //! and hear the tone. `--break freeze|silence|drop` spoils one link on purpose,
 //! to show that the check notices.
 
-use crate::tone_check::{TONE_HZ, judge_heard_tone};
 use crate::engine::Engine;
 use crate::functions::Args;
 use crate::model::*;
 use crate::platform::registry;
+use crate::tone_check::{TONE_HZ, judge_heard_tone};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -112,9 +112,12 @@ fn check(dir: &str, sabotage: Sabotage) -> Result<String, String> {
     let engine = Engine::start(project);
     let outcome = on_air(&engine, &server, &camera, &mic, dir, sabotage);
     // How the desk kept up explains a stream short of pictures.
-    let dropped: u64 =
-        engine.streamers.lock().unwrap().iter().map(|e| e.dropped.load(Ordering::Relaxed)).sum::<u64>()
-            + engine.srt.lock().unwrap().iter().map(|(_, e)| e.dropped.load(Ordering::Relaxed)).sum::<u64>();
+    let dropped: u64 = engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Streamers)
+            .chain(l.encoders(crate::outputs::List::Srt))
+            .map(|e| e.dropped.load(Ordering::Relaxed))
+            .sum::<u64>()
+    });
     let pace = format!(
         "cadence {}/s, rendu {} µs, images perdues {dropped}",
         engine.stats.ticks_per_sec.load(Ordering::Relaxed),

@@ -188,12 +188,16 @@ fn editing_profiles(dir: &str) -> Result<String, String> {
 
 /// The end padding of each recorder, to read once they are finished.
 fn paddings(engine: &Engine) -> Vec<(String, Pad)> {
-    engine.recorders.lock().unwrap().iter().map(|e| (e.label.clone(), e.padded.clone())).collect()
+    engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Recorders).map(|e| (e.label.clone(), e.padded.clone())).collect()
+    })
 }
 
 /// The same for each multi-recording.
 fn multi_paddings(engine: &Engine) -> Vec<(String, Pad)> {
-    engine.multi.lock().unwrap().iter().map(|(_, e)| (e.label.clone(), e.padded.clone())).collect()
+    engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Multi).map(|e| (e.label.clone(), e.padded.clone())).collect()
+    })
 }
 
 /// The longest end padding in seconds, and where each recording's picture
@@ -487,10 +491,14 @@ fn check(dir: &str) -> Result<String, String> {
     }
 
     let peak = rt.peak();
-    let (dropped, repeated) = engine.recorders.lock().unwrap().iter().fold((0, 0), |(d, r), e| {
-        (d + e.dropped.load(Ordering::Relaxed), r + e.repeated.load(Ordering::Relaxed))
+    let (dropped, repeated) = engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Recorders).fold((0, 0), |(d, r), e| {
+            (d + e.dropped.load(Ordering::Relaxed), r + e.repeated.load(Ordering::Relaxed))
+        })
     });
-    let cut: u64 = engine.streamers.lock().unwrap().iter().map(|e| e.cut.load(Ordering::Relaxed)).sum();
+    let cut: u64 = engine
+        .outputs
+        .read(|l| l.encoders(crate::outputs::List::Streamers).map(|e| e.cut.load(Ordering::Relaxed)).sum());
     let fps = engine.stats.ticks_per_sec.load(Ordering::Relaxed);
     let project_fps = engine.state.lock().unwrap().project.fps;
     let frame_s = 1.0 / project_fps.max(1) as f64;
@@ -663,9 +671,11 @@ mod tests {
             }
         }
         let late = engine.stats.late_ticks.load(Ordering::Relaxed);
-        let (sent, dropped, repeated) = engine.recorders.lock().unwrap().iter().fold((0, 0, 0), |t, e| {
-            let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
-            (t.0 + get(&e.sent), t.1 + get(&e.dropped), t.2 + get(&e.repeated))
+        let (sent, dropped, repeated) = engine.outputs.read(|l| {
+            l.encoders(crate::outputs::List::Recorders).fold((0, 0, 0), |t, e| {
+                let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+                (t.0 + get(&e.sent), t.1 + get(&e.dropped), t.2 + get(&e.repeated))
+            })
         });
         let pads = paddings(&engine);
         engine.shutdown();

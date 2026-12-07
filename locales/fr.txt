@@ -846,6 +846,7 @@ call.guest.no_answer = La régie ne répond pas. Réessayez dans un instant.
 
 # src/output.rs
 output.ffmpeg_missing = ffmpeg est introuvable : installez-le pour cette sortie
+output.ffmpeg_not_started = ffmpeg n'a pas pu démarrer : {reason}
 output.destination_not_responding = une destination ne répond plus
 
 # src/outputs.rs

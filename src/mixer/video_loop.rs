@@ -111,10 +111,8 @@ impl Engine {
             _ => {}
         };
         self.routes.lock().unwrap().iter().flatten().for_each(&mut route);
-        self.srt.lock().unwrap().iter().for_each(|(r, _)| route(r));
-        ids.extend(self.multi.lock().unwrap().iter().map(|(id, _)| *id));
+        self.outputs.watched(&mut route);
         ids.extend(self.replay.lock().unwrap().cams.iter().map(|c| c.input));
-        ids.extend(self.ending.lock().unwrap().list.iter().filter_map(|e| e.input));
         (ids, everything)
     }
 
@@ -151,7 +149,7 @@ impl Engine {
         }
         m.last_program = Some(key);
 
-        if let Some(out) = m.compose_program(c, &self.nv12_sizes()) {
+        if let Some(out) = m.compose_program(c, &self.outputs.nv12_sizes()) {
             self.publish_program(m, out, Vec::new());
         }
         true

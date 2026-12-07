@@ -32,7 +32,7 @@ Sound from a microphone, an NDI or OMT sender or a video call guest (heard at th
 receiving the call) runs on that device's clock, not ours: the sound loop learns how fast each one runs and
 plays it at that speed, keeping what waits near 10 ms, so a fast device does not fall further and further
 behind the picture, which these sources show as it arrives. The speed is played through a cubic resampler
-(`Smooth`) whose read position moves a fraction of a frame per output frame, not a whole frame more or less in
+(`Smooth`, in `drift.rs`) whose read position moves a fraction of a frame per output frame, not a whole frame more or less in
 a block, which would add a step to a tone each time; so a tone keeps its pitch and its shape. The speed moves
 by a few dozen ppm at a time and is followed up to a frame a block (about 0.1 %) for a device; a device
 further off is cut back to the margin now and then, or given it back as a moment of silence. A network stream
@@ -70,10 +70,13 @@ Closing the program waits for that, and for every file still being finished. Str
 | `call.rs` | Video calls: the guest's link and page, and the call received in the windowless browser |
 | `slides.rs` | Presentations, turned into one picture per slide by PowerPoint or LibreOffice |
 | `clock.rs` | The shared clock: pacing the loops, placing pictures and sound in encoders |
+| `drift.rs` | Keeping live sound in step with the clock: each device's speed learnt and played at (`Drift`, `Smooth`) |
+| `tone_check.rs` | Whether a stretch of sound is the test tone, for the live check and the drift tests |
 | `playout.rs` | Network inputs played by stream time: the play position, its latency, and the picture queue (capped in bytes) |
 | `audio.rs`, `dsp.rs`, `pcm.rs` | The sound loop, buses and per-input processing; sound as 16-bit samples through pipes and sockets |
 | `plugins.rs`, `clap.rs` | CLAP plug-ins: finding, running and saving them. Their own thread starts, saves and shows them; the sound thread only runs blocks, without waiting on a lock. Tests build `fixtures/clap-test-gain` |
-| `output.rs`, `outputs.rs` | One encoder, starting and stopping them, and restarting a dropped stream (2 s, 5 s, then every 10 s, with the settings it started with; it gives up on an error that cannot heal, as a refused key or a bad address) |
+| `output.rs`, `outputs.rs` | One encoder, starting and stopping them, and restarting a dropped stream (2 s, 5 s, then every 10 s, with the settings it started with; it gives up on an error that cannot heal, as a refused key or a bad address). `outputs.rs` holds every running encoder in one registry (`Outputs`), which the loops feed through; an output that fails is looked into on a thread of its own, never on the loops |
+| `fault.rs` | What an output's ffmpeg log says went wrong: one table of words, telling the card's encoder from the destination, the line worth showing, and what waiting cannot heal |
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
 | `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` sends the program |

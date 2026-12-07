@@ -10,7 +10,6 @@ use crate::frame::Frame;
 use crate::gpu;
 use crate::model::*;
 use crate::nv12::{self, Nv12};
-use crate::output::Encoder;
 use crate::outsize;
 use crate::sets;
 use crate::sources::{InputPicture, InputRt};
@@ -189,18 +188,8 @@ struct OnGpu {
 #[derive(Default)]
 struct Mixer {
     pool: Vec<Arc<Frame>>,
-    /// The program in NV12 for the encoders, made once for each picture and
-    /// each size asked: outputs of one size share it.
-    nv12: HashMap<(usize, usize), (Arc<Frame>, Arc<Nv12>)>,
-    nv12_pool: Vec<Arc<Nv12>>,
-    /// The program scaled for the outputs that are not made at its size,
-    /// once for each picture and size.
-    scaled: HashMap<(usize, usize), (Arc<Frame>, Arc<Frame>)>,
-    /// An input's picture scaled for an SRT, multi or ending encoder of
-    /// another size, once for each picture and size, whichever outputs ask:
-    /// the picture it came from (held, so that its address is its own), the
-    /// scaled one, and whether this tick asked for it.
-    fitted: HashMap<(usize, (usize, usize)), (Arc<Frame>, Arc<Frame>, bool)>,
+    /// What the program and the inputs are made into for the outputs.
+    fanout: Fanout,
     /// What the last output was made from.
     last_program: Option<ProgramKey>,
     cpu: Cpu,
@@ -216,7 +205,6 @@ struct Mixer {
     /// The input cards, made at card size apart from the full-size pictures.
     cards: Cards,
     preview_sig: u64,
-    route_sig: [u64; ROUTES],
     /// What each Video Delay keeps of its source, by input.
     delays: HashMap<u64, delay::Pictures>,
     /// The project those pictures belong to, counted as the engine does.
@@ -405,7 +393,7 @@ impl Mixer {
             Some(g) if back.is_some() => g.program_sizes.clone(),
             _ => Vec::new(),
         };
-        let mut spare: Vec<Nv12> = sizes.iter().map(|s| self.take_nv12(s.0, s.1)).collect();
+        let mut spare: Vec<Nv12> = sizes.iter().map(|s| self.fanout.take_nv12(s.0, s.1)).collect();
         if let (Some(back), Some(g)) = (back, &mut self.gpu) {
             if spare.is_empty() {
                 g.painter.finish_readback(back, &mut out);
@@ -420,87 +408,6 @@ impl Mixer {
             nv.clear();
         }
         Some((out, nv))
-    }
-
-    /// The program as NV12 at `size`, from the card when it came with the
-    /// picture, else made here, once for each picture and size.
-    fn nv12_at(&mut self, out: &Arc<Frame>, size: (usize, usize)) -> Option<Arc<Nv12>> {
-        if !nv12::fits(size.0, size.1) {
-            return None;
-        }
-        if let Some((from, n)) = self.nv12.get(&size)
-            && Arc::ptr_eq(from, out)
-        {
-            return Some(n.clone());
-        }
-        let mut n = self.take_nv12(size.0, size.1);
-        let scaled = self.frame_at(out, size);
-        Nv12::from_rgba(&scaled, &mut n);
-        let n = Arc::new(n);
-        self.keep_nv12(out.clone(), n.clone());
-        Some(n)
-    }
-
-    /// The program as a picture of `size`, scaled once for each picture.
-    fn frame_at(&mut self, out: &Arc<Frame>, size: (usize, usize)) -> Arc<Frame> {
-        if (out.w, out.h) == size {
-            return out.clone();
-        }
-        if let Some((from, f)) = self.scaled.get(&size)
-            && Arc::ptr_eq(from, out)
-        {
-            return f.clone();
-        }
-        let f = Arc::new(outsize::scale(out, size.0, size.1));
-        self.scaled.insert(size, (out.clone(), f.clone()));
-        f
-    }
-
-    /// `f` at `size`, scaled once for each picture however many outputs ask.
-    fn fit(&mut self, f: Arc<Frame>, size: (usize, usize)) -> Arc<Frame> {
-        if (f.w, f.h) == size {
-            return f;
-        }
-        let key = (Arc::as_ptr(&f) as usize, size);
-        let entry = self.fitted.entry(key).or_insert_with(|| {
-            let scaled = Arc::new(outsize::scale(&f, size.0, size.1));
-            (f, scaled, false)
-        });
-        entry.2 = true;
-        entry.1.clone()
-    }
-
-    /// Lets go of the pictures nobody asked for in this tick, and readies the
-    /// rest for the next: a still picture is not scaled again.
-    fn forget_unused_fits(&mut self) {
-        self.fitted.retain(|_, (_, _, used)| std::mem::take(used));
-    }
-
-    /// Lets go of what was made from programs that are no more.
-    fn forget_old_programs(&mut self, current: &Arc<Frame>) {
-        self.scaled.retain(|_, (from, _)| Arc::ptr_eq(from, current));
-        let gone: Vec<_> = self.nv12.extract_if(|_, (from, _)| !Arc::ptr_eq(from, current)).collect();
-        self.nv12_pool.extend(gone.into_iter().map(|(_, (_, n))| n));
-        self.nv12_pool.truncate(8);
-    }
-
-    /// A retired NV12 picture nobody reads any more, else a fresh one.
-    fn take_nv12(&mut self, w: usize, h: usize) -> Nv12 {
-        let wanted = |a: &Arc<Nv12>| (a.w, a.h) == (w, h);
-        let sizes: Vec<_> = self.nv12.keys().copied().collect();
-        self.nv12_pool.retain(|a| wanted(a) || sizes.contains(&(a.w, a.h)));
-        self.nv12_pool
-            .iter()
-            .position(|a| wanted(a) && Arc::strong_count(a) == 1)
-            .and_then(|i| Arc::try_unwrap(self.nv12_pool.swap_remove(i)).ok())
-            .unwrap_or_else(|| Nv12::new(w, h))
-    }
-
-    fn keep_nv12(&mut self, from: Arc<Frame>, n: Arc<Nv12>) {
-        if let Some((_, old)) = self.nv12.insert((n.w, n.h), (from, n)) {
-            self.nv12_pool.push(old);
-        }
-        self.nv12_pool.truncate(8);
     }
 
     /// Gives each Video Delay its source's finished picture for the tick
@@ -546,6 +453,8 @@ impl Mixer {
 
 mod cards;
 mod fanout;
+
+use fanout::Fanout;
 mod multiview;
 mod render;
 mod video_loop;

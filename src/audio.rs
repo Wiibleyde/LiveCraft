@@ -4,8 +4,8 @@
 use crate::clap;
 use crate::clock::AUDIO_RATE;
 use crate::clock::{self, Pace};
-use crate::drift::{Drift, Take};
 use crate::delay;
+use crate::drift::{Drift, Take};
 use crate::dsp::Chain;
 use crate::engine::{Engine, delays_to_run};
 use crate::model::{AudioCfg, AudioPick, BUSES, Kind, PHONES, ReturnSound};
@@ -420,27 +420,12 @@ impl Engine {
     /// `at` is the time on the shared clock of the block's first frame.
     fn feed_encoders(&self, buses: &[Vec<f32>], at: u64) {
         let pcm = |pick: AudioPick| interleave(buses, pick);
-        for enc in self.recorders.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for enc in self.streamers.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for (_, enc) in self.multi.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for (_, enc) in self.srt.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
+        self.outputs.for_each_fed(|enc| enc.push_audio(pcm(enc.pick), at));
         for out in self.net.lock().unwrap().iter() {
             out.push_audio(&buses[0]);
         }
         for cam in self.replay.lock().unwrap().cams.iter() {
             cam.encoder.push_audio(pcm(cam.encoder.pick), at);
-        }
-        // Last, after the lists a stopped recording leaves: see `Endings`.
-        for e in self.ending.lock().unwrap().list.iter() {
-            e.encoder.push_audio(pcm(e.encoder.pick), at);
         }
     }
 

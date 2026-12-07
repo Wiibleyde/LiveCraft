@@ -1034,7 +1034,7 @@ fn the_card_scales_while_making_nv12_as_the_processor_does() {
 /// go of what was made from the old one.
 #[test]
 fn outputs_of_one_size_share_the_picture_made_for_them() {
-    let mut m = Mixer::default();
+    let mut m = Fanout::default();
     let out = Arc::new(picture(192, 108, 2, false));
     let (small, same) = ((96, 56), (192, 108));
     let a = m.nv12_at(&out, small).unwrap();
@@ -1059,7 +1059,7 @@ fn outputs_of_one_size_share_the_picture_made_for_them() {
 /// of one size, and kept while it is the same picture.
 #[test]
 fn an_inputs_picture_is_scaled_once_for_the_outputs_of_one_size() {
-    let mut m = Mixer::default();
+    let mut m = Fanout::default();
     let pic = Arc::new(picture(192, 108, 2, false));
     let small = (96, 56);
     let a = m.fit(pic.clone(), small);
@@ -1103,11 +1103,13 @@ fn outputs_of_one_size_ask_for_one_readback() {
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };
-        Encoder::start_program(spec, true).unwrap()
+        crate::output::Encoder::start_program(spec, true).unwrap()
     };
     let list = vec![start("a", 640, 360), start("b", 640, 360), start("c", 320, 180)];
-    *engine.recorders.lock().unwrap() = list;
-    let sizes = engine.nv12_sizes();
+    for e in list {
+        engine.outputs.add(crate::outputs::List::Recorders, crate::outputs::Feed::Program, e);
+    }
+    let sizes = engine.outputs.nv12_sizes();
     assert_eq!(sizes, vec![(640, 360), (320, 180)], "two sizes, three outputs");
     engine.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

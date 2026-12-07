@@ -146,17 +146,13 @@ impl App {
                     ui.label(t!("tools.frames"));
                     ui.label(t!("tools.dropped"));
                     ui.end_row();
-                    let mut row = |e: &crate::output::Encoder| {
-                        ui.label(&e.label);
-                        ui.label(codec_label(&e.codec));
-                        ui.label(e.sent.load(Ordering::Relaxed).to_string());
-                        ui.label(e.dropped.load(Ordering::Relaxed).to_string());
+                    for s in self.engine.outputs.stats() {
+                        ui.label(s.label);
+                        ui.label(codec_label(&s.codec));
+                        ui.label(s.sent.to_string());
+                        ui.label(s.dropped.to_string());
                         ui.end_row();
-                    };
-                    self.engine.recorders.lock().unwrap().iter().for_each(&mut row);
-                    self.engine.streamers.lock().unwrap().iter().for_each(&mut row);
-                    self.engine.multi.lock().unwrap().iter().for_each(|(_, e)| row(e));
-                    self.engine.srt.lock().unwrap().iter().for_each(|(_, e)| row(e));
+                    }
                 });
             });
         self.stats_open = open;

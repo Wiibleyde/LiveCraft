@@ -846,6 +846,7 @@ call.guest.no_answer = The studio is not answering. Try again in a moment.
 
 # src/output.rs
 output.ffmpeg_missing = ffmpeg not found: install it for this output
+output.ffmpeg_not_started = ffmpeg could not start: {reason}
 output.destination_not_responding = a destination is no longer responding
 
 # src/outputs.rs

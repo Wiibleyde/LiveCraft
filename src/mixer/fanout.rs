@@ -1,4 +1,114 @@
 use super::*;
+use crate::outputs::{Due, Feed, Made};
+
+/// What the program and the inputs are made into for the outputs, once for
+/// each picture and size however many ask, and what the screen routes were
+/// last given.
+#[derive(Default)]
+pub(super) struct Fanout {
+    /// The program in NV12 for the encoders, made once for each picture and
+    /// each size asked: outputs of one size share it.
+    pub(super) nv12: HashMap<(usize, usize), (Arc<Frame>, Arc<Nv12>)>,
+    nv12_pool: Vec<Arc<Nv12>>,
+    /// The program scaled for the outputs that are not made at its size,
+    /// once for each picture and size.
+    pub(super) scaled: HashMap<(usize, usize), (Arc<Frame>, Arc<Frame>)>,
+    /// An input's picture scaled for an SRT, multi or ending encoder of
+    /// another size, once for each picture and size, whichever outputs ask:
+    /// the picture it came from (held, so that it is found by itself), the
+    /// size, the scaled one, and whether this tick asked for it.
+    pub(super) fitted: Vec<(Arc<Frame>, (usize, usize), Arc<Frame>, bool)>,
+    /// The picture each screen route was last given.
+    routes: [Option<Arc<Frame>>; ROUTES],
+    /// The encoders due a picture this tick, and the pictures made for them:
+    /// kept to be filled again.
+    due: Vec<Due>,
+    made: Vec<(u64, Made)>,
+}
+
+impl Fanout {
+    /// The program as NV12 at `size`, from the card when it came with the
+    /// picture, else made here, once for each picture and size.
+    pub(super) fn nv12_at(&mut self, out: &Arc<Frame>, size: (usize, usize)) -> Option<Arc<Nv12>> {
+        if !nv12::fits(size.0, size.1) {
+            return None;
+        }
+        if let Some((from, n)) = self.nv12.get(&size)
+            && Arc::ptr_eq(from, out)
+        {
+            return Some(n.clone());
+        }
+        let mut n = self.take_nv12(size.0, size.1);
+        let scaled = self.frame_at(out, size);
+        Nv12::from_rgba(&scaled, &mut n);
+        let n = Arc::new(n);
+        self.keep_nv12(out.clone(), n.clone());
+        Some(n)
+    }
+
+    /// The program as a picture of `size`, scaled once for each picture.
+    pub(super) fn frame_at(&mut self, out: &Arc<Frame>, size: (usize, usize)) -> Arc<Frame> {
+        if (out.w, out.h) == size {
+            return out.clone();
+        }
+        if let Some((from, f)) = self.scaled.get(&size)
+            && Arc::ptr_eq(from, out)
+        {
+            return f.clone();
+        }
+        let f = Arc::new(outsize::scale(out, size.0, size.1));
+        self.scaled.insert(size, (out.clone(), f.clone()));
+        f
+    }
+
+    /// `f` at `size`, scaled once for each picture however many outputs ask.
+    pub(super) fn fit(&mut self, f: Arc<Frame>, size: (usize, usize)) -> Arc<Frame> {
+        if (f.w, f.h) == size {
+            return f;
+        }
+        if let Some(kept) = self.fitted.iter_mut().find(|(from, s, _, _)| *s == size && Arc::ptr_eq(from, &f))
+        {
+            kept.3 = true;
+            return kept.2.clone();
+        }
+        let scaled = Arc::new(outsize::scale(&f, size.0, size.1));
+        self.fitted.push((f, size, scaled.clone(), true));
+        scaled
+    }
+
+    /// Lets go of the pictures nobody asked for in this tick, and readies the
+    /// rest for the next: a still picture is not scaled again.
+    pub(super) fn forget_unused_fits(&mut self) {
+        self.fitted.retain_mut(|(_, _, _, used)| std::mem::take(used));
+    }
+
+    /// Lets go of what was made from programs that are no more.
+    pub(super) fn forget_old_programs(&mut self, current: &Arc<Frame>) {
+        self.scaled.retain(|_, (from, _)| Arc::ptr_eq(from, current));
+        let gone: Vec<_> = self.nv12.extract_if(|_, (from, _)| !Arc::ptr_eq(from, current)).collect();
+        self.nv12_pool.extend(gone.into_iter().map(|(_, (_, n))| n));
+        self.nv12_pool.truncate(8);
+    }
+
+    /// A retired NV12 picture nobody reads any more, else a fresh one.
+    pub(super) fn take_nv12(&mut self, w: usize, h: usize) -> Nv12 {
+        let wanted = |a: &Arc<Nv12>| (a.w, a.h) == (w, h);
+        let sizes: Vec<_> = self.nv12.keys().copied().collect();
+        self.nv12_pool.retain(|a| wanted(a) || sizes.contains(&(a.w, a.h)));
+        self.nv12_pool
+            .iter()
+            .position(|a| wanted(a) && Arc::strong_count(a) == 1)
+            .and_then(|i| Arc::try_unwrap(self.nv12_pool.swap_remove(i)).ok())
+            .unwrap_or_else(|| Nv12::new(w, h))
+    }
+
+    pub(super) fn keep_nv12(&mut self, from: Arc<Frame>, n: Arc<Nv12>) {
+        if let Some((_, old)) = self.nv12.insert((n.w, n.h), (from, n)) {
+            self.nv12_pool.push(old);
+        }
+        self.nv12_pool.truncate(8);
+    }
+}
 
 impl Engine {
     /// Waits for the output picture coming back from the graphics card.
@@ -8,27 +118,10 @@ impl Engine {
         }
     }
 
-    /// The sizes the recordings and streams take the program as NV12 at, each
-    /// once however many outputs are of it. One still ending counts: it is
-    /// fed until its end, and the choice of NV12 was made when it started.
-    pub(crate) fn nv12_sizes(&self) -> Vec<(usize, usize)> {
-        let mut sizes = Vec::new();
-        let recorders = self.recorders.lock().unwrap();
-        let streamers = self.streamers.lock().unwrap();
-        let ending = self.ending.lock().unwrap();
-        let ended = ending.list.iter().map(|e| &e.encoder);
-        for enc in recorders.iter().chain(streamers.iter()).chain(ended).filter(|e| e.takes_nv12()) {
-            if !sizes.contains(&enc.size()) {
-                sizes.push(enc.size());
-            }
-        }
-        sizes
-    }
-
     pub(super) fn publish_program(&self, m: &mut Mixer, out: Frame, nv: Vec<Nv12>) {
         let out = Arc::new(out);
         for nv in nv {
-            m.keep_nv12(out.clone(), Arc::new(nv));
+            m.fanout.keep_nv12(out.clone(), Arc::new(nv));
         }
         let old = std::mem::replace(&mut *self.program.lock().unwrap(), out);
         m.pool.push(old);
@@ -66,9 +159,12 @@ impl Engine {
                 continue;
             }
             let frame = self.route_frame(route, m, c);
-            let sig = frame.as_ref().map_or(0, |f| Arc::as_ptr(f) as u64);
-            if sig != m.route_sig[n] {
-                m.route_sig[n] = sig;
+            let same = match (&frame, &m.fanout.routes[n]) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !same {
+                m.fanout.routes[n].clone_from(&frame);
                 self.route_frames.lock().unwrap()[n] = frame;
                 changed = true;
             }
@@ -83,65 +179,47 @@ impl Engine {
     /// place the picture by it, and replays find pictures by it.
     pub(super) fn feed_outputs(&self, m: &mut Mixer, c: &Ctx, at: u64) {
         let out = self.program.lock().unwrap().clone();
-        m.forget_old_programs(&out);
-        // Each output takes the program at its own size and rate: those of one
-        // size share the picture, which was made once for them.
-        let push = |m: &mut Mixer, enc: &Encoder| {
-            if !enc.due() {
-                return;
-            }
-            match enc.takes_nv12().then(|| m.nv12_at(&out, enc.size())).flatten() {
-                Some(n) => enc.push_nv12(n, at),
-                None => enc.push_video(m.frame_at(&out, enc.size()), at),
-            }
-        };
-        self.recorders.lock().unwrap().iter().for_each(|e| push(m, e));
-        self.streamers.lock().unwrap().iter().for_each(|e| push(m, e));
+        m.fanout.forget_old_programs(&out);
         for net in self.net.lock().unwrap().iter() {
             net.push_video(out.clone());
         }
-        for (id, enc) in self.multi.lock().unwrap().iter() {
-            if enc.due()
-                && let Some(f) = m.picture(*id, c, 0)
-            {
-                enc.push_video(m.fit(f, enc.size()), at);
-            }
+        // Which encoders are due, then their pictures, then all handed over:
+        // each picture goes to the encoder it was made for, by its number,
+        // whatever the lists did meanwhile.
+        let mut due = std::mem::take(&mut m.fanout.due);
+        self.outputs.due(&mut due);
+        let mut made = std::mem::take(&mut m.fanout.made);
+        for d in &due {
+            // Each output takes the program at its own size and rate: those
+            // of one size share the picture, which was made once for them.
+            let picture = match d.feed {
+                Feed::Program => match d.nv12.then(|| m.fanout.nv12_at(&out, d.size)).flatten() {
+                    Some(n) => Made::Nv12(n),
+                    None => Made::Rgba(m.fanout.frame_at(&out, d.size)),
+                },
+                Feed::Input(id) => match m.picture(id, c, 0) {
+                    Some(f) => Made::Rgba(m.fanout.fit(f, d.size)),
+                    None => continue,
+                },
+                Feed::Route(route) => match self.route_frame(route, m, c) {
+                    Some(f) => Made::Rgba(m.fanout.fit(f, d.size)),
+                    None => continue,
+                },
+            };
+            made.push((d.id, picture));
         }
-        let srt: Vec<Route> = self.srt.lock().unwrap().iter().map(|(r, _)| *r).collect();
-        for (n, route) in srt.into_iter().enumerate() {
-            if let Some(f) = self.route_frame(route, m, c)
-                && let Some((_, enc)) = self.srt.lock().unwrap().get(n)
-                && enc.due()
-            {
-                enc.push_video(m.fit(f, enc.size()), at);
-            }
-        }
-        let cams: Vec<u64> = self.replay.lock().unwrap().cams.iter().map(|c| c.input).collect();
-        for (n, id) in cams.into_iter().enumerate() {
-            if let Some(f) = m.picture(id, c, 0)
-                && let Some(cam) = self.replay.lock().unwrap().cams.get(n)
+        self.outputs.hand_over(&mut made, at);
+        (m.fanout.due, m.fanout.made) = (due, made);
+        // The replay's cameras, found by their number as well.
+        let cams: Vec<(u64, u64)> =
+            self.replay.lock().unwrap().cams.iter().map(|c| (c.encoder.id(), c.input)).collect();
+        for (id, input) in cams {
+            if let Some(f) = m.picture(input, c, 0)
+                && let Some(cam) = self.replay.lock().unwrap().cams.iter().find(|c| c.encoder.id() == id)
             {
                 cam.encoder.push_video(f, at);
             }
         }
-        // Last, after the lists a stopped recording leaves: see `Endings`.
-        let inputs: Vec<u64> = self.ending.lock().unwrap().list.iter().filter_map(|e| e.input).collect();
-        let pictures: Vec<(u64, Arc<Frame>)> =
-            inputs.into_iter().filter_map(|id| m.picture(id, c, 0).map(|f| (id, f))).collect();
-        for e in self.ending.lock().unwrap().list.iter() {
-            let picture = match e.input {
-                None => {
-                    push(m, &e.encoder);
-                    continue;
-                }
-                Some(id) => pictures.iter().find(|(i, _)| *i == id).map(|(_, f)| f),
-            };
-            if let Some(f) = picture
-                && e.encoder.due()
-            {
-                e.encoder.push_video(m.fit(f.clone(), e.encoder.size()), at);
-            }
-        }
-        m.forget_unused_fits();
+        m.fanout.forget_unused_fits();
     }
 }

@@ -5,11 +5,12 @@
 
 use crate::clock::AUDIO_RATE;
 use crate::clock::{self, FrameLine, SampleLine};
-use crate::frame::Frame;
 use crate::fault::{self, Cause, Fault};
+use crate::frame::Frame;
 use crate::hwenc::{self, Use};
 use crate::model::AudioPick;
 use crate::nv12::{self, Nv12};
+use crate::outsize::Format;
 use crate::platform::end_process_tree;
 use crate::replay::FrameLog;
 use std::collections::VecDeque;
@@ -55,6 +56,56 @@ pub struct Spec {
     pub audio: AudioPick,
 }
 
+impl Spec {
+    /// An output made as `made`, at `kbps` and with `audio` at `audio_kbps`,
+    /// asking for no picture quality: a recording sets `quality` on it.
+    pub fn new(
+        label: String,
+        target: Target,
+        codec: &str,
+        made: Format,
+        kbps: u32,
+        audio_kbps: u32,
+        audio: AudioPick,
+    ) -> Self {
+        let Format { w, h, fps, every } = made;
+        Self { label, target, codec: codec.into(), w, h, fps, every, kbps, quality: None, audio_kbps, audio }
+    }
+}
+
+/// Why an encoder did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// ffmpeg could not be started: missing when the system did not find it.
+    Spawn(std::io::Error),
+    /// The local socket its sound goes through could not be opened.
+    Socket(std::io::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                f.write_str(t!("output.ffmpeg_missing"))
+            }
+            Self::Spawn(e) => f.write_str(&t!("output.ffmpeg_not_started", reason = e)),
+            Self::Socket(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<StartError> for String {
+    fn from(e: StartError) -> Self {
+        e.to_string()
+    }
+}
+
+/// A number of its own for each encoder, which the registry finds it by.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A picture on its way to the pipe, in the format the encoder was started for.
 enum Picture {
     Rgba(Arc<Frame>),
@@ -71,6 +122,7 @@ impl Picture {
 }
 
 pub struct Encoder {
+    id: u64,
     video: Option<SyncSender<(u64, Picture)>>,
     /// The pipe takes NV12 and ffmpeg is told so: see `Encoder::start_program`.
     nv12: bool,
@@ -449,7 +501,12 @@ pub fn tee_list(urls: &[String]) -> String {
 }
 
 impl Encoder {
-    pub fn start(s: Spec) -> Result<Self, String> {
+    /// The number the registry finds this encoder by.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn start(s: Spec) -> Result<Self, StartError> {
         Self::start_as(s, false)
     }
 
@@ -460,18 +517,18 @@ impl Encoder {
     /// ffmpeg onto the picture loop. Decided once, as the encoder starts, and
     /// told to ffmpeg then. Not for editing profiles, which convert in their
     /// own way, nor for sizes the card cannot pack.
-    pub fn start_program(s: Spec, on_card: bool) -> Result<Self, String> {
+    pub fn start_program(s: Spec, on_card: bool) -> Result<Self, StartError> {
         let nv12 = on_card && !is_editing(&s.codec) && nv12::fits(s.w, s.h);
         Self::start_as(s, nv12)
     }
 
-    fn start_as(mut s: Spec, nv12: bool) -> Result<Self, String> {
+    fn start_as(mut s: Spec, nv12: bool) -> Result<Self, StartError> {
         // "Automatic" becomes the card's encoder or libx264 here, once, so
         // that everything below, and what is shown, names the one that runs.
         s.codec = hwenc::resolve(&s.codec);
         let retry = hwenc::is_hardware(&s.codec).then(|| s.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Socket)?;
+        let port = listener.local_addr().map_err(StartError::Socket)?.port();
         let tracks = s.audio.count.max(1) as usize;
         let channels = tracks * 2;
         // Sound is opened first: ffmpeg reads an input before opening the next,
@@ -481,7 +538,7 @@ impl Encoder {
         // began with that long a stall.
         let mut cmd = crate::ffmpeg::command();
         cmd.args(["-y", "-probesize", "32"])
-            .args(["-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
+            .args(["-f", "s16le", "-ar", &AUDIO_RATE.to_string(), "-ac", &channels.to_string(), "-i"])
             .arg(format!("tcp://127.0.0.1:{port}"))
             .args(["-f", "rawvideo", "-pix_fmt", if nv12 { "nv12" } else { "rgba" }]);
         // Made as BT.709 on the card: said so, so that the conversion to
@@ -523,7 +580,7 @@ impl Encoder {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|_| t!("output.ffmpeg_missing").to_string())?;
+            .map_err(StartError::Spawn)?;
 
         let failed = Arc::new(AtomicBool::new(false));
         let log = Arc::new(Mutex::new(String::new()));
@@ -660,7 +717,12 @@ impl Encoder {
         let lost = audio_dropped.clone();
         let ready = connected.clone();
         let sound = thread::spawn(move || {
-            let _ = listener.set_nonblocking(true);
+            // Not waiting for room on the socket would leave the accept below
+            // blocked for good, or the writes spinning: the output fails instead.
+            if listener.set_nonblocking(true).is_err() {
+                fail.store(true, Ordering::Relaxed);
+                return None;
+            }
             let deadline = Instant::now() + Duration::from_secs(15);
             let mut sock = loop {
                 match listener.accept() {
@@ -674,7 +736,10 @@ impl Encoder {
                     }
                 }
             };
-            let _ = sock.set_nonblocking(false);
+            if sock.set_nonblocking(false).is_err() {
+                fail.store(true, Ordering::Relaxed);
+                return None;
+            }
             ready.store(clock::now(), Ordering::Release);
             // Sound waits for the first picture to say where the file starts,
             // keeping what comes meanwhile: the sound before that is not
@@ -727,6 +792,7 @@ impl Encoder {
         });
 
         Ok(Self {
+            id: next_id(),
             video: Some(vtx),
             nv12,
             spare: Mutex::default(),
@@ -945,8 +1011,8 @@ impl Encoder {
         let early = self.began_at.elapsed() < FALLBACK_WINDOW;
         // An early end that blames neither the encoder nor the destination is
         // taken for the encoder: it did not get as far as saying what failed.
-        let fault =
-            self.hardware_fault.load(Ordering::Relaxed) || fault::classify(&reason).fault != Fault::Destination;
+        let fault = self.hardware_fault.load(Ordering::Relaxed)
+            || fault::classify(&reason).fault != Fault::Destination;
         if !early || !fault {
             return None;
         }
@@ -1511,6 +1577,7 @@ pub(crate) mod tests {
         });
         let sound = thread::spawn(move || Some(SoundTail { sock, samples: 480_000 }));
         Encoder {
+            id: next_id(),
             video: None,
             nv12: false,
             spare: Mutex::default(),

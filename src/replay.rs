@@ -275,7 +275,7 @@ impl Engine {
             let opened = Encoder::start(Spec {
                 label: t!("replay.encoder_label", name = &input.name),
                 target: Target::Growing(path.clone()),
-                codec: "libx264".into(),
+                codec: crate::hwenc::SOFTWARE.into(),
                 w,
                 h,
                 fps,
@@ -289,7 +289,7 @@ impl Engine {
                 Ok(e) => e,
                 Err(e) => {
                     finish_cameras(cams);
-                    return Err(e);
+                    return Err(e.into());
                 }
             };
             cams.push(Camera { input: input.id, name: input.name, path, encoder });

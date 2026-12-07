@@ -229,15 +229,13 @@ fn outputs_xml(list: &[(&str, u64)]) -> String {
 }
 
 impl Engine {
-    /// Pictures refused by each running output, by kind. Each list is locked
-    /// on its own and let go before the state is read.
+    /// Pictures refused by each running output, by kind. The registry and
+    /// the replay are each locked on their own and let go before the state
+    /// is read.
     fn output_drops(&self) -> Vec<(&'static str, u64)> {
+        let mut v: Vec<(&'static str, u64)> =
+            self.outputs.stats().into_iter().map(|s| (s.list.api_name(), s.dropped)).collect();
         let count = |e: &Encoder| e.dropped.load(Ordering::Relaxed);
-        let mut v = Vec::new();
-        v.extend(self.recorders.lock().unwrap().iter().map(|e| ("recording", count(e))));
-        v.extend(self.streamers.lock().unwrap().iter().map(|e| ("streaming", count(e))));
-        v.extend(self.multi.lock().unwrap().iter().map(|(_, e)| ("multiCorder", count(e))));
-        v.extend(self.srt.lock().unwrap().iter().map(|(_, e)| ("srt", count(e))));
         v.extend(self.replay.lock().unwrap().cams.iter().map(|c| ("replay", count(&c.encoder))));
         v
     }
