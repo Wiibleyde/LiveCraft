@@ -8,10 +8,6 @@ use crate::frame::{Frame, ROWS};
 use crate::sources::{InputRt, Ring};
 use crate::{ndi, omt};
 use rayon::prelude::*;
-#[cfg(windows)]
-use std::ffi::CString;
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,64 +62,6 @@ impl Net {
             Net::Ndi => Box::new(ndi::Sender::new(name)?),
             Net::Omt => Box::new(omt::Sender::new(name)?),
         })
-    }
-}
-
-/// A runtime library, loaded for good: its functions are kept for the life of
-/// the program, so it is never unloaded.
-#[cfg(windows)]
-pub(crate) struct Library(windows_sys::Win32::Foundation::HMODULE);
-
-/// The NDI and OMT runtimes are only looked for on Windows so far: elsewhere
-/// they count as missing, and the rest of LiveCraft works without them.
-#[cfg(not(windows))]
-pub(crate) struct Library(std::convert::Infallible);
-
-#[cfg(not(windows))]
-impl Library {
-    pub(crate) fn open(_candidates: &[PathBuf]) -> Option<Self> {
-        None
-    }
-
-    /// # Safety
-    /// Never callable: no `Library` exists on this system.
-    pub(crate) unsafe fn symbol<T: Copy>(&self, _name: &str) -> Result<T, String> {
-        match self.0 {}
-    }
-}
-
-#[cfg(windows)]
-impl Library {
-    /// The first existing candidate that loads. Only a full path is ever
-    /// loaded: a bare name would also be searched for in the current folder,
-    /// where anyone could have planted a library. The library's own folder is
-    /// searched for what it needs (libvmx beside libomt).
-    pub(crate) fn open(candidates: &[PathBuf]) -> Option<Self> {
-        use windows_sys::Win32::System::LibraryLoader::*;
-        candidates.iter().filter(|p| p.is_absolute() && p.is_file()).find_map(|path| {
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
-            // SAFETY: the name is a NUL-terminated wide string that outlives the call.
-            let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags) };
-            (!module.is_null()).then_some(Self(module))
-        })
-    }
-
-    /// # Safety
-    /// `T` must be a function pointer type matching what the library exports
-    /// under `name`.
-    pub(crate) unsafe fn symbol<T: Copy>(&self, name: &str) -> Result<T, String> {
-        let wanted = CString::new(name).map_err(|e| e.to_string())?;
-        // SAFETY: the module is loaded and the name is NUL-terminated.
-        let found = unsafe {
-            windows_sys::Win32::System::LibraryLoader::GetProcAddress(self.0, wanted.as_ptr().cast())
-        };
-        let Some(found) = found else {
-            return Err(t!("netvideo.symbol_missing", name = name));
-        };
-        assert_eq!(size_of::<T>(), size_of_val(&found));
-        // SAFETY: same size, and the caller vouches for the signature.
-        Ok(unsafe { std::mem::transmute_copy(&found) })
     }
 }
 
@@ -384,11 +322,6 @@ mod tests {
         let want: Vec<PathBuf> =
             ["ndi", "app", "bin", "tools"].iter().map(|n| PathBuf::from(at(n))).collect();
         assert_eq!(order, want);
-    }
-
-    #[test]
-    fn a_bare_name_is_never_loaded() {
-        assert!(Library::open(&[PathBuf::from("kernel32.dll")]).is_none());
     }
 
     use super::*;

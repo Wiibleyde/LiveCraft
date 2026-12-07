@@ -3,7 +3,8 @@
 //! from where the NDI installer put it, the first time someone needs it.
 
 use crate::frame::Frame;
-use crate::netvideo::{self, Alpha, Got, Library, Order, Picture, Sound};
+use crate::netvideo::{self, Alpha, Got, Order, Picture, Sound};
+use crate::platform::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex};

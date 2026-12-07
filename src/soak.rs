@@ -196,7 +196,8 @@ struct Machine {
 struct Usage {
     private_mb: f64,
     working_set_mb: f64,
-    handles: u32,
+    /// None where the system does not tell: the report then says it was not measured.
+    handles: Option<u32>,
     children: u32,
     children_mb: f64,
 }
@@ -227,7 +228,7 @@ impl Machine {
         Usage {
             private_mb: me.map_or(0.0, |p| mb(p.virtual_memory())),
             working_set_mb: me.map_or(0.0, |p| mb(p.memory())),
-            handles: handle_count(),
+            handles: crate::platform::handle_count(),
             children: family.len() as u32,
             children_mb: mb(children_bytes),
         }
@@ -266,19 +267,8 @@ fn descendants<P: Copy + Eq + Hash>(root: P, rows: &[(P, Option<P>, u64)]) -> Ve
     found
 }
 
-#[cfg(windows)]
-fn handle_count() -> u32 {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-    let mut n = 0;
-    // SAFETY: the pseudo handle of this process is always valid, and `n`
-    // outlives the call.
-    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
-    n
-}
-
-#[cfg(not(windows))]
-fn handle_count() -> u32 {
-    0
+fn handles_text(handles: Option<u32>) -> String {
+    handles.map_or_else(|| "non mesurées".into(), |n| n.to_string())
 }
 
 struct Sample {
@@ -359,7 +349,7 @@ impl Sample {
             self.t_s,
             u.private_mb,
             u.working_set_mb,
-            u.handles,
+            u.handles.map_or_else(String::new, |n| n.to_string()),
             u.children,
             u.children_mb,
             self.cpu_self,
@@ -958,7 +948,7 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
                      d'image et {:.1} s de son en {:.1} s",
                     clock(s.t_s),
                     s.usage.private_mb,
-                    s.usage.handles,
+                    handles_text(s.usage.handles),
                     s.usage.children,
                     s.missed,
                     s.p99_ms,
@@ -1054,7 +1044,10 @@ fn finish(
     let points = |f: fn(&Sample) -> f64| steady.iter().map(|s| (s.t_s, f(s))).collect::<Vec<_>>();
     let enough = steady.len() >= 12;
     let (mem_slope, mem_rise, mem_bad) = trend(&points(|s| s.usage.private_mb), MEM_SLOPE_MB_H, MEM_RISE_MB);
-    let (h_slope, h_rise, h_bad) = trend(&points(|s| s.usage.handles as f64), HANDLE_SLOPE_H, HANDLE_RISE);
+    let handles: Option<Vec<(f64, f64)>> =
+        steady.iter().map(|s| Some((s.t_s, f64::from(s.usage.handles?)))).collect();
+    let (h_slope, h_rise, h_bad) =
+        handles.map_or((0.0, 0.0, false), |p| trend(&p, HANDLE_SLOPE_H, HANDLE_RISE));
     if enough && mem_bad {
         let msg = format!("la mémoire monte de {mem_slope:.0} Mo/h ({mem_rise:+.0} Mo sur la période)");
         failures.add("memory", t_end, msg);
@@ -1200,8 +1193,8 @@ fn finish(
             "children_private_end_mb": last.map(|s| s.usage.children_mb),
         },
         "handles": {
-            "after_warmup": first.map(|s| s.usage.handles),
-            "end": last.map(|s| s.usage.handles),
+            "after_warmup": first.and_then(|s| s.usage.handles),
+            "end": last.and_then(|s| s.usage.handles),
             "slope_per_h": h_slope,
             "rise": h_rise,
         },
@@ -1244,7 +1237,7 @@ fn finish(
     std::fs::write(Path::new(dir).join("soak.json"), text).map_err(|e| e.to_string())?;
 
     let summary = format!(
-        "{} d'émission, mémoire privée {:.0} → {:.0} Mo ({mem_slope:+.0} Mo/h), poignées {} → {}, \
+        "{} d'émission, mémoire privée {:.0} → {:.0} Mo ({mem_slope:+.0} Mo/h), poignées {}, \
          ticks p50 {:.2} / p99 {:.2} / max {max_ms:.1} ms, images manquées {missed} ({:.3} %) \
          avec le processeur occupé à {cpu_total:.0} % (dont {cpu_self:.0} % pour LiveCraft), \
          enregistrement image {rec_video:.1} s / son {rec_audio:.1} s pour {rec_wall:.1} s, \
@@ -1252,8 +1245,11 @@ fn finish(
         clock(t_end),
         first.map_or(0.0, |s| s.usage.private_mb),
         last.map_or(0.0, |s| s.usage.private_mb),
-        first.map_or(0, |s| s.usage.handles),
-        last.map_or(0, |s| s.usage.handles),
+        match (first.map(|s| s.usage.handles), last.map(|s| s.usage.handles)) {
+            (Some(Some(a)), Some(Some(b))) => format!("{a} → {b}"),
+            (Some(_), Some(_)) => handles_text(None),
+            _ => "0 → 0".into(),
+        },
         percentile(&steady_counts, 0.50),
         percentile(&steady_counts, 0.99),
         missed_ratio * 100.0,

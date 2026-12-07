@@ -33,9 +33,12 @@ pub use os::{
 #[cfg(all(windows, test))]
 pub use windows::bind_as_lesser;
 #[cfg(windows)]
+pub use windows::registry;
+#[cfg(windows)]
 pub use windows::{
-    LocalListener, LocalStream, ProcessTree, connect_local, end_process_tree, has_exited, open_in_browser,
-    open_sealed, pass_on_foreground_leave, prepare_child, raise_window, read_some, seal,
+    Library, LocalListener, LocalStream, ProcessTree, announce_running, connect_local, end_process_tree,
+    end_process_tree_by_id, handle_count, has_exited, open_in_browser, open_sealed, optical_drives,
+    pass_on_foreground_leave, prepare_child, raise_window, read_some, seal, system_language,
     tie_children_to_this_process,
 };
 
@@ -43,9 +46,13 @@ pub use windows::{
 pub use unix::socket_path;
 #[cfg(unix)]
 pub use unix::{
-    LocalListener, LocalStream, ProcessTree, connect_local, end_process_tree, has_exited, open_in_browser,
-    open_sealed, prepare_child, raise_window, read_some, seal, tie_children_to_this_process,
+    Library, LocalListener, LocalStream, ProcessTree, announce_running, connect_local, end_process_tree,
+    end_process_tree_by_id, handle_count, has_exited, open_in_browser, open_sealed, optical_drives,
+    prepare_child, raise_window, read_some, seal, system_language, tie_children_to_this_process,
 };
+
+/// The windows a plug-in editor opens inside.
+pub mod plugin_window;
 
 /// The file name of a program: `ffmpeg` is `ffmpeg.exe` on Windows.
 pub fn exe_name(base: &str) -> String {

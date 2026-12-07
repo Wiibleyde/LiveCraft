@@ -146,7 +146,7 @@ fn on_card(rt: &InputRt) -> bool {
 /// Like a driver crash taking the decoder down with it.
 fn crash_decoders(rt: &InputRt) {
     for pid in rt.child_ids() {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+        crate::platform::end_process_tree_by_id(pid);
     }
 }
 

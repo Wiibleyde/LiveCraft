@@ -75,7 +75,7 @@ fn main() -> eframe::Result {
     if let Some(code) = hand_over_to_avx2_build() {
         std::process::exit(code);
     }
-    announce_running();
+    platform::announce_running();
     let args: Vec<String> = std::env::args().collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     if let Some(dir) = value_of("--selftest") {
@@ -218,22 +218,6 @@ fn hand_over_to_avx2_build() -> Option<i32> {
 fn crashed_at_start(code: i32, after: std::time::Duration) -> bool {
     after < std::time::Duration::from_secs(2) && (code as u32) & 0xC000_0000 == 0xC000_0000
 }
-
-/// Lets the installer see that LiveCraft is running (`AppMutex`), so that an
-/// upgrade or an uninstall asks to close it. It is the same for every account
-/// and stops nothing: `instance` keeps one window per person.
-#[cfg(windows)]
-fn announce_running() {
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "LiveCraft-running\0".encode_utf16().collect();
-    // SAFETY: the name is NUL-terminated; the handle stays open until the process ends, on purpose.
-    unsafe {
-        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-    }
-}
-
-#[cfg(not(windows))]
-fn announce_running() {}
 
 /// Prints what opening a .vmix keeps and leaves, without starting anything.
 fn import_report(file: &str) -> i32 {
