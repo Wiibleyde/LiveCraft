@@ -10,7 +10,7 @@ use crate::model::*;
 use crate::output::{Encoder, Spec, Target};
 use crate::playback;
 use crate::replay::{Camera, ReplayState};
-use crate::sources::{self, InputRt, ffmpeg};
+use crate::sources::{self, InputRt};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const MISSING_CARD: Hardware = &["-hwaccel", "absent"];
 
 pub(crate) fn make(args: &[&str], out: &str) -> Result<String, String> {
-    let done = ffmpeg()
+    let done = crate::ffmpeg::command()
         .arg("-y")
         .args(args)
         .arg(out)
@@ -63,7 +63,7 @@ fn clip(dir: &str, name: &str, seconds: u32) -> Result<String, String> {
 /// neither comes with LiveCraft.
 pub(crate) fn dvd_fixture(dir: &str) -> Result<Option<String>, String> {
     // A missing program is a reason to skip, not a failure: CI has no ffmpeg.
-    let Ok(demuxers) = ffmpeg().arg("-demuxers").stderr(Stdio::null()).output() else {
+    let Ok(demuxers) = crate::ffmpeg::command().arg("-demuxers").stderr(Stdio::null()).output() else {
         return Ok(None);
     };
     let has_dvdauthor =
@@ -153,7 +153,7 @@ fn crash_decoders(rt: &InputRt) {
 /// Sends a live stream over UDP, which a receiver can join and leave. It
 /// carries sound: a network input fails on a stream without any.
 fn udp_sender(port: u16) -> Result<Child, String> {
-    ffmpeg()
+    crate::ffmpeg::command()
         .args(["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30"])
         .args(["-re", "-f", "lavfi", "-i", "sine=frequency=440"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15"])
@@ -169,7 +169,7 @@ fn udp_sender(port: u16) -> Result<Child, String> {
 /// A live SRT stream waiting for a caller on `port`, as a network camera or
 /// an encoder in listener mode offers one.
 fn srt_sender(port: u16) -> Result<Child, String> {
-    ffmpeg()
+    crate::ffmpeg::command()
         .args(["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30"])
         .args(["-re", "-f", "lavfi", "-i", "sine=frequency=440"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15"])
@@ -1131,7 +1131,7 @@ mod timing {
             "color=c=black:s=640x360:r={rate},drawbox=x=0:y=0:w=640:h=360:c=white:t=fill:enable='lt(mod(t,2),0.2)'"
         );
         let sound = "aevalsrc='sin(2*PI*1000*t)*0.5*lt(mod(t,2),0.2)':s=48000:c=stereo";
-        ffmpeg()
+        crate::ffmpeg::command()
             .args(["-re", "-f", "lavfi", "-i", &picture])
             .args(["-re", "-f", "lavfi", "-i", sound])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15"])
@@ -1254,7 +1254,7 @@ mod timing {
                 // sound first passes the threshold (two values to a frame).
                 let onset = out.iter().position(|v| v.abs() > 0.1);
                 if let (Some(i), false) = (onset, loud) {
-                    beeps.push(block_at + (i / 2) as f64 / crate::sources::AUDIO_RATE as f64);
+                    beeps.push(block_at + (i / 2) as f64 / crate::clock::AUDIO_RATE as f64);
                 }
                 loud = onset.is_some();
                 let since = first_sound.map_or(0, |b| blocks - b);
@@ -1310,7 +1310,7 @@ mod timing {
     /// whose clock runs fast does (`-readrate`).
     fn srt_tone_sender(port: u16, ppm: i64) -> Result<Child, String> {
         let rate = format!("{:.6}", 1.0 + ppm as f64 / 1e6);
-        ffmpeg()
+        crate::ffmpeg::command()
             .args([
                 "-readrate",
                 &rate,
@@ -1547,7 +1547,8 @@ mod timing {
     /// as it was); without, `play_timed`. Returns THD+N of the whole
     /// recording, in dB, and the blocks that cut or held sound.
     pub fn live_tone(ppm: f64, whole_frames: bool) -> (f64, usize) {
-        use crate::sources::{AUDIO_RATE, Ring};
+        use crate::clock::AUDIO_RATE;
+        use crate::sources::Ring;
         let ring = Ring::new(2.5);
         let mut drift = Drift::default();
         let (mut raw, mut out) = (vec![0f32; 2 * FRAMES + 2], vec![0f32; 2 * FRAMES]);

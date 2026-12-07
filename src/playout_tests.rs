@@ -1,9 +1,10 @@
 use crate::audio::FRAMES;
+use crate::clock::AUDIO_RATE;
 use crate::clock::Drift;
 use crate::frame::Frame;
 use crate::nv12::Nv12;
 use crate::playout::{LUMP, MARGIN, MOST, Playout, QUEUE_CEILING};
-use crate::sources::{AUDIO_RATE, InputPicture, Ring};
+use crate::sources::{InputPicture, Ring};
 
 fn picture_n(n: u32) -> Frame {
     let mut f = Frame::new(8, 8);

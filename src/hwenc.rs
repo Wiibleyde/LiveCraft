@@ -743,7 +743,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("livecraft-hwquality-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("clip.mp4");
-        let mut cmd = crate::sources::ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2"])
             .args(["-c:v", &codec, "-pix_fmt", "nv12", "-g", "60"])
             .args(args)
@@ -783,7 +783,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for (usage, ext) in [(Use::Recording, "mp4"), (Use::Stream, "mkv")] {
             let out = dir.join(format!("clip.{ext}"));
-            let mut cmd = crate::sources::ffmpeg();
+            let mut cmd = crate::ffmpeg::command();
             cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2"])
                 .args(["-c:v", &codec, "-pix_fmt", "nv12", "-g", "60"]);
             applied(&mut cmd, &codec, usage, 4000);

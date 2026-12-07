@@ -699,7 +699,7 @@ fn engine_cost() {
         let clip = |name: &str, filter: &str| {
             let path = dir.join(name).to_string_lossy().into_owned();
             if !std::path::Path::new(&path).exists() {
-                let made = crate::sources::ffmpeg()
+                let made = crate::ffmpeg::command()
                     .args(["-y", "-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}:rate=30:duration=8")])
                     .args(["-vf", filter, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
                     .arg(&path)
@@ -932,7 +932,7 @@ fn eight_inputs_cut_through_keep_the_loop_on_time() {
     for n in 1..=8u64 {
         let path = dir.join(format!("clip{n}.mp4")).to_string_lossy().into_owned();
         if !std::path::Path::new(&path).exists() {
-            let made = crate::sources::ffmpeg()
+            let made = crate::ffmpeg::command()
                 .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=4"])
                 .args(["-vf", &format!("hue=h={}", n * 40)])
                 .args([

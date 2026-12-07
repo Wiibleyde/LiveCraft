@@ -7,7 +7,6 @@
 //! passed to ffmpeg. When the list is unusable, or the open fails, the
 //! caller falls back to what it did before: no options at all.
 
-use crate::sources::ffmpeg;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::Stdio;
@@ -458,7 +457,7 @@ pub fn seed(device: &str, modes: Vec<Mode>) {
 /// or did not finish in time.
 fn list_options_log(device: &str) -> Option<String> {
     let input = format!("video={device}");
-    let mut child = ffmpeg()
+    let mut child = crate::ffmpeg::command()
         .args(["-f", "dshow", "-list_options", "true", "-i", &input])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

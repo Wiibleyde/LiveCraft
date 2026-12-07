@@ -16,8 +16,8 @@
 //! sample. Both run on the shared clock, so the delayed picture and sound
 //! stay together whatever the loops skip.
 
+use crate::clock::AUDIO_RATE;
 use crate::frame::Frame;
-use crate::sources::AUDIO_RATE;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::thread;

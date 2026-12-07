@@ -6,12 +6,12 @@
 //! behind it go to `soak.json` at the end.
 
 use crate::api::ApiConfig;
+use crate::clock::AUDIO_RATE;
 use crate::engine::{Engine, TICK_BUCKETS, TICK_STEP_US};
 use crate::model::*;
 use crate::platform::end_process_tree;
 use crate::playtest::{make, until};
 use crate::selftest::http_get;
-use crate::sources::{AUDIO_RATE, ffmpeg};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -833,7 +833,7 @@ fn receiver(dir: &str, url: &str, received: &str, watch: Duration) -> Result<Chi
     // a picture: minutes on a loaded machine. Should the run stop before
     // that, `finish` ends it.
     let listen = ((4.0 * SOURCE_START_S + PAGE_START_S) as u32 + 60).to_string();
-    let mut server = ffmpeg()
+    let mut server = crate::ffmpeg::command()
         .args(["-y", "-listen", "1", "-timeout", &listen, "-f", "flv", "-i", url, "-c", "copy"])
         .arg(received)
         .stdin(Stdio::null())
@@ -1303,7 +1303,7 @@ mod tests {
     #[test]
     fn a_receiver_that_cannot_listen_stops_the_run_with_what_it_said() {
         // CI has no ffmpeg.
-        if ffmpeg().arg("-version").output().is_err() {
+        if crate::ffmpeg::command().arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("livecraft-soak-{}", std::process::id()));

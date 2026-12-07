@@ -188,7 +188,7 @@ fn start_audio(
     start_ms: u64,
     stop: Arc<AtomicBool>,
 ) -> Option<thread::JoinHandle<()>> {
-    let mut cmd = ffmpeg();
+    let mut cmd = crate::ffmpeg::command();
     cmd.args(spec.time_args(start_ms)).args(&spec.input_args);
     if let Some(f) = tempo_filter(spec.rate) {
         cmd.args(["-af", &f]);
@@ -251,7 +251,7 @@ fn play_once(
     let fit = input_filter(w, h, fps, pipe, rt.deinterlace(), origin, false);
     let vf = if (spec.rate - 1.0).abs() < 0.001 { fit } else { format!("setpts=PTS/{},{fit}", spec.rate) };
     let card = choice.now();
-    let mut cmd = ffmpeg();
+    let mut cmd = crate::ffmpeg::command();
     if let Some(card) = card {
         // A decoding error then ends ffmpeg, so a card failing mid-file hands
         // over to software instead of leaving a frozen or broken picture.
@@ -485,7 +485,7 @@ pub fn run_audio_file(rt: &Arc<InputRt>, path: &str, looped: bool) {
     let spec = Spec::file(path.to_string(), looped, 0, 0, 1.0, true);
     let mut start = rt.pos_ms.load(Ordering::Relaxed);
     while !rt.stopped() {
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(spec.time_args(start)).args(&spec.input_args).args(audio_out_args());
         let spawned = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = match spawned {
@@ -676,7 +676,7 @@ fn first_pts(framecrc: &str) -> Option<f64> {
 
 /// When a file's first picture is stamped, in seconds, or None before it has one.
 fn first_picture_s(file: &str) -> std::io::Result<Option<f64>> {
-    let probe = ffmpeg()
+    let probe = crate::ffmpeg::command()
         .args(["-v", "error", "-copyts", "-i", file, "-map", "0:v:0", "-c", "copy"])
         .args(["-frames:v", "1", "-f", "framecrc", "-"])
         .stdin(Stdio::null())
@@ -697,7 +697,7 @@ fn clip_decoder(clip: &ReplayClip, first: f64, w: usize, h: usize) -> std::io::R
         first + clip.to_s,
         fit_scale(w, h, Pipe::Rgba)
     );
-    ffmpeg()
+    crate::ffmpeg::command()
         .args(["-copyts", "-noaccurate_seek", "-ss", &format!("{rough:.6}"), "-i", &clip.file])
         .args([
             "-an",

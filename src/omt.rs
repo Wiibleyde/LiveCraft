@@ -270,7 +270,7 @@ impl netvideo::Sender for Sender {
         let samples = stereo.len() / 2;
         netvideo::to_planar(stereo, &mut self.planar);
         let mut frame = self.frame(FRAME_AUDIO, FPA1);
-        frame.sample_rate = crate::sources::AUDIO_RATE as i32;
+        frame.sample_rate = crate::clock::AUDIO_RATE as i32;
         frame.channels = 2;
         frame.samples = samples as i32;
         frame.data = self.planar.as_mut_ptr() as *mut c_void;

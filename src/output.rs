@@ -3,6 +3,7 @@
 //! Several destinations at the same quality share one encode through ffmpeg's
 //! tee muxer, which costs one encoder instead of five.
 
+use crate::clock::AUDIO_RATE;
 use crate::clock::{self, FrameLine, SampleLine};
 use crate::frame::Frame;
 use crate::hwenc::{self, Use};
@@ -10,7 +11,6 @@ use crate::model::AudioPick;
 use crate::nv12::{self, Nv12};
 use crate::platform::end_process_tree;
 use crate::replay::FrameLog;
-use crate::sources::{AUDIO_RATE, ffmpeg};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -517,7 +517,7 @@ impl Encoder {
         // format is all given here, so it is not probed: analysing it, ffmpeg
         // read 4 s of live sound before the first picture, and every output
         // began with that long a stall.
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-y", "-probesize", "32"])
             .args(["-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
             .arg(format!("tcp://127.0.0.1:{port}"))
@@ -1317,7 +1317,7 @@ pub(crate) mod tests {
             audio_kbps: 160,
             audio: AudioPick::MASTER,
         };
-        let mut cmd = crate::sources::ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=50:d=2"]);
         add_quality(&mut cmd, &spec, false);
         let done = cmd.arg(&out).output().expect("ffmpeg starts");

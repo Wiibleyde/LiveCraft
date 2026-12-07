@@ -356,7 +356,7 @@ impl netvideo::Sender for Sender {
         let samples = stereo.len() / 2;
         netvideo::to_planar(stereo, &mut self.planar);
         let frame = AudioFrame {
-            rate: crate::sources::AUDIO_RATE as i32,
+            rate: crate::clock::AUDIO_RATE as i32,
             channels: 2,
             samples: samples as i32,
             timecode: TIMECODE_SYNTHESIZE,

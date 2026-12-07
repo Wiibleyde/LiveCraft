@@ -2,6 +2,7 @@
 //! nothing waits on a slow source. Files, cameras, the screen and microphones
 //! are decoded by an ffmpeg process that already scales to the output size.
 
+use crate::clock::AUDIO_RATE;
 use crate::decode::{self, Hardware};
 use crate::deinterlace::{self, Origin};
 use crate::frame::Frame;
@@ -15,13 +16,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const AUDIO_RATE: usize = 48_000;
 pub(crate) fn ffmpeg_missing() -> &'static str {
     t!("sources.ffmpeg_missing")
 }
@@ -629,13 +629,6 @@ pub struct Resume {
     pub playing: bool,
     pub pos_ms: u64,
     pub item: u64,
-}
-
-pub fn ffmpeg() -> Command {
-    let mut c = Command::new(crate::ffmpeg::program("ffmpeg"));
-    c.args(["-hide_banner", "-nostats"]);
-    crate::platform::prepare_child(&mut c);
-    c
 }
 
 /// How long ffmpeg may analyse a live network stream before it gives it.
@@ -1524,7 +1517,7 @@ fn run_capture_with(
             _ => &input_args,
         };
         rt.set_note(if plain { Some(t!("sources.camera_mode_default").to_string()) } else { note.clone() });
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(session_card.unwrap_or_default());
         rt.hardware.store(session_card.is_some(), Ordering::Relaxed);
         cmd.args(input_args);
@@ -1670,7 +1663,7 @@ fn run_capture_with(
 /// arguments are asked for at each start, as the device may have moved.
 fn run_audio_capture(rt: &Arc<InputRt>, input: impl Fn() -> Vec<String>, lost: impl Fn(String) -> String) {
     while !rt.stopped() {
-        let spawned = ffmpeg()
+        let spawned = crate::ffmpeg::command()
             .args(input())
             .args(audio_out_args())
             .stdin(Stdio::null())
@@ -1862,7 +1855,11 @@ mod tests {
     }
 
     fn have_ffmpeg() -> bool {
-        let found = ffmpeg().arg("-version").stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+        let found = crate::ffmpeg::command()
+            .arg("-version")
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
         if !found {
             eprintln!("ignoré : pas de ffmpeg");
         }
@@ -2120,7 +2117,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("livecraft-lost-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("plain.mp4").to_string_lossy().into_owned();
-        let made = ffmpeg()
+        let made = crate::ffmpeg::command()
             .args(["-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=20"])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
             .arg(&file)
@@ -2161,7 +2158,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("livecraft-bars-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("boxed.mp4").to_string_lossy().into_owned();
-        let made = ffmpeg()
+        let made = crate::ffmpeg::command()
             .args(["-y", "-f", "lavfi", "-i", "testsrc2=s=480x360:r=25:d=1"])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", &file])
             .output()
@@ -2212,7 +2209,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let make = |name: &str, size: &str, codec: &[&str]| {
             let file = dir.join(name).to_string_lossy().into_owned();
-            let made = ffmpeg()
+            let made = crate::ffmpeg::command()
                 .args(["-y", "-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=25:d=1")])
                 .args(codec)
                 .arg(&file)
@@ -2318,7 +2315,8 @@ mod tests {
     fn a_decoder_that_hangs_or_fails_after_its_pipe_closed_is_bad() {
         let rt = InputRt::new(false, false);
         let spawn = |args: &[&str]| {
-            let child = Command::new(args[0]).args(&args[1..]).stdout(Stdio::null()).spawn().unwrap();
+            let child =
+                std::process::Command::new(args[0]).args(&args[1..]).stdout(Stdio::null()).spawn().unwrap();
             let pid = child.id();
             rt.adopt(child);
             pid
@@ -2391,7 +2389,7 @@ mod tests {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("livecraft-test-{}-{n}-{with_sound}.ts", std::process::id());
         let path = std::env::temp_dir().join(name);
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
         cmd.args(["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=3"]);
         if with_sound {
@@ -2478,7 +2476,7 @@ mod tests {
         }
         let path = local_stream(false);
         let rt = InputRt::new(true, true);
-        let mut child = ffmpeg()
+        let mut child = crate::ffmpeg::command()
             .args(["-i", path.to_str().unwrap(), "-map", "0:v:0", "-f", "null", "-"])
             .args(["-map", "0:a:0?", "-f", "s16le", "tcp://127.0.0.1:9"])
             .stdin(Stdio::null())

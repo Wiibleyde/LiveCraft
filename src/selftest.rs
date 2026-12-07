@@ -9,7 +9,6 @@ use crate::functions::Args;
 use crate::model::*;
 use crate::netvideo::Net;
 use crate::output::Padding;
-use crate::sources::ffmpeg;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
@@ -104,7 +103,7 @@ fn editing_profiles(dir: &str) -> Result<String, String> {
     let dir = format!("{dir}/profils");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let clip = format!("{dir}/clip.mp4");
-    let made = ffmpeg()
+    let made = crate::ffmpeg::command()
         .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -346,7 +345,7 @@ pub(crate) fn least_waiting(rt: &crate::sources::InputRt, span: Duration) -> Res
 fn check(dir: &str) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let clip = format!("{dir}/source.mp4");
-    let made = ffmpeg()
+    let made = crate::ffmpeg::command()
         .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -453,7 +452,7 @@ fn check(dir: &str) -> Result<String, String> {
     // Two recorders, a stream, separate recordings and replay, all at once.
     let first = engine.start_recording(dir)?;
     let received = format!("{dir}/diffusion.flv");
-    let mut server = ffmpeg()
+    let mut server = crate::ffmpeg::command()
         .args(["-y", "-listen", "1", "-timeout", "10", "-f", "flv", "-i"])
         .arg("rtmp://127.0.0.1:19350/live/test")
         .args(["-c", "copy"])
@@ -592,7 +591,7 @@ mod tests {
         let dir = dir.to_string_lossy().into_owned();
         std::fs::create_dir_all(&dir).unwrap();
         let clip = format!("{dir}/clip.mp4");
-        let made = ffmpeg()
+        let made = crate::ffmpeg::command()
             .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=20"])
             .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -606,7 +605,7 @@ mod tests {
         let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // 48 000 samples relabelled as 47 976 a second, then brought back to
         // 48 000: the sender delivers 24 samples a second too many.
-        let mut sender = ffmpeg()
+        let mut sender = crate::ffmpeg::command()
             .args(["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30"])
             .args(["-re", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000"])
             .args(["-af", "asetrate=47976,aresample=48000"])

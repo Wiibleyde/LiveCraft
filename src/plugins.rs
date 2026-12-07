@@ -10,9 +10,9 @@
 
 use crate::audio::FRAMES;
 use crate::clap::{self, Library, Param, Plugin, PluginInfo, Processor, Requests};
+use crate::clock::AUDIO_RATE;
 use crate::engine::Engine;
 use crate::model::{PluginSlot, Project};
-use crate::sources::AUDIO_RATE;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use std::collections::HashMap;

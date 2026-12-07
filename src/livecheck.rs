@@ -10,7 +10,6 @@ use crate::clock::{TONE_HZ, judge_heard_tone};
 use crate::engine::Engine;
 use crate::functions::Args;
 use crate::model::*;
-use crate::sources::ffmpeg;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -240,7 +239,7 @@ fn pull(url: &str, pictures: &str, sound: &str, log: &str) -> Result<(), String>
 /// What ffmpeg says, warnings included, goes to `log`.
 fn pull_once(url: &str, pictures: &str, sound: &str, log: &str) -> Result<(), String> {
     let seconds = PULL_SECONDS.to_string();
-    let mut child = ffmpeg()
+    let mut child = crate::ffmpeg::command()
         .args(["-y", "-loglevel", "warning", "-i", url])
         .args([
             "-map",

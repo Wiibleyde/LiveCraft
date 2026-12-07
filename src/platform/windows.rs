@@ -148,7 +148,7 @@ pub fn list_screens() -> Vec<(i32, i32, i32, i32)> {
 
 /// Capture devices ffmpeg can open: (cameras, microphones).
 pub fn list_devices() -> (Vec<String>, Vec<String>) {
-    let Ok(out) = crate::sources::ffmpeg()
+    let Ok(out) = crate::ffmpeg::command()
         .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -2,8 +2,9 @@
 //! runtimes are loaded the first time someone uses them, so LiveCraft starts
 //! and works without them, and says what is missing when one is asked for.
 
+use crate::clock::AUDIO_RATE;
 use crate::frame::{Frame, ROWS};
-use crate::sources::{AUDIO_RATE, InputRt, Ring};
+use crate::sources::{InputRt, Ring};
 use crate::{ndi, omt};
 use rayon::prelude::*;
 #[cfg(windows)]

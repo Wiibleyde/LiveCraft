@@ -313,7 +313,7 @@ mod tests {
             assert_eq!(titles(&iso).unwrap(), found);
             assert_eq!(recognise(Path::new(&iso)), Some(iso.clone()));
             // ffmpeg opens the same image and title with the same arguments.
-            let played = crate::sources::ffmpeg()
+            let played = crate::ffmpeg::command()
                 .args(input_args(&iso, 2))
                 .args(["-frames:v", "1", "-f", "null", "-"])
                 .stderr(std::process::Stdio::null())

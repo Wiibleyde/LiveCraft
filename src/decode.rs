@@ -223,7 +223,7 @@ pub(crate) fn run_limited(mut cmd: Command, limit: Duration) -> Option<String> {
         crate::platform::end_process_tree(&mut child);
     }
     // Never wait without a limit: a process stuck in a driver call cannot exit.
-    let status = crate::ffmpeg::finish(&mut child, Duration::from_secs(3))?;
+    let status = crate::ffmpeg::finish(&mut child, crate::ffmpeg::GRACE)?;
     if status.success() { text } else { None }
 }
 
@@ -449,7 +449,7 @@ mod tests {
         let make = |name: &str, mbits: u32| {
             let path = dir.join(name).to_string_lossy().into_owned();
             let rate = format!("{mbits}M");
-            let made = crate::sources::ffmpeg()
+            let made = crate::ffmpeg::command()
                 .args(["-y", "-v", "error", "-f", "lavfi"])
                 .args(["-i", "testsrc2=size=1920x1080:rate=25:duration=2,noise=alls=25:allf=t"])
                 .args(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", &rate, "-maxrate", &rate])

@@ -2,6 +2,7 @@
 //! feeds headphones and output devices, and hands sound to recordings.
 
 use crate::clap;
+use crate::clock::AUDIO_RATE;
 use crate::clock::{self, Drift, Pace, Take};
 use crate::delay;
 use crate::dsp::Chain;
@@ -9,7 +10,7 @@ use crate::engine::{Engine, delays_to_run};
 use crate::model::{AudioCfg, AudioPick, Kind, ReturnSound};
 use crate::playout::{self, Playout};
 use crate::plugins::{Owner, Rack};
-use crate::sources::{AUDIO_RATE, Ring};
+use crate::sources::Ring;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

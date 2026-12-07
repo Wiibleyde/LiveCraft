@@ -5,9 +5,11 @@
 //! pipe or a skipped block costs a repeated picture or a moment of silence,
 //! never a gap between sound and picture that grows through a long recording.
 
-use crate::sources::AUDIO_RATE;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+/// The sound's rate, in frames a second, everywhere inside LiveCraft.
+pub const AUDIO_RATE: usize = 48_000;
 
 /// The clock counts nanoseconds.
 pub const NS: u64 = 1_000_000_000;
