@@ -414,7 +414,9 @@ impl App {
             return;
         };
         let dir = user_dir(crate::platform::pictures_dir());
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.say(t!("bars.snapshot_folder_failed", path = dir.display(), error = e));
+        }
         let name = chrono::Local::now().format("instantane-%Y%m%d-%H%M%S.png").to_string();
         let picked = FileDialog::new()
             .add_filter("Image", &["png", "jpg", "bmp"])

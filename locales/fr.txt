@@ -64,6 +64,7 @@ bars.session_not_saved_tip = Un autre LiveCraft ouvert garde la session : cette 
 bars.nothing_to_capture = Rien à capturer
 bars.image_saved = Image enregistrée : {path}
 bars.snapshot_failed = Échec de l'instantané : {error}
+bars.snapshot_folder_failed = Le dossier {path} n'a pas pu être créé : {error}
 
 # src/ui.rs
 app.capture_failed = Capture impossible : {error}
@@ -71,6 +72,8 @@ app.second_window = LiveCraft est déjà ouvert mais ne répond pas : cette fen�
 app.first_again = L'autre LiveCraft s'est fermé : cette fenêtre enregistre de nouveau la session.
 app.session_set_aside = L'autre LiveCraft s'est fermé : cette fenêtre enregistre de nouveau la session. Sa dernière session est gardée à côté, dans {file}.
 app.session_not_set_aside = L'autre LiveCraft s'est fermé, mais sa session n'a pas pu être mise de côté : cette fenêtre ne l'enregistre toujours pas, et réessaie toutes les {seconds} secondes.
+app.session_save_failed = La session n'a pas pu être enregistrée : {error}
+app.session_unreadable_kept = La session enregistrée est illisible et n'a pas pu être mise de côté : cette fenêtre ne l'écrase pas, pour qu'elle reste récupérable dans {file}.
 app.channel_foreign = Le canal privé de LiveCraft est tenu par un autre compte ou un programme avec moins de droits : cette fenêtre fonctionne seule.
 
 # src/widgets.rs

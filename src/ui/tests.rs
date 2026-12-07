@@ -1226,7 +1226,7 @@ fn second_window(tag: &str) -> (Harness<'static, App>, instance::First, std::pat
     let session = dir.join("session.json");
     let mut theirs = small_project();
     theirs.inputs.iter_mut().find(|i| i.id == 1).unwrap().name = "Caméra de l'autre".into();
-    saved(theirs).store(&session);
+    saved(theirs).store(&session).unwrap();
 
     let mut h = desk(small_project());
     h.state_mut().session_file = Some(session.clone());
@@ -2008,4 +2008,55 @@ fn the_deinterlace_choice_is_picked_saved_and_reaches_the_source() {
         "no deinterlace picker on a source that cannot use it"
     );
     end(h);
+}
+
+/// The reported bug: an autosave that could not write said nothing, and the
+/// person believed their desk was kept.
+#[test]
+fn an_autosave_that_cannot_write_says_so() {
+    let dir = std::env::temp_dir().join(format!("livecraft-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file where the session's folder should be: nothing can be written under it.
+    let blocker = dir.join("not-a-folder");
+    std::fs::write(&blocker, b"").unwrap();
+    let session = blocker.join("session.json");
+    assert!(saved(small_project()).store(&session).is_err());
+
+    let mut h = desk(small_project());
+    h.state_mut().session_file = Some(session);
+    h.state_mut().last_autosave = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        wait(&mut h, 20);
+        let said = h.state().message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        if said.starts_with("La session n'a pas pu être enregistrée") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the failed autosave was never shown: {said:?}");
+    }
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session that can be neither read nor set aside is left alone, so that
+/// the next autosave does not overwrite what could still be recovered.
+#[test]
+fn an_unreadable_session_that_cannot_be_set_aside_is_not_saved_over() {
+    let dir = std::env::temp_dir().join(format!("livecraft-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let session = dir.join("session.json");
+    // The place it would be set aside holds a folder that is not empty.
+    std::fs::create_dir_all(session.with_extension("illisible.json").join("x")).unwrap();
+    std::fs::write(&session, b"{ damaged").unwrap();
+    let (_, kept) = Saved::load_from(&session);
+    assert!(kept, "the window is told to leave it alone");
+    assert_eq!(std::fs::read(&session).unwrap(), b"{ damaged");
+
+    let mut h = desk(small_project());
+    h.state_mut().session_file = Some(session.clone());
+    h.state_mut().keep_off_unreadable_session();
+    assert!(h.state().not_saving && h.state().session_file.is_none());
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
 }
