@@ -17,7 +17,7 @@ cargo run -- --screenshot target/shot.png  # look at what you changed
 ## Where things live
 
 See [docs/architecture.md](docs/architecture.md). In short: desk logic in `src/desk.rs` holds no threads
-and is easy to test, `src/mixer.rs` makes pictures, `src/sources.rs` and `src/playback.rs` feed them,
+and is easy to test, `src/mixer/` makes pictures, `src/sources/` and `src/playback.rs` feed them,
 `src/outputs.rs` starts and stops outputs, and `src/ui/` only reads state and sends commands.
 
 ## Traps already fallen into
