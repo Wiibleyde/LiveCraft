@@ -1,6 +1,6 @@
 use crate::audio::FRAMES;
 use crate::clock::AUDIO_RATE;
-use crate::clock::Drift;
+use crate::drift::Drift;
 use crate::frame::Frame;
 use crate::nv12::Nv12;
 use crate::playout::{LUMP, MARGIN, MOST, Playout, QUEUE_CEILING};

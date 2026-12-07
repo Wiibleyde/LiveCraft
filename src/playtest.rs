@@ -1117,7 +1117,7 @@ mod tests {
 mod timing {
     use super::*;
     use crate::audio::{FRAMES, fill, timed_fill};
-    use crate::clock::Drift;
+    use crate::drift::Drift;
     use crate::playout;
 
     /// A live SRT stream whose picture goes white and whose sound beeps at

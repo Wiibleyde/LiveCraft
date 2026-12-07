@@ -3,7 +3,8 @@
 
 use crate::clap;
 use crate::clock::AUDIO_RATE;
-use crate::clock::{self, Drift, Pace, Take};
+use crate::clock::{self, Pace};
+use crate::drift::{Drift, Take};
 use crate::delay;
 use crate::dsp::Chain;
 use crate::engine::{Engine, delays_to_run};
@@ -838,7 +839,7 @@ mod tests {
         assert_eq!(slowest, -1.0, "the margin was built back, a frame at a time");
         for from in [4, 10, 20] {
             let read = &heard[from * AUDIO_RATE..(from + 4) * AUDIO_RATE];
-            if let Err(e) = crate::clock::judge_heard_tone(read, AUDIO_RATE) {
+            if let Err(e) = crate::tone_check::judge_heard_tone(read, AUDIO_RATE) {
                 panic!("from {from} s: {e}");
             }
         }
@@ -879,7 +880,7 @@ mod tests {
             heard.extend(out.iter().step_by(2));
         }
         let read = &heard[5 * AUDIO_RATE..9 * AUDIO_RATE];
-        if let Err(e) = crate::clock::judge_tone(read, AUDIO_RATE) {
+        if let Err(e) = crate::tone_check::judge_tone(read, AUDIO_RATE) {
             panic!("{e}");
         }
     }
@@ -1050,7 +1051,7 @@ mod tests {
             for ppm in [1000.0, -1000.0] {
                 let s = show(ppm);
                 let why = format!("{name} {ppm} ppm: {} ms least, {} ms most", s.floor_ms, s.peak_ms);
-                if let Err(e) = crate::clock::judge_tone(&s.heard, AUDIO_RATE) {
+                if let Err(e) = crate::tone_check::judge_tone(&s.heard, AUDIO_RATE) {
                     panic!("{why}: {e}");
                 }
                 assert!(

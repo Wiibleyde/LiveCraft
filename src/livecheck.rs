@@ -6,7 +6,7 @@
 //! and hear the tone. `--break freeze|silence|drop` spoils one link on purpose,
 //! to show that the check notices.
 
-use crate::clock::{TONE_HZ, judge_heard_tone};
+use crate::tone_check::{TONE_HZ, judge_heard_tone};
 use crate::engine::Engine;
 use crate::functions::Args;
 use crate::model::*;
@@ -730,7 +730,7 @@ mod tests {
         let thousandth = sine(TONE_HZ * 1.001, TONE_LEVEL, 4.0);
         assert!(judge_heard_tone(&thousandth, SAMPLE_RATE).is_ok());
         // What the drift tests listen for is its pitch, which this is not.
-        assert!(crate::clock::judge_tone(&thousandth, SAMPLE_RATE).is_err());
+        assert!(crate::tone_check::judge_tone(&thousandth, SAMPLE_RATE).is_err());
         let mut gap = sine(TONE_HZ, TONE_LEVEL, 2.0);
         // 10.4 ms: the tone comes back 0.4 of a period out of step.
         gap.extend(std::iter::repeat_n(0.0, 500));
