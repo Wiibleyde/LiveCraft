@@ -1,11 +1,12 @@
 //! Web page input: Chrome, Chromium or Edge runs without a window, and streams what it
 //! draws over its debugging connection. Only this computer can reach it.
 
-use crate::api::base64_decode;
 use crate::frame::Frame;
 pub(crate) use crate::platform::{ProcessTree, find_browser};
 use crate::sources::InputRt;
 use crate::titles;
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -170,7 +171,7 @@ struct PlainPage;
 impl PageHook for PlainPage {}
 
 fn frame_from(data: &str, w: usize, h: usize) -> Option<Frame> {
-    let bytes = base64_decode(data);
+    let bytes = BASE64_STANDARD.decode(data).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (iw, ih) = (img.width() as usize, img.height() as usize);
     let mut f = Frame { w: iw, h: ih, data: img.into_raw() };

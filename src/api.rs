@@ -7,6 +7,8 @@ use crate::functions::Args;
 use crate::model::*;
 use crate::output::Encoder;
 use crate::titles::{Stroke, StrokeShape};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -213,29 +215,6 @@ pub fn parse_query(q: &str) -> HashMap<String, String> {
             (percent_decode(k), percent_decode(v))
         })
         .collect()
-}
-
-pub fn base64_decode(s: &str) -> Vec<u8> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    for v in s.bytes().filter_map(value) {
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    out
 }
 
 /// `<outputs>` lists, for each running output, how many of its pictures were
@@ -553,7 +532,10 @@ impl Engine {
         // A guest link is its own key: it opens that guest's page and call,
         // and nothing else, so it needs no password and gives none away.
         if guest.is_none() && !local && !password.is_empty() {
-            let given = String::from_utf8_lossy(&base64_decode(&auth)).into_owned();
+            let given = BASE64_STANDARD
+                .decode(auth.trim())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             if given.split_once(':').map(|(_, p)| p) != Some(password.as_str()) {
                 let _ = reader.get_mut().write_all(
                     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"LiveCraft\"\r\n\
@@ -862,11 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_auth_decodes() {
-        assert_eq!(base64_decode("dXNlcjpzZWNyZXQ="), b"user:secret");
-    }
-
-    #[test]
     fn special_characters_are_escaped() {
         assert_eq!(esc("a<b&\"c\""), "a&lt;b&amp;&quot;c&quot;");
     }
@@ -1070,7 +1047,7 @@ mod tests {
         assert!(offer_by_get.starts_with("HTTP/1.1 405"), "{offer_by_get}");
         assert_eq!(engine.state.lock().unwrap().project.program, Some(1), "nothing was cut");
 
-        let auth = format!("Authorization: Basic {}\r\n", crate::secret::base64(b"x:secret"));
+        let auth = format!("Authorization: Basic {}\r\n", BASE64_STANDARD.encode(b"x:secret"));
         let with_password =
             format!("GET /api/?Function=Cut HTTP/1.1\r\nHost: 192.168.1.20:8088\r\n{auth}\r\n");
         assert!(ask_from_afar(&engine, &with_password).starts_with("HTTP/1.1 200"));

@@ -216,8 +216,10 @@ fn lut_file(original: Option<&str>, embedded: Option<&str>) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(data, &mut hash);
     let file = dir.join(format!("{stem}-{:016x}.png", std::hash::Hasher::finish(&hash)));
-    let saved =
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, crate::api::base64_decode(data)));
+    let Ok(bytes) = base64::Engine::decode(&base64::prelude::BASE64_STANDARD, data) else {
+        return String::new();
+    };
+    let saved = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, bytes));
     if saved.is_ok() { file.to_string_lossy().into_owned() } else { String::new() }
 }
 

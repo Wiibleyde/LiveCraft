@@ -2,26 +2,13 @@
 //! another account, or a copy of the file, cannot read them. How depends on
 //! the system, see `platform`.
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+
 const MARK: &str = "sealed:";
 
 pub fn is_sealed(text: &str) -> bool {
     text.starts_with(MARK)
-}
-
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().fold(0u32, |a, b| a << 8 | *b as u32) << (8 * (3 - chunk.len()));
-        for k in 0..4 {
-            if k <= chunk.len() {
-                out.push(LETTERS[(n >> (18 - 6 * k) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 static DROPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -52,7 +39,7 @@ pub fn seal(text: &str) -> String {
         return text.to_string();
     }
     match crate::platform::seal(text.as_bytes()) {
-        Some(sealed) => format!("{MARK}{}", base64(&sealed)),
+        Some(sealed) => format!("{MARK}{}", BASE64_STANDARD.encode(&sealed)),
         None => unsealed(text),
     }
 }
@@ -61,7 +48,7 @@ pub fn seal(text: &str) -> String {
 /// account comes back empty, to be typed again.
 pub fn open(text: &str) -> String {
     let Some(coded) = text.strip_prefix(MARK) else { return text.to_string() };
-    let bytes = crate::api::base64_decode(coded);
+    let Ok(bytes) = BASE64_STANDARD.decode(coded) else { return String::new() };
     crate::platform::open_sealed(&bytes)
         .map_or_else(String::new, |plain| String::from_utf8_lossy(&plain).into_owned())
 }
@@ -84,13 +71,5 @@ mod tests {
         assert_eq!(seal(""), "");
         assert_eq!(open("ancienne clé"), "ancienne clé");
         assert_eq!(open("sealed:AAAA"), "", "unreadable, never garbage");
-    }
-
-    #[test]
-    fn base64_matches_the_decoder() {
-        for text in ["a", "ab", "abc", "abcd"] {
-            assert_eq!(crate::api::base64_decode(&base64(text.as_bytes())), text.as_bytes());
-        }
-        assert_eq!(base64(b"user:secret"), "dXNlcjpzZWNyZXQ=");
     }
 }
