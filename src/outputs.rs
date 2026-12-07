@@ -249,44 +249,6 @@ impl StreamWish {
     }
 }
 
-/// Whether a stream error is one that waiting cannot heal: an address that
-/// cannot be used, a server that refused the key or the user, a missing
-/// encoder. Anything else, as a refused, reset or timed-out connection, is
-/// taken for the network and retried.
-pub(crate) fn cannot_heal(error: &str) -> bool {
-    let e = error.to_lowercase();
-    const NETWORK: [&str; 11] = [
-        "connection refused",
-        "connection reset",
-        "connection timed out",
-        "timed out",
-        "broken pipe",
-        "unreachable",
-        "end of file",
-        "i/o error",
-        "server returned 408",
-        "server returned 429",
-        "-138",
-    ];
-    const PERMANENT: [&str; 14] = [
-        "protocol not found",
-        "unable to parse",
-        "invalid argument",
-        "invalid url",
-        "invalid address",
-        "no such file",
-        "permission denied",
-        "unauthorized",
-        "forbidden",
-        "authentication failed",
-        "server returned 4",
-        "unrecognized option",
-        "encoder not found",
-        "unknown encoder",
-    ];
-    !NETWORK.iter().any(|n| e.contains(n)) && PERMANENT.iter().any(|p| e.contains(p))
-}
-
 /// Hides the stream keys in a text bound for the screen or a log, and what
 /// follows the application name in any stream address left in it.
 pub(crate) fn mask_keys(text: &str, keys: &[String]) -> String {
@@ -674,7 +636,7 @@ impl Engine {
             }
             Err(e) => {
                 // Mask before giving up: the slot's group holds the keys.
-                let heals = !cannot_heal(&e);
+                let heals = !crate::fault::classify(&e).lasting;
                 let (n, wait) = if heals { wish.lost(slot, Instant::now()) } else { (0, Duration::ZERO) };
                 drop((wish, list));
                 let line = mask_keys(&e, &self.stream_keys());
@@ -941,7 +903,7 @@ impl Engine {
         let reason = mask_keys(reason, &self.stream_keys());
         let mut wish = self.stream_wish.lock().unwrap();
         let wanted = wish.wanted;
-        if !wanted || cannot_heal(&reason) {
+        if !wanted || crate::fault::classify(&reason).lasting {
             if wanted {
                 wish.give_up(slot);
                 eprintln!("stream: lost for good ({reason}); giving up");
@@ -1862,38 +1824,6 @@ mod reconnect_tests {
         assert_eq!(urls.len(), 2);
         assert_eq!(kbps, 1000);
         engine.shutdown();
-    }
-
-    #[test]
-    fn errors_that_cannot_heal_are_told_from_those_that_can() {
-        for gone in [
-            "rtmp://x/live/k: Protocol not found",
-            "Unable to parse URL",
-            "rtmp://x/live: Server returned 403 Forbidden (access denied)",
-            "Server returned 401 Unauthorized",
-            "rtmp://x/live: Permission denied",
-            "Invalid argument",
-            "No such file or directory",
-            "Unknown encoder 'libx999'",
-        ] {
-            assert!(cannot_heal(gone), "{gone}");
-        }
-        for heals in [
-            "rtmp://x/live/k: Connection refused",
-            "Error number -138 occurred",
-            "Connection reset by peer",
-            "Connection timed out",
-            "av_interleaved_write_frame(): Broken pipe",
-            "No route to host: network is unreachable",
-            "Server returned 503 Service Unavailable",
-            "Server returned 429 Too Many Requests",
-            "something nobody has seen before",
-            "",
-        ] {
-            assert!(!cannot_heal(heals), "{heals}");
-        }
-        // A refusal said with a network word in it is still the network's.
-        assert!(!cannot_heal("Server returned 4xx: Connection reset"));
     }
 
     #[test]
