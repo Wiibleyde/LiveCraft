@@ -8,8 +8,6 @@
 //! caller falls back to what it did before: no options at all.
 
 use std::collections::HashMap;
-use std::io::Read;
-use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -454,34 +452,13 @@ pub fn seed(device: &str, modes: Vec<Mode>) {
 }
 
 /// What ffmpeg printed about the device's modes, None if it could not be run
-/// or did not finish in time.
+/// or did not finish in time. Having listed them, ffmpeg fails for want of an
+/// output, so how it ended says nothing.
 fn list_options_log(device: &str) -> Option<String> {
-    let input = format!("video={device}");
-    let mut child = crate::ffmpeg::command()
-        .args(["-f", "dshow", "-list_options", "true", "-i", &input])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let mut err = child.stderr.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = err.read_to_end(&mut text);
-        String::from_utf8_lossy(&text).into_owned()
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return reader.join().ok(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                crate::platform::end_process_tree(&mut child);
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
+    let mut cmd = crate::ffmpeg::command();
+    cmd.args(["-f", "dshow", "-list_options", "true", "-i", &format!("video={device}")]);
+    let (_, log) = crate::decode::run_within(cmd, crate::decode::Output::Stderr, Duration::from_secs(10))?;
+    Some(log)
 }
 
 #[cfg(test)]
