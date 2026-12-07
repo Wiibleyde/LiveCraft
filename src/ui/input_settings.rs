@@ -273,9 +273,9 @@ impl App {
                 if !project.data_sources.is_empty() {
                     let mut linked = data.is_some();
                     if ui.checkbox(&mut linked, t!("input_settings.data_linked")).changed() {
-                        *data = linked.then_some((0, 0, 1));
+                        *data = linked.then_some(DataLink { source: 0, text: 0, sub: 1 });
                     }
-                    if let Some((src, a, b)) = data {
+                    if let Some(DataLink { source: src, text: a, sub: b }) = data {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(src)
@@ -317,7 +317,7 @@ impl App {
                 }
                 ui.checkbox(looped, t!("input_settings.loop_playback"));
                 ui.add(egui::Slider::new(rate, 0.1..=4.0).text(t!("input_settings.speed")));
-                let pos = rt.as_ref().map_or(0, |r| r.pos_ms.load(Ordering::Relaxed));
+                let pos = rt.as_ref().map_or(0, |r| r.pos_ms());
                 ui.horizontal(|ui| {
                     if ui.button(t!("input_settings.mark_in")).clicked() {
                         *mark_in = pos;
@@ -340,14 +340,16 @@ impl App {
                     );
                 });
                 if let Some(rt) = &rt {
-                    video_controls(ui, rt, 440.0);
+                    let click = video_controls(ui, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), 440.0);
+                    self.video_click(&key, click);
                 }
             }
             Kind::AudioFile { path, looped } => {
                 path_row(ui, path);
                 ui.checkbox(looped, t!("input_settings.loop_playback"));
                 if let Some(rt) = &rt {
-                    video_controls(ui, rt, 440.0);
+                    let click = video_controls(ui, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), 440.0);
+                    self.video_click(&key, click);
                 }
             }
             Kind::Dvd { path, title } => {
@@ -368,7 +370,7 @@ impl App {
                         *path = p.to_string_lossy().into_owned();
                     }
                 });
-                let titles = rt.as_ref().map_or(Vec::new(), |r| r.titles.lock().unwrap().clone());
+                let titles = rt.as_ref().map_or(Vec::new(), |r| r.titles());
                 ui.horizontal(|ui| {
                     ui.label(t!("input_settings.dvd_title"));
                     if titles.is_empty() {
@@ -394,8 +396,8 @@ impl App {
                     }
                 });
                 if let Some(rt) = &rt {
-                    let chapters = rt.chapters.lock().unwrap().clone();
-                    let at = rt.item.load(Ordering::Relaxed) as usize;
+                    let chapters = rt.chapters();
+                    let at = rt.item() as usize;
                     ui.horizontal(|ui| {
                         for (label, function) in [
                             (t!("inputs.dvd_previous_chapter"), "PreviousItem"),
@@ -410,11 +412,12 @@ impl App {
                         for (n, start) in chapters.iter().enumerate() {
                             let r = ui.selectable_label(n == at, format!("{} · {}", n + 1, clock(*start)));
                             if named(r, t!("input_settings.dvd_chapter_n", n = n + 1)).clicked() {
-                                rt.select.store(n as i64, Ordering::Relaxed);
+                                self.select_item(&key, n as u64);
                             }
                         }
                     });
-                    video_controls(ui, rt, 440.0);
+                    let click = video_controls(ui, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), 440.0);
+                    self.video_click(&key, click);
                 }
             }
             Kind::List { items, auto_next, auto_first, looped, shuffle } => {
@@ -451,7 +454,8 @@ impl App {
                     }
                 }
                 if let Some(rt) = &rt {
-                    video_controls(ui, rt, 440.0);
+                    let click = video_controls(ui, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), 440.0);
+                    self.video_click(&key, click);
                 }
             }
             Kind::Photos { folder, seconds } => {
@@ -476,9 +480,9 @@ impl App {
                         if ui.button(t!("slides.next")).clicked() {
                             self.call("NextPicture", &Args::new().input(&number));
                         }
-                        let count = rt.items.load(Ordering::Relaxed);
+                        let count = rt.items();
                         if count > 0 {
-                            let at = rt.item.load(Ordering::Relaxed) + 1;
+                            let at = rt.item() + 1;
                             ui.label(t!("slides.position", at = at, count = count));
                         }
                     });
@@ -528,10 +532,10 @@ impl App {
                 ui.add(egui::DragValue::new(ms).range(50..=5000).suffix(" ms"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("input_settings.cut")).clicked() {
-                        self.with(|s| s.mix_switch(id, false));
+                        self.with(|s| s.mix_switch(Instant::now(), id, false));
                     }
                     if ui.button(t!("input_settings.fade")).clicked() {
-                        self.with(|s| s.mix_switch(id, true));
+                        self.with(|s| s.mix_switch(Instant::now(), id, true));
                     }
                 });
             }

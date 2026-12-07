@@ -233,7 +233,7 @@ mod tests {
 
     use crate::decode;
     use crate::model::{Input, Kind};
-    use crate::sources::{self, Pipe, ffmpeg};
+    use crate::sources::{self, Pipe};
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
 
@@ -241,7 +241,11 @@ mod tests {
     const H: usize = 360;
 
     fn have_ffmpeg() -> bool {
-        let found = ffmpeg().arg("-version").stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+        let found = crate::ffmpeg::command()
+            .arg("-version")
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
         if !found {
             eprintln!("ignoré : pas de ffmpeg");
         }
@@ -255,7 +259,7 @@ mod tests {
     }
 
     fn run(args: &[&str]) {
-        let out = ffmpeg().args(["-v", "error", "-y"]).args(args).output().unwrap();
+        let out = crate::ffmpeg::command().args(["-v", "error", "-y"]).args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -311,7 +315,7 @@ mod tests {
 
     /// Runs `input` through `vf` (an input's whole chain) and looks at what comes out.
     fn through(input: &[String], vf: &str) -> Seen {
-        let out = ffmpeg()
+        let out = crate::ffmpeg::command()
             .args(input)
             .args(["-an", "-vf", &format!("{vf},idet"), "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"])
             .stdin(Stdio::null())
@@ -462,7 +466,7 @@ mod tests {
         let origin = Origin::File { order: None, fps: look.fps };
         let vf = sources::input_filter(W, H, 25, Pipe::Rgba, Deinterlace::Auto, Some(origin), false);
         assert!(vf.contains("bwdif"), "{vf}");
-        let out = ffmpeg()
+        let out = crate::ffmpeg::command()
             .args(["-v", "error", "-i", clip.to_str().unwrap(), "-an", "-vf", &vf])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
             .stdin(Stdio::null())

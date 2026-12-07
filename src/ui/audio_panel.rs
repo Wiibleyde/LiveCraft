@@ -4,7 +4,6 @@ use super::*;
 use crate::plugins::Owner;
 
 const STRIP: f32 = 92.0;
-const BUSES: [&str; 8] = ["M", "A", "B", "C", "D", "E", "F", "G"];
 
 fn head(ui: &mut egui::Ui, name: &str, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(STRIP, 17.0), Sense::hover());
@@ -31,7 +30,7 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
             vertical_tag(ui, height, t!("audio_panel.outputs"));
             self.master_strip(ui, project, height);
-            for b in 0..7 {
+            for b in 0..BUSES {
                 let used = project.inputs.iter().any(|i| i.audio.buses & (1 << (b + 1)) != 0);
                 if used {
                     self.bus_strip(ui, project, b, height);
@@ -117,7 +116,7 @@ impl App {
         let cfg = &project.buses[b];
         let (mut level, mut muted, mut to_master) = (cfg.level, cfg.muted, cfg.send_to_master);
         let peak = f32::from_bits(self.engine.bus_peaks[b + 1].load(Ordering::Relaxed));
-        let name = format!("Bus {}", BUSES[b + 1]);
+        let name = format!("Bus {}", BUS_LETTERS[b + 1]);
         let mut open_fx = false;
         ui.allocate_ui_with_layout(vec2(STRIP, height), egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.set_width(STRIP);
@@ -213,8 +212,8 @@ impl App {
                     for b in row * 4..row * 4 + 4 {
                         let on = a.buses & (1 << b) != 0;
                         let r = named(
-                            tiny(ui, BUSES[b], on.then_some(GREEN)),
-                            format!("Bus {} {}", BUSES[b], input.name),
+                            tiny(ui, BUS_LETTERS[b], on.then_some(GREEN)),
+                            format!("Bus {} {}", BUS_LETTERS[b], input.name),
                         );
                         if r.clicked() {
                             a.buses ^= 1 << b;

@@ -3,14 +3,16 @@
 //! Several destinations at the same quality share one encode through ffmpeg's
 //! tee muxer, which costs one encoder instead of five.
 
+use crate::clock::AUDIO_RATE;
 use crate::clock::{self, FrameLine, SampleLine};
+use crate::fault::{self, Cause, Fault};
 use crate::frame::Frame;
 use crate::hwenc::{self, Use};
 use crate::model::AudioPick;
 use crate::nv12::{self, Nv12};
+use crate::outsize::Format;
 use crate::platform::end_process_tree;
 use crate::replay::FrameLog;
-use crate::sources::{AUDIO_RATE, ffmpeg};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,6 +56,56 @@ pub struct Spec {
     pub audio: AudioPick,
 }
 
+impl Spec {
+    /// An output made as `made`, at `kbps` and with `audio` at `audio_kbps`,
+    /// asking for no picture quality: a recording sets `quality` on it.
+    pub fn new(
+        label: String,
+        target: Target,
+        codec: &str,
+        made: Format,
+        kbps: u32,
+        audio_kbps: u32,
+        audio: AudioPick,
+    ) -> Self {
+        let Format { w, h, fps, every } = made;
+        Self { label, target, codec: codec.into(), w, h, fps, every, kbps, quality: None, audio_kbps, audio }
+    }
+}
+
+/// Why an encoder did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// ffmpeg could not be started: missing when the system did not find it.
+    Spawn(std::io::Error),
+    /// The local socket its sound goes through could not be opened.
+    Socket(std::io::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                f.write_str(t!("output.ffmpeg_missing"))
+            }
+            Self::Spawn(e) => f.write_str(&t!("output.ffmpeg_not_started", reason = e)),
+            Self::Socket(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<StartError> for String {
+    fn from(e: StartError) -> Self {
+        e.to_string()
+    }
+}
+
+/// A number of its own for each encoder, which the registry finds it by.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A picture on its way to the pipe, in the format the encoder was started for.
 enum Picture {
     Rgba(Arc<Frame>),
@@ -70,6 +122,7 @@ impl Picture {
 }
 
 pub struct Encoder {
+    id: u64,
     video: Option<SyncSender<(u64, Picture)>>,
     /// The pipe takes NV12 and ffmpeg is told so: see `Encoder::start_program`.
     nv12: bool,
@@ -447,47 +500,13 @@ pub fn tee_list(urls: &[String]) -> String {
         .join("|")
 }
 
-/// The line worth showing: ffmpeg ends a failure with a generic one, so the
-/// first line naming the problem beats the last.
-fn is_cause(line: &str) -> bool {
-    // ffmpeg's description of a stream is never the problem, though an NV12
-    // pipe's says "nv12(tv, bt709/unknown/unknown)".
-    if line.trim_start().starts_with("Stream #") {
-        return false;
-    }
-    let l = line.to_lowercase();
-    ["error", "invalid", "unknown", "failed", "refused", "not found", "denied", "unable"]
-        .iter()
-        .any(|w| l.contains(w))
-        && !l.contains("conversion failed")
-}
-
-/// ffmpeg's "Error while opening encoder" only guesses at a cause; the
-/// encoder says the real one on the line before, which may have none of the
-/// words `is_cause` looks for, as with "Driver does not support the required
-/// nvenc API version".
-fn cause_of(line: &str, previous: &str) -> String {
-    if line.to_lowercase().contains("error while opening encoder") && !previous.trim().is_empty() {
-        previous.to_string()
-    } else {
-        line.to_string()
-    }
-}
-
-/// Takes one line of ffmpeg's log into `shown`, the reason to give. A line
-/// naming the fault is the one to show, with the line before it where ffmpeg
-/// only guesses (`cause_of`), in the hardware case (`encoder_fault`) as well.
-fn read_line(line: &str, previous: &str, encoder_fault: bool, found: &mut bool, shown: &mut String) {
-    if encoder_fault || (is_cause(line) && !*found) {
-        *found = true;
-        *shown = cause_of(line, previous);
-    } else if !*found {
-        *shown = line.to_string();
-    }
-}
-
 impl Encoder {
-    pub fn start(s: Spec) -> Result<Self, String> {
+    /// The number the registry finds this encoder by.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn start(s: Spec) -> Result<Self, StartError> {
         Self::start_as(s, false)
     }
 
@@ -498,18 +517,18 @@ impl Encoder {
     /// ffmpeg onto the picture loop. Decided once, as the encoder starts, and
     /// told to ffmpeg then. Not for editing profiles, which convert in their
     /// own way, nor for sizes the card cannot pack.
-    pub fn start_program(s: Spec, on_card: bool) -> Result<Self, String> {
+    pub fn start_program(s: Spec, on_card: bool) -> Result<Self, StartError> {
         let nv12 = on_card && !is_editing(&s.codec) && nv12::fits(s.w, s.h);
         Self::start_as(s, nv12)
     }
 
-    fn start_as(mut s: Spec, nv12: bool) -> Result<Self, String> {
+    fn start_as(mut s: Spec, nv12: bool) -> Result<Self, StartError> {
         // "Automatic" becomes the card's encoder or libx264 here, once, so
         // that everything below, and what is shown, names the one that runs.
         s.codec = hwenc::resolve(&s.codec);
         let retry = hwenc::is_hardware(&s.codec).then(|| s.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Socket)?;
+        let port = listener.local_addr().map_err(StartError::Socket)?.port();
         let tracks = s.audio.count.max(1) as usize;
         let channels = tracks * 2;
         // Sound is opened first: ffmpeg reads an input before opening the next,
@@ -517,9 +536,9 @@ impl Encoder {
         // format is all given here, so it is not probed: analysing it, ffmpeg
         // read 4 s of live sound before the first picture, and every output
         // began with that long a stall.
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-y", "-probesize", "32"])
-            .args(["-f", "s16le", "-ar", "48000", "-ac", &channels.to_string(), "-i"])
+            .args(["-f", "s16le", "-ar", &AUDIO_RATE.to_string(), "-ac", &channels.to_string(), "-i"])
             .arg(format!("tcp://127.0.0.1:{port}"))
             .args(["-f", "rawvideo", "-pix_fmt", if nv12 { "nv12" } else { "rgba" }]);
         // Made as BT.709 on the card: said so, so that the conversion to
@@ -561,7 +580,7 @@ impl Encoder {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|_| t!("output.ffmpeg_missing").to_string())?;
+            .map_err(StartError::Spawn)?;
 
         let failed = Arc::new(AtomicBool::new(false));
         let log = Arc::new(Mutex::new(String::new()));
@@ -573,18 +592,18 @@ impl Encoder {
                 (log.clone(), warning.clone(), hardware_fault.clone(), log_done.clone());
             let hardware = retry.is_some();
             thread::spawn(move || {
-                let mut found_cause = false;
-                let mut previous = String::new();
+                let mut cause = Cause::default();
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
-                    // The first line that names the fault is the one to show.
-                    let encoder_fault =
-                        hardware && hwenc::is_encoder_fault(&line) && !fault.swap(true, Ordering::Relaxed);
                     // One tee destination dropping out leaves the others running.
                     if line.contains("Slave") && line.to_lowercase().contains("fail") {
                         *warn.lock().unwrap() = Some(t!("output.destination_not_responding").to_string());
                     }
-                    read_line(&line, &previous, encoder_fault, &mut found_cause, &mut sink.lock().unwrap());
-                    previous = line;
+                    if cause.read(line, hardware) {
+                        fault.store(true, Ordering::Relaxed);
+                    }
+                    let mut shown = sink.lock().unwrap();
+                    shown.clear();
+                    shown.push_str(cause.shown());
                 }
                 done.store(true, Ordering::Release);
             });
@@ -698,7 +717,12 @@ impl Encoder {
         let lost = audio_dropped.clone();
         let ready = connected.clone();
         let sound = thread::spawn(move || {
-            let _ = listener.set_nonblocking(true);
+            // Not waiting for room on the socket would leave the accept below
+            // blocked for good, or the writes spinning: the output fails instead.
+            if listener.set_nonblocking(true).is_err() {
+                fail.store(true, Ordering::Relaxed);
+                return None;
+            }
             let deadline = Instant::now() + Duration::from_secs(15);
             let mut sock = loop {
                 match listener.accept() {
@@ -712,7 +736,10 @@ impl Encoder {
                     }
                 }
             };
-            let _ = sock.set_nonblocking(false);
+            if sock.set_nonblocking(false).is_err() {
+                fail.store(true, Ordering::Relaxed);
+                return None;
+            }
             ready.store(clock::now(), Ordering::Release);
             // Sound waits for the first picture to say where the file starts,
             // keeping what comes meanwhile: the sound before that is not
@@ -765,6 +792,7 @@ impl Encoder {
         });
 
         Ok(Self {
+            id: next_id(),
             video: Some(vtx),
             nv12,
             spare: Mutex::default(),
@@ -957,7 +985,7 @@ impl Encoder {
         // Already clear either way: nothing later would change the verdict,
         // and a stream waiting on it would reconnect that much later.
         let said = self.hardware_fault.load(Ordering::Relaxed);
-        if said || hwenc::blames_destination(&self.log.lock().unwrap()) {
+        if said || fault::classify(&self.log.lock().unwrap()).fault == Fault::Destination {
             return true;
         }
         let mut seen = self.failed_seen.lock().unwrap();
@@ -983,7 +1011,8 @@ impl Encoder {
         let early = self.began_at.elapsed() < FALLBACK_WINDOW;
         // An early end that blames neither the encoder nor the destination is
         // taken for the encoder: it did not get as far as saying what failed.
-        let fault = self.hardware_fault.load(Ordering::Relaxed) || !hwenc::blames_destination(&reason);
+        let fault = self.hardware_fault.load(Ordering::Relaxed)
+            || fault::classify(&reason).fault != Fault::Destination;
         if !early || !fault {
             return None;
         }
@@ -1074,18 +1103,6 @@ pub(crate) fn never_ending() -> Encoder {
 pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn a_streams_description_is_never_the_cause_shown() {
-        let nv12 =
-            "  Stream #1:0: Video: rawvideo (NV12 / 0x3231564E), nv12(tv, bt709/unknown/unknown), 1920x1080";
-        assert!(!is_cause(nv12));
-        assert!(is_cause(
-            "[aost#0:1/aac @ 0] Error submitting a packet to the muxer: Error number -10054 occurred"
-        ));
-        assert!(is_cause("[vost#0:0 @ 0] Unknown encoder 'nothing_nvenc'"));
-        assert!(!is_cause("Conversion failed!"));
-    }
-
     /// The tests that start a real encoder skip without ffmpeg, as on the CI runners.
     fn have_ffmpeg() -> bool {
         let found = std::process::Command::new(crate::ffmpeg::program("ffmpeg"))
@@ -1098,31 +1115,6 @@ pub(crate) mod tests {
             eprintln!("ignoré : pas de ffmpeg");
         }
         found
-    }
-
-    #[test]
-    fn an_encoder_that_will_not_open_is_explained_by_the_line_before() {
-        let generic = "[vost#0:0/h264_nvenc @ 0x1] [enc:h264_nvenc @ 0x2] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.";
-        let real = "[h264_nvenc @ 0x2] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0";
-        assert_eq!(cause_of(generic, real), real);
-        assert_eq!(cause_of(generic, ""), generic, "nothing better to show");
-        let plain = "[out#0/mp4 @ 0x3] Error opening output C:/rec/x.mp4: Permission denied";
-        assert_eq!(cause_of(plain, "anything"), plain);
-    }
-
-    #[test]
-    fn a_card_encoder_that_will_not_open_shows_the_drivers_reason() {
-        let driver = "[h264_nvenc @ 0x2] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0";
-        let generic = "[vost#0:0/h264_nvenc @ 0x1] [enc:h264_nvenc @ 0x2] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.";
-        assert!(!hwenc::is_encoder_fault(driver), "the driver's line is not recognised on its own");
-        assert!(hwenc::is_encoder_fault(generic));
-        let (mut shown, mut found, mut previous) = (String::new(), false, String::new());
-        for line in [driver, generic] {
-            let fault = hwenc::is_encoder_fault(line);
-            read_line(line, &previous, fault, &mut found, &mut shown);
-            previous = line.to_string();
-        }
-        assert_eq!(shown, driver);
     }
 
     #[test]
@@ -1317,7 +1309,7 @@ pub(crate) mod tests {
             audio_kbps: 160,
             audio: AudioPick::MASTER,
         };
-        let mut cmd = crate::sources::ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=50:d=2"]);
         add_quality(&mut cmd, &spec, false);
         let done = cmd.arg(&out).output().expect("ffmpeg starts");
@@ -1567,12 +1559,6 @@ pub(crate) mod tests {
         assert_eq!(args.matches("-map").count(), 2);
     }
 
-    #[test]
-    fn the_cause_beats_the_closing_line() {
-        assert!(is_cause("Connection to tcp://x failed: Connection refused"));
-        assert!(!is_cause("Conversion failed!"));
-    }
-
     /// An encoder of 1080p at 30 fps around `child` in place of ffmpeg, whose
     /// picture writer hands its pipe back after `busy`, `behind` pictures
     /// short of ten seconds of sound.
@@ -1591,6 +1577,7 @@ pub(crate) mod tests {
         });
         let sound = thread::spawn(move || Some(SoundTail { sock, samples: 480_000 }));
         Encoder {
+            id: next_id(),
             video: None,
             nv12: false,
             spare: Mutex::default(),

@@ -14,7 +14,6 @@ use crate::sources::{ReplayClip, ReplayPlay};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -276,7 +275,7 @@ impl Engine {
             let opened = Encoder::start(Spec {
                 label: t!("replay.encoder_label", name = &input.name),
                 target: Target::Growing(path.clone()),
-                codec: "libx264".into(),
+                codec: crate::hwenc::SOFTWARE.into(),
                 w,
                 h,
                 fps,
@@ -290,7 +289,7 @@ impl Engine {
                 Ok(e) => e,
                 Err(e) => {
                     finish_cameras(cams);
-                    return Err(e);
+                    return Err(e.into());
                 }
             };
             cams.push(Camera { input: input.id, name: input.name, path, encoder });
@@ -360,8 +359,7 @@ impl Engine {
             (r.clip_of(index)?, r.input?)
         };
         let rt = self.rt(input)?;
-        rt.playing.store(true, Ordering::Relaxed);
-        *rt.replay.lock().unwrap() = Some(play);
+        rt.play_replay(play);
         Some(input)
     }
 }

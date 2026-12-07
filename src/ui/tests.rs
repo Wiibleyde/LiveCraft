@@ -1226,7 +1226,7 @@ fn second_window(tag: &str) -> (Harness<'static, App>, instance::First, std::pat
     let session = dir.join("session.json");
     let mut theirs = small_project();
     theirs.inputs.iter_mut().find(|i| i.id == 1).unwrap().name = "Caméra de l'autre".into();
-    saved(theirs).store(&session);
+    saved(theirs).store(&session).unwrap();
 
     let mut h = desk(small_project());
     h.state_mut().session_file = Some(session.clone());
@@ -1352,7 +1352,7 @@ fn turning_off_the_card_moves_running_streams_to_software_only() {
     p.inputs.push(Input::new(40, "Flux", Kind::Network { url, buffer_ms: 0 }));
     let mut h = desk(p);
     let engine = h.state().engine.clone();
-    let on_card = |e: &Engine| e.rt(40).unwrap().hardware.load(Ordering::Relaxed);
+    let on_card = |e: &Engine| e.rt(40).unwrap().hardware();
     let deadline = Instant::now() + LIMIT;
     while !on_card(&engine) {
         assert!(Instant::now() < deadline, "a stream starts on the card");
@@ -1467,7 +1467,7 @@ fn a_video_delay_is_added_from_the_menu_and_shows_its_source() {
 /// files is left to the end-to-end run.
 #[test]
 fn every_named_function_is_known_and_leaves_the_desk_working() {
-    use crate::functions::NAMES;
+    use crate::functions::Function;
     let h = desk(small_project());
     let engine = h.state().engine.clone();
     let writes = [
@@ -1479,7 +1479,7 @@ fn every_named_function_is_known_and_leaves_the_desk_working() {
         "StartNetOutput",
         "StartStopNetOutput",
     ];
-    for name in NAMES.iter().filter(|n| !writes.contains(n) && **n != "RemoveInput") {
+    for (name, _) in Function::NAMED.iter().filter(|(n, _)| !writes.contains(n) && *n != "RemoveInput") {
         for value in ["1", "50", "A", ""] {
             let a = Args::new().input("2").value(value);
             if let Err(e) = engine.call(name, &a) {
@@ -1529,11 +1529,11 @@ fn a_presentation_is_added_and_its_card_buttons_turn_the_slides() {
         let f = rt.latest()?;
         let at = (f.h / 2 * f.w + f.w / 2) * 4;
         let near = f.data[at..at + 3].iter().zip(COLOURS[want]).all(|(a, b)| a.abs_diff(b) < 12);
-        Some(near && rt.item.load(Ordering::Relaxed) as usize == want)
+        Some(near && rt.item() as usize == want)
     };
     let until = |h: &mut Harness<'static, App>, what: &str, secs: u64, want: usize| {
         let deadline = Instant::now() + Duration::from_secs(secs);
-        while on_screen(want) != Some(true) || rt.items.load(Ordering::Relaxed) != 3 {
+        while on_screen(want) != Some(true) || rt.items() != 3 {
             let failed = rt.status().filter(|s| s.contains("illisible") || s.contains("arrêté"));
             assert!(failed.is_none(), "{what} : {failed:?}");
             assert!(Instant::now() < deadline, "{what} : {:?}", rt.status());
@@ -1636,12 +1636,8 @@ fn a_dropped_dvd_folder_plays_and_steps_through_chapters() {
     assert_eq!(input.kind, Kind::Dvd { path: disc.clone(), title: 1 }, "the disc, not the VIDEO_TS folder");
     assert_eq!(input.name, "disque");
     let rt = h.state().engine.rt(input.id).unwrap();
-    until(&mut h, "trois chapitres en rouge", || {
-        rt.items.load(Ordering::Relaxed) == 3 && near(centre(&rt), RED)
-    });
-    let on = |rt: &crate::sources::InputRt, n: u64, colour| {
-        rt.item.load(Ordering::Relaxed) == n && near(centre(rt), colour)
-    };
+    until(&mut h, "trois chapitres en rouge", || rt.items() == 3 && near(centre(&rt), RED));
+    let on = |rt: &crate::sources::InputRt, n: u64, colour| rt.item() == n && near(centre(rt), colour);
     click(&mut h, "Chapitre suivant disque");
     until(&mut h, "chapitre 2 en vert", || on(&rt, 1, GREEN));
     click(&mut h, "Chapitre précédent disque");
@@ -2012,4 +2008,55 @@ fn the_deinterlace_choice_is_picked_saved_and_reaches_the_source() {
         "no deinterlace picker on a source that cannot use it"
     );
     end(h);
+}
+
+/// The reported bug: an autosave that could not write said nothing, and the
+/// person believed their desk was kept.
+#[test]
+fn an_autosave_that_cannot_write_says_so() {
+    let dir = std::env::temp_dir().join(format!("livecraft-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file where the session's folder should be: nothing can be written under it.
+    let blocker = dir.join("not-a-folder");
+    std::fs::write(&blocker, b"").unwrap();
+    let session = blocker.join("session.json");
+    assert!(saved(small_project()).store(&session).is_err());
+
+    let mut h = desk(small_project());
+    h.state_mut().session_file = Some(session);
+    h.state_mut().last_autosave = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        wait(&mut h, 20);
+        let said = h.state().message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        if said.starts_with("La session n'a pas pu être enregistrée") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the failed autosave was never shown: {said:?}");
+    }
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session that can be neither read nor set aside is left alone, so that
+/// the next autosave does not overwrite what could still be recovered.
+#[test]
+fn an_unreadable_session_that_cannot_be_set_aside_is_not_saved_over() {
+    let dir = std::env::temp_dir().join(format!("livecraft-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let session = dir.join("session.json");
+    // The place it would be set aside holds a folder that is not empty.
+    std::fs::create_dir_all(session.with_extension("illisible.json").join("x")).unwrap();
+    std::fs::write(&session, b"{ damaged").unwrap();
+    let (_, kept) = Saved::load_from(&session);
+    assert!(kept, "the window is told to leave it alone");
+    assert_eq!(std::fs::read(&session).unwrap(), b"{ damaged");
+
+    let mut h = desk(small_project());
+    h.state_mut().session_file = Some(session.clone());
+    h.state_mut().keep_off_unreadable_session();
+    assert!(h.state().not_saving && h.state().session_file.is_none());
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
 }

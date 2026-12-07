@@ -10,9 +10,9 @@
 
 use crate::audio::FRAMES;
 use crate::clap::{self, Library, Param, Plugin, PluginInfo, Processor, Requests};
+use crate::clock::AUDIO_RATE;
 use crate::engine::Engine;
 use crate::model::{PluginSlot, Project};
-use crate::sources::AUDIO_RATE;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use std::collections::HashMap;
@@ -255,11 +255,7 @@ fn describe_apart(file: &Path) -> Result<Vec<PluginInfo>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = Process::new(exe);
     cmd.arg("--scan-clap").arg(file).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    crate::platform::prepare_child(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut stdout = child.stdout.take().ok_or(t!("plugins.no_output"))?;
     let (sender, answer) = std::sync::mpsc::channel();
@@ -274,7 +270,7 @@ fn describe_apart(file: &Path) -> Result<Vec<PluginInfo>, String> {
             break status;
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
+            crate::platform::end_process_tree(&mut child);
             let _ = child.wait();
             return Err(t!("plugins.no_answer").into());
         }

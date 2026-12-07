@@ -117,9 +117,9 @@ impl App {
         let id = input.id;
         match input.click {
             ClickAction::Preview => self.with(|s| s.set_preview(id)),
-            ClickAction::QuickPlay => self.with(|s| s.quick_play(id)),
+            ClickAction::QuickPlay => self.with(|s| s.quick_play(Instant::now(), id)),
             ClickAction::Cut => self.with(|s| s.cut_to(id)),
-            ClickAction::Overlay(n) => self.with(|s| s.toggle_overlay(n, id)),
+            ClickAction::Overlay(n) => self.with(|s| s.toggle_overlay(Instant::now(), n, id)),
         }
     }
 
@@ -269,15 +269,11 @@ impl App {
             Color32::WHITE,
         );
         let x = named(x, t!("inputs.close_named", name = input.name));
-        if x.on_hover_text(t!("inputs.close_tip")).clicked() {
-            if self.with(|s| s.padlock) {
-                self.say(t!("inputs.locked_close"));
-            } else {
-                self.engine.close_input(id);
-                self.thumbs.remove(&id);
-                if self.editing == Some(id) {
-                    self.editing = None;
-                }
+        if x.on_hover_text(t!("inputs.close_tip")).clicked() && !self.padlocked(bars::Guarded::CloseInput) {
+            self.engine.close_input(id);
+            self.thumbs.remove(&id);
+            if self.editing == Some(id) {
+                self.editing = None;
             }
         }
         if self.basic {
@@ -330,11 +326,12 @@ impl App {
         if let (true, Some(rt)) = (input.kind.has_timeline(), &rt) {
             let playing = rt.is_playing();
             let icon = if playing { Icon::Pause } else { Icon::Play };
+            let number = self.input_number(project, id);
             if icon_button(&mut top, icon, None).clicked() {
-                rt.playing.store(!playing, Ordering::Relaxed);
+                self.call("PlayPause", &Args::new().input(&number));
             }
             if icon_button(&mut top, Icon::Restart, None).clicked() {
-                rt.seek_ms.store(0, Ordering::Relaxed);
+                self.call("Restart", &Args::new().input(&number));
             }
         }
         // Slides and chapters step through the same items; the card calls the named
@@ -366,10 +363,10 @@ impl App {
             if back.on_hover_text(previous_tip).clicked() {
                 self.call(previous, &Args::new().input(&number));
             }
-            let count = rt.items.load(Ordering::Relaxed);
+            let count = rt.items();
             let at = match count {
                 0 => "…".to_string(),
-                n => format!("{}/{n}", rt.item.load(Ordering::Relaxed) + 1),
+                n => format!("{}/{n}", rt.item() + 1),
             };
             top.label(RichText::new(at).size(10.5).color(TEXT));
             let on = named(icon_button(&mut top, Icon::Step(true), None), next_name);
@@ -386,7 +383,7 @@ impl App {
             let r = tiny(&mut bottom, &format!("{}", slot + 1), on);
             let r = named(r, t!("inputs.overlay_named", n = slot + 1, name = input.name));
             if r.on_hover_text(t!("inputs.overlay_tip", n = slot + 1)).clicked() {
-                self.with(|s| s.toggle_overlay(slot, id));
+                self.with(|s| s.toggle_overlay(Instant::now(), slot, id));
             }
         }
         bottom.add_space(4.0);
@@ -422,12 +419,12 @@ impl App {
     pub(super) fn run_go(&mut self, input: &Input) {
         let id = input.id;
         match &input.go {
-            GoAction::QuickPlay => self.with(|s| s.quick_play(id)),
+            GoAction::QuickPlay => self.with(|s| s.quick_play(Instant::now(), id)),
             GoAction::Transition(n) => {
                 let n = *n;
                 self.with(|s| {
                     s.set_preview(id);
-                    s.auto(n);
+                    s.auto(Instant::now(), n);
                 });
             }
             GoAction::Shortcut { function, value } => {
@@ -507,16 +504,7 @@ impl App {
                         (t!("inputs.countdown_reset"), "StopCountdown"),
                     ] {
                         if ui.button(label).clicked() {
-                            if let Some(rt) = self.engine.rt(id) {
-                                match f {
-                                    "StartCountdown" => rt.playing.store(true, Ordering::Relaxed),
-                                    "PauseCountdown" => rt.playing.store(false, Ordering::Relaxed),
-                                    _ => {
-                                        rt.playing.store(false, Ordering::Relaxed);
-                                        rt.seek_ms.store(0, Ordering::Relaxed);
-                                    }
-                                }
-                            }
+                            self.call(f, &Args::new().input(&input.key_id()));
                             ui.close();
                         }
                     }
@@ -539,7 +527,7 @@ impl App {
             }
             Kind::Photos { .. } | Kind::List { .. } | Kind::PowerPoint { .. } => {
                 let slides = matches!(input.kind, Kind::PowerPoint { .. });
-                let count = self.engine.rt(id).map_or(0, |r| r.items.load(Ordering::Relaxed));
+                let count = self.engine.rt(id).map_or(0, |r| r.items());
                 for n in 0..count.min(30) {
                     let label = if slides {
                         t!("inputs.menu_slide", n = n + 1)
@@ -547,25 +535,38 @@ impl App {
                         t!("inputs.menu_item", n = n + 1)
                     };
                     if ui.button(label).clicked() {
-                        if let Some(rt) = self.engine.rt(id) {
-                            rt.select.store(n as i64, Ordering::Relaxed);
-                        }
+                        self.select_item(&input.key_id(), n);
                         ui.close();
                     }
                 }
             }
             Kind::Dvd { .. } => {
-                let chapters = self.engine.rt(id).map_or(Vec::new(), |r| r.chapters.lock().unwrap().clone());
+                let chapters = self.engine.rt(id).map_or(Vec::new(), |r| r.chapters());
                 for (n, start) in chapters.iter().enumerate().take(99) {
                     if ui.button(t!("inputs.dvd_menu_chapter", n = n + 1, start = clock(*start))).clicked() {
-                        if let Some(rt) = self.engine.rt(id) {
-                            rt.select.store(n as i64, Ordering::Relaxed);
-                        }
+                        self.select_item(&input.key_id(), n as u64);
                         ui.close();
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Jumps to item `n` (from 0) of a list, photos, slides or a DVD's
+    /// chapters, as `SelectIndex` does for a remote.
+    pub(super) fn select_item(&mut self, input: &str, n: u64) {
+        self.call("SelectIndex", &Args::new().input(input).value(&(n + 1).to_string()));
+    }
+
+    /// Does what was clicked in `video_controls`, as a remote would.
+    pub(super) fn video_click(&mut self, input: &str, click: Option<VideoClick>) {
+        let args = Args::new().input(input);
+        match click {
+            Some(VideoClick::Restart) => self.call("Restart", &args),
+            Some(VideoClick::PlayPause) => self.call("PlayPause", &args),
+            Some(VideoClick::Seek(ms)) => self.call("SetPosition", &args.value(&ms.to_string())),
+            None => {}
         }
     }
 

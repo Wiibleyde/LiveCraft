@@ -46,7 +46,7 @@ impl Lang {
 
     /// The language the computer speaks, or French, the language LiveCraft was written in.
     pub fn system() -> Lang {
-        system_code().as_deref().and_then(Lang::from_code).unwrap_or(Lang::Fr)
+        crate::platform::system_language().as_deref().and_then(Lang::from_code).unwrap_or(Lang::Fr)
     }
 
     /// Its own name in its own words, so that someone lost in a language they do not
@@ -61,23 +61,6 @@ impl Lang {
             Lang::En => include_str!("../locales/en.txt"),
         }
     }
-}
-
-#[cfg(windows)]
-fn system_code() -> Option<String> {
-    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-    // The low bits of a language identifier name the language, the high ones its region.
-    let primary = unsafe { GetUserDefaultUILanguage() } & 0x3ff;
-    match primary {
-        0x0c => Some("fr".into()),
-        0x09 => Some("en".into()),
-        _ => None,
-    }
-}
-
-#[cfg(not(windows))]
-fn system_code() -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty())
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(Lang::Fr as u8);

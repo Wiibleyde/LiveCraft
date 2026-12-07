@@ -3,7 +3,8 @@
 //! loaded at run time from beside the program or from the PATH.
 
 use crate::frame::Frame;
-use crate::netvideo::{self, Alpha, Got, Library, Order, Picture, Sound};
+use crate::netvideo::{self, Alpha, Got, Order, Picture, Sound};
+use crate::platform::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::null_mut;
 use std::sync::LazyLock;
@@ -270,7 +271,7 @@ impl netvideo::Sender for Sender {
         let samples = stereo.len() / 2;
         netvideo::to_planar(stereo, &mut self.planar);
         let mut frame = self.frame(FRAME_AUDIO, FPA1);
-        frame.sample_rate = crate::sources::AUDIO_RATE as i32;
+        frame.sample_rate = crate::clock::AUDIO_RATE as i32;
         frame.channels = 2;
         frame.samples = samples as i32;
         frame.data = self.planar.as_mut_ptr() as *mut c_void;

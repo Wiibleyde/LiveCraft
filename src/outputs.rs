@@ -3,12 +3,15 @@
 //! what it had opened; a stop never makes the window wait.
 
 use crate::engine::{Compositor, Engine};
+use crate::frame::Frame;
 use crate::model::*;
-use crate::netvideo::{Net, NetOut};
-use crate::output::{Encoder, Spec, Target};
+use crate::net_out::NetOut;
+use crate::netvideo::Net;
+use crate::nv12::Nv12;
+use crate::output::{Encoder, Spec, StartError, Target};
 use crate::outsize::{self, Format};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +43,42 @@ fn finish_later(list: Vec<Encoder>, patience: Duration) {
 /// sound. Longer means a loop is stuck, and its end is padded.
 const END_WAIT: Duration = Duration::from_secs(1);
 
+/// How long ffmpeg is given to finish a file stopped by hand, or by closing
+/// the program: killed while it writes the end, an mp4 does not play.
+const FILE_STOP: Duration = Duration::from_secs(15);
+
+/// How long ffmpeg is given to finish a stream stopped by hand, or a file
+/// just started and closed again because another output could not start.
+const BRIEF_STOP: Duration = Duration::from_secs(5);
+
+/// How long ffmpeg is given to finish SRT, or a stream just started and
+/// closed again: nothing in them is worth waiting for.
+const SHORT_STOP: Duration = Duration::from_secs(3);
+
+/// How long ffmpeg is given to finish an output that failed: it has exited,
+/// or is about to.
+const FAILED_STOP: Duration = Duration::from_secs(2);
+
+/// Starts one encoder for each of `items`, or none: when one cannot start,
+/// those already started are finished again, given `patience`.
+fn start_each<T, K>(
+    items: impl IntoIterator<Item = T>,
+    patience: Duration,
+    mut start: impl FnMut(T) -> Result<(K, Encoder), String>,
+) -> Result<Vec<(K, Encoder)>, String> {
+    let mut started = Vec::new();
+    for item in items {
+        match start(item) {
+            Ok(one) => started.push(one),
+            Err(e) => {
+                finish_later(started.into_iter().map(|(_, e)| e).collect(), patience);
+                return Err(e);
+            }
+        }
+    }
+    Ok(started)
+}
+
 /// A recording stopped, which the loops keep feeding until its picture and
 /// its sound reach where it ends.
 pub(crate) struct Ending {
@@ -53,9 +92,6 @@ pub(crate) struct Ending {
 /// Recordings being ended, and those being finished. Streams are not ended
 /// this way: their last pictures do not matter, and a publisher kept a moment
 /// longer would make a quick restart to the same key fail.
-///
-/// Locked before the lists recordings are taken from, so that the loops,
-/// which visit it after them, find each recording in one or the other.
 #[derive(Default)]
 pub(crate) struct Endings {
     pub(crate) list: Vec<Ending>,
@@ -78,6 +114,219 @@ impl Endings {
     fn finish(&mut self, list: Vec<Encoder>, patience: Duration) {
         self.finishing.retain(|job| !job.is_finished());
         self.finishing.extend(finish_all(list, patience));
+    }
+}
+
+/// The lists of running encoders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum List {
+    Recorders,
+    Streamers,
+    Multi,
+    Srt,
+}
+
+impl List {
+    const ALL: [List; 4] = [List::Recorders, List::Streamers, List::Multi, List::Srt];
+
+    /// The word the remote control API gives an output of this list.
+    pub(crate) fn api_name(self) -> &'static str {
+        match self {
+            List::Recorders => "recording",
+            List::Streamers => "streaming",
+            List::Multi => "multiCorder",
+            List::Srt => "srt",
+        }
+    }
+}
+
+/// The picture an encoder is fed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Feed {
+    /// The program, at the encoder's own size.
+    Program,
+    /// An input's picture, as a recording per input takes it.
+    Input(u64),
+    /// What a screen route shows, as SRT sends it.
+    Route(Route),
+}
+
+/// One running encoder and what it is fed.
+pub(crate) struct Entry {
+    pub(crate) feed: Feed,
+    pub(crate) encoder: Encoder,
+}
+
+/// An encoder taken out of its list after it failed, whose end a thread of
+/// its own looks into (`after_failure`): its list still counts it meanwhile,
+/// and a replacement goes back at its place.
+struct Pending {
+    list: List,
+    at: usize,
+}
+
+/// What an encoder due a picture this tick is fed, taken from the lists in
+/// one go (`Outputs::due`): the picture follows the encoder by its number, so
+/// a list that changes meanwhile cannot send it to another one.
+pub(crate) struct Due {
+    pub(crate) id: u64,
+    pub(crate) feed: Feed,
+    pub(crate) size: (usize, usize),
+    pub(crate) nv12: bool,
+}
+
+/// A picture made for one encoder, handed over by `Outputs::hand_over`.
+pub(crate) enum Made {
+    Rgba(Arc<Frame>),
+    Nv12(Arc<Nv12>),
+}
+
+/// What the statistics show of one running encoder.
+pub(crate) struct Stat {
+    pub(crate) list: List,
+    pub(crate) label: String,
+    pub(crate) codec: String,
+    pub(crate) sent: u64,
+    pub(crate) dropped: u64,
+}
+
+/// The running encoders, by list, and the recordings being ended.
+#[derive(Default)]
+pub(crate) struct Lists {
+    running: [Vec<Entry>; 4],
+    pub(crate) ending: Endings,
+    pending: Vec<Pending>,
+}
+
+impl Lists {
+    /// The encoders running in `list`, in order.
+    pub(crate) fn encoders(&self, list: List) -> impl Iterator<Item = &Encoder> {
+        self.running[list as usize].iter().map(|e| &e.encoder)
+    }
+
+    fn entries(&mut self, list: List) -> &mut Vec<Entry> {
+        &mut self.running[list as usize]
+    }
+
+    /// Whether `list` has an output running, one being looked into included.
+    fn runs(&self, list: List) -> bool {
+        !self.running[list as usize].is_empty() || self.pending.iter().any(|p| p.list == list)
+    }
+
+    /// Everything in `list`, which is then empty: a restart under way for
+    /// it is not put back.
+    fn take(&mut self, list: List) -> Vec<Entry> {
+        self.pending.retain(|p| p.list != list);
+        std::mem::take(self.entries(list))
+    }
+
+    /// Every encoder the loops feed, those being ended included.
+    fn fed(&self) -> impl Iterator<Item = (Feed, &Encoder)> {
+        let running = self.running.iter().flatten().map(|e| (e.feed, &e.encoder));
+        let ending =
+            self.ending.list.iter().map(|e| (e.input.map_or(Feed::Program, Feed::Input), &e.encoder));
+        running.chain(ending)
+    }
+}
+
+/// Every running encoder, in one place behind one lock: whatever reads or
+/// feeds them goes through here.
+///
+/// Lock order: `state` comes before this, and before `stream_wish`. Code
+/// holding `state` may ask whether something records or streams, so `state`
+/// is never taken while this is held; nor is anything else but an encoder's
+/// own locks, apart from `stream_wish`, which comes after this.
+#[derive(Default)]
+pub(crate) struct Outputs(Mutex<Lists>);
+
+impl Outputs {
+    fn lock(&self) -> MutexGuard<'_, Lists> {
+        self.0.lock().unwrap()
+    }
+
+    /// Reads the lists, holding them for `f` alone.
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&Lists) -> R) -> R {
+        f(&self.lock())
+    }
+
+    /// Adds an encoder to `list`, as the starts do, for tests.
+    #[cfg(test)]
+    pub(crate) fn add(&self, list: List, feed: Feed, encoder: Encoder) {
+        self.lock().entries(list).push(Entry { feed, encoder });
+    }
+
+    /// Visits every encoder the loops feed, those being ended included.
+    pub(crate) fn for_each_fed(&self, mut visit: impl FnMut(&Encoder)) {
+        self.lock().fed().for_each(|(_, e)| visit(e));
+    }
+
+    /// The sizes the recordings and streams take the program as NV12 at, each
+    /// once however many outputs are of it. One still ending counts: it is
+    /// fed until its end, and the choice of NV12 was made when it started.
+    pub(crate) fn nv12_sizes(&self) -> Vec<(usize, usize)> {
+        let mut sizes = Vec::new();
+        for (_, enc) in self.lock().fed().filter(|(feed, e)| *feed == Feed::Program && e.takes_nv12()) {
+            if !sizes.contains(&enc.size()) {
+                sizes.push(enc.size());
+            }
+        }
+        sizes
+    }
+
+    /// The encoders due a picture this tick, in `into`. Each is asked once a
+    /// picture the project makes: see `Encoder::due`.
+    pub(crate) fn due(&self, into: &mut Vec<Due>) {
+        into.clear();
+        let lists = self.lock();
+        for (feed, e) in lists.fed().filter(|(_, e)| e.due()) {
+            into.push(Due { id: e.id(), feed, size: e.size(), nv12: e.takes_nv12() });
+        }
+    }
+
+    /// Hands each picture of `made` to the encoder it was made for, if it
+    /// still runs, and empties `made`.
+    pub(crate) fn hand_over(&self, made: &mut Vec<(u64, Made)>, at: u64) {
+        let lists = self.lock();
+        for (id, picture) in made.drain(..) {
+            let Some((_, enc)) = lists.fed().find(|(_, e)| e.id() == id) else { continue };
+            match picture {
+                Made::Nv12(n) => enc.push_nv12(n, at),
+                Made::Rgba(f) => enc.push_video(f, at),
+            }
+        }
+    }
+
+    /// What the outputs show besides the program, as routes: the input a
+    /// recording per input or an ending one records, and what SRT sends.
+    pub(crate) fn watched(&self, mut visit: impl FnMut(&Route)) {
+        for (feed, _) in self.lock().fed() {
+            match feed {
+                Feed::Input(id) => visit(&Route::Input(id)),
+                Feed::Route(r) => visit(&r),
+                Feed::Program => {}
+            }
+        }
+    }
+
+    /// What the statistics show of each running encoder, list by list.
+    pub(crate) fn stats(&self) -> Vec<Stat> {
+        let lists = self.lock();
+        List::ALL
+            .iter()
+            .flat_map(|&list| lists.encoders(list).map(move |e| (list, e)))
+            .map(|(list, e)| Stat {
+                list,
+                label: e.label.clone(),
+                codec: e.codec.clone(),
+                sent: e.sent.load(Ordering::Relaxed),
+                dropped: e.dropped.load(Ordering::Relaxed),
+            })
+            .collect()
+    }
+
+    /// Whether `list` has an output running.
+    pub(crate) fn runs(&self, list: List) -> bool {
+        self.lock().runs(list)
     }
 }
 
@@ -248,44 +497,6 @@ impl StreamWish {
     }
 }
 
-/// Whether a stream error is one that waiting cannot heal: an address that
-/// cannot be used, a server that refused the key or the user, a missing
-/// encoder. Anything else, as a refused, reset or timed-out connection, is
-/// taken for the network and retried.
-pub(crate) fn cannot_heal(error: &str) -> bool {
-    let e = error.to_lowercase();
-    const NETWORK: [&str; 11] = [
-        "connection refused",
-        "connection reset",
-        "connection timed out",
-        "timed out",
-        "broken pipe",
-        "unreachable",
-        "end of file",
-        "i/o error",
-        "server returned 408",
-        "server returned 429",
-        "-138",
-    ];
-    const PERMANENT: [&str; 14] = [
-        "protocol not found",
-        "unable to parse",
-        "invalid argument",
-        "invalid url",
-        "invalid address",
-        "no such file",
-        "permission denied",
-        "unauthorized",
-        "forbidden",
-        "authentication failed",
-        "server returned 4",
-        "unrecognized option",
-        "encoder not found",
-        "unknown encoder",
-    ];
-    !NETWORK.iter().any(|n| e.contains(n)) && PERMANENT.iter().any(|p| e.contains(p))
-}
-
 /// Hides the stream keys in a text bound for the screen or a log, and what
 /// follows the application name in any stream address left in it.
 pub(crate) fn mask_keys(text: &str, keys: &[String]) -> String {
@@ -328,8 +539,7 @@ impl Engine {
     /// Those of the project as it is now, and those the running stream was
     /// started with: a key edited since is still in the address it uses.
     pub(crate) fn stream_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> =
-            self.state.lock().unwrap().project.streams.iter().map(|d| d.key.trim().to_string()).collect();
+        let mut keys = self.state.lock().unwrap().stream_keys();
         let wish = self.stream_wish.lock().unwrap();
         keys.extend(wish.slots.values().filter_map(|s| s.group.as_ref()).flat_map(|g| g.keys.clone()));
         keys
@@ -347,7 +557,7 @@ impl Engine {
     pub fn stream_state(&self) -> StreamState {
         let state = self.stream_wish.lock().unwrap().state();
         // Encoders running with no wish, as when a test starts them by hand.
-        if state == StreamState::Off && !self.streamers.lock().unwrap().is_empty() {
+        if state == StreamState::Off && self.outputs.runs(List::Streamers) {
             return StreamState::Streaming;
         }
         state
@@ -358,18 +568,20 @@ impl Engine {
         (s.project.out_w, s.project.out_h, s.project.fps)
     }
 
-    /// Whether the graphics card composes: only it scales an output's size as
-    /// it makes the picture. The processor would scale each size over again
-    /// for every output, a cost not measured, so without the card, and while
-    /// it is still opening, the outputs keep the project's size. Their rate
-    /// is not held to this: a division of it only leaves pictures out.
-    fn scales_on_card(&self) -> bool {
+    /// Whether the graphics card composes the program now. Only it scales an
+    /// output's size as it makes the picture: the processor would scale each
+    /// size over again for every output, a cost not measured, so without the
+    /// card, and while it is still opening, the outputs keep the project's
+    /// size. Their rate is not held to this: a division of it only leaves
+    /// pictures out. It also decides the pipe of an encoder starting: only
+    /// from the card does NV12 come made.
+    fn on_card(&self) -> bool {
         matches!(*self.compositor.lock().unwrap(), Compositor::Gpu(_))
     }
 
     /// The `size` an output is made at: its own on the card, else the project's.
     fn size_here<'a>(&self, size: &'a str) -> &'a str {
-        if self.scales_on_card() { size } else { "" }
+        if self.on_card() { size } else { "" }
     }
 
     /// What an output with its own `size` and `rate_div` is made as.
@@ -396,7 +608,7 @@ impl Engine {
     }
 
     pub fn is_recording(&self) -> bool {
-        !self.recorders.lock().unwrap().is_empty()
+        self.outputs.runs(List::Recorders)
     }
 
     /// Streaming is on from the start until the operator stops it, also while
@@ -406,21 +618,27 @@ impl Engine {
     }
 
     pub fn is_multi(&self) -> bool {
-        !self.multi.lock().unwrap().is_empty()
+        self.outputs.runs(List::Multi)
     }
 
     pub fn is_srt(&self) -> bool {
-        !self.srt.lock().unwrap().is_empty()
-    }
-
-    /// Whether the program is composed on the graphics card now. Decides the
-    /// pipe of an encoder starting: only from the card does NV12 come made.
-    fn composing_on_card(&self) -> bool {
-        matches!(*self.compositor.lock().unwrap(), Compositor::Gpu(_))
+        self.outputs.runs(List::Srt)
     }
 
     pub fn is_replay(&self) -> bool {
         self.replay.lock().unwrap().started.is_some()
+    }
+
+    /// Recorder `n` (from 0) with an editing profile whose encoder this ffmpeg
+    /// lacks. Asked without waiting: not known yet is let through, and ffmpeg
+    /// then says what is wrong itself.
+    fn check_editing(cfg: &RecordCfg, n: usize) -> Result<(), String> {
+        match cfg.editing() {
+            Some(p) if crate::ffmpeg::capabilities_if_known().is_some_and(|c| c.lacks_editing(p.encoder)) => {
+                Err(t!("outputs.profile_missing", n = n + 1, encoder = p.encoder))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Starts every enabled recorder. Returns where the first one writes.
@@ -429,61 +647,35 @@ impl Engine {
             return Ok(String::new());
         }
         *self.output_failure.lock().unwrap() = None;
-        let on_card = self.composing_on_card();
+        let on_card = self.on_card();
         let cfgs = self.state.lock().unwrap().project.records.clone();
         let stamp = stamp();
+        let enabled: Vec<(usize, &RecordCfg)> = cfgs.iter().enumerate().filter(|(_, c)| c.enabled).collect();
         // Before anything starts, so that no recorder leaves a file behind for
-        // another that cannot. Asked without waiting: not known yet is let
-        // through, and ffmpeg then says what is wrong itself.
-        for (n, cfg) in cfgs.iter().enumerate().filter(|(_, c)| c.enabled) {
-            if let Some(p) = cfg.editing()
-                && crate::ffmpeg::capabilities_if_known().is_some_and(|c| c.lacks_editing(p.encoder))
-            {
-                return Err(t!("outputs.profile_missing", n = n + 1, encoder = p.encoder));
-            }
+        // another that cannot.
+        for (n, cfg) in &enabled {
+            Self::check_editing(cfg, *n)?;
         }
-        let mut started = Vec::new();
-        let mut first = String::new();
-        for (n, cfg) in cfgs.iter().enumerate().filter(|(_, c)| c.enabled) {
+        let started = start_each(enabled, BRIEF_STOP, |(n, cfg)| {
             let dir = if cfg.folder.is_empty() { fallback_dir } else { &cfg.folder };
-            let made = self.recording_made_as(cfg);
             let path = std::path::Path::new(dir)
                 .join(format!("{stamp}-{}.{}", n + 1, cfg.extension()))
                 .to_string_lossy()
                 .into_owned();
-            let opened = std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|()| {
-                Encoder::start_program(
-                    Spec {
-                        label: t!("outputs.recording_n", n = n + 1),
-                        target: Target::File { path: path.clone(), split_minutes: cfg.split_minutes },
-                        codec: cfg.encoder().to_string(),
-                        w: made.w,
-                        h: made.h,
-                        fps: made.fps,
-                        every: made.every,
-                        kbps: cfg.video_kbps,
-                        quality: cfg.quality(),
-                        audio_kbps: cfg.audio_kbps,
-                        audio: cfg.audio,
-                    },
-                    on_card,
-                )
-            });
-            match opened {
-                Ok(e) => started.push(e),
-                Err(e) => {
-                    finish_later(started, Duration::from_secs(5));
-                    return Err(e);
-                }
-            }
-            if first.is_empty() {
-                first = path;
-            }
-        }
-        if started.is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            let target = Target::File { path: path.clone(), split_minutes: cfg.split_minutes };
+            let made = self.recording_made_as(cfg);
+            let label = t!("outputs.recording_n", n = n + 1);
+            let spec =
+                Spec::new(label, target, cfg.encoder(), made, cfg.video_kbps, cfg.audio_kbps, cfg.audio);
+            let encoder = Encoder::start_program(Spec { quality: cfg.quality(), ..spec }, on_card)?;
+            Ok((path, encoder))
+        })?;
+        let Some(first) = started.first().map(|(path, _)| path.clone()) else {
             return Err(t!("outputs.no_recorder").into());
-        }
-        *self.recorders.lock().unwrap() = started;
+        };
+        *self.outputs.lock().entries(List::Recorders) =
+            started.into_iter().map(|(_, encoder)| Entry { feed: Feed::Program, encoder }).collect();
         *self.record_started.lock().unwrap() = Some(Instant::now());
         Ok(first)
     }
@@ -491,10 +683,10 @@ impl Engine {
     /// Each file ends where it was stopped, with the picture under way and
     /// the sound already made: the loops feed it until then, out of sight.
     pub fn stop_recording(&self) {
-        let mut ending = self.ending.lock().unwrap();
-        let list = std::mem::take(&mut *self.recorders.lock().unwrap());
-        ending.end(list.into_iter().map(|e| (e, None)), Duration::from_secs(15));
-        drop(ending);
+        let mut lists = self.outputs.lock();
+        let list = lists.take(List::Recorders);
+        lists.ending.end(list.into_iter().map(|e| (e.encoder, None)), FILE_STOP);
+        drop(lists);
         *self.record_started.lock().unwrap() = None;
     }
 
@@ -502,7 +694,8 @@ impl Engine {
     /// long for it. Both loops call it, so that one stuck cannot hold a file
     /// open.
     pub(crate) fn finish_ended(&self) {
-        let mut ending = self.ending.lock().unwrap();
+        let mut lists = self.outputs.lock();
+        let ending = &mut lists.ending;
         if ending.closing || ending.list.is_empty() {
             return;
         }
@@ -511,14 +704,6 @@ impl Engine {
         for e in done {
             ending.finish(vec![e.encoder], e.patience);
         }
-    }
-
-    /// Every encoder that closing the program lets reach its end.
-    fn each_ending_encoder(&self, mut visit: impl FnMut(&Encoder)) {
-        self.recorders.lock().unwrap().iter().for_each(&mut visit);
-        self.multi.lock().unwrap().iter().for_each(|(_, e)| visit(e));
-        self.replay.lock().unwrap().cams.iter().for_each(|c| visit(&c.encoder));
-        self.ending.lock().unwrap().list.iter().for_each(|e| visit(&e.encoder));
     }
 
     /// The encoders the stream needs: destinations whose settings (size,
@@ -573,24 +758,17 @@ impl Engine {
     /// size and rate the group was made with. Whether the program is on the
     /// card is asked now, so that a restart follows the compositor of the
     /// moment, not the one the stream began with.
-    fn start_group(&self, g: &Group) -> Result<Encoder, String> {
-        let on_card = self.composing_on_card();
-        let mut enc = Encoder::start_program(
-            Spec {
-                label: g.label.clone(),
-                target: Target::Rtmp(g.urls.clone()),
-                codec: g.codec.clone(),
-                w: g.format.w,
-                h: g.format.h,
-                fps: g.format.fps,
-                every: g.format.every,
-                kbps: g.kbps,
-                quality: None,
-                audio_kbps: g.audio_kbps,
-                audio: AudioPick::MASTER,
-            },
-            on_card,
-        )?;
+    fn start_group(&self, g: &Group) -> Result<Encoder, StartError> {
+        let spec = Spec::new(
+            g.label.clone(),
+            Target::Rtmp(g.urls.clone()),
+            &g.codec,
+            g.format,
+            g.kbps,
+            g.audio_kbps,
+            AudioPick::MASTER,
+        );
+        let mut enc = Encoder::start_program(spec, self.on_card())?;
         enc.slot = g.slot;
         Ok(enc)
     }
@@ -601,18 +779,9 @@ impl Engine {
         }
         *self.output_failure.lock().unwrap() = None;
         let (groups, count) = self.stream_groups()?;
-        let mut started: Vec<Encoder> = Vec::new();
-        for g in &groups {
-            match self.start_group(g) {
-                Ok(e) => started.push(e),
-                Err(e) => {
-                    finish_later(started, Duration::from_secs(3));
-                    return Err(e);
-                }
-            }
-        }
+        let started = start_each(&groups, SHORT_STOP, |g| Ok(((), self.start_group(g)?)))?;
         let now = Instant::now();
-        let mut list = self.streamers.lock().unwrap();
+        let mut lists = self.outputs.lock();
         let mut wish = self.stream_wish.lock().unwrap();
         wish.wanted = true;
         wish.slots = groups
@@ -620,8 +789,9 @@ impl Engine {
             .map(|g| (g.slot, Slot { since: Some(now), group: Some(g.clone()), ..Slot::default() }))
             .collect();
         drop(wish);
-        *list = started;
-        drop(list);
+        *lists.entries(List::Streamers) =
+            started.into_iter().map(|(_, encoder)| Entry { feed: Feed::Program, encoder }).collect();
+        drop(lists);
         *self.stream_started.lock().unwrap() = Some(now);
         Ok(count)
     }
@@ -629,11 +799,12 @@ impl Engine {
     /// Only the operator ends a stream that is wanted: this also cancels any
     /// restart waiting or under way.
     pub fn stop_streaming(&self) {
-        let mut list = self.streamers.lock().unwrap();
+        let mut lists = self.outputs.lock();
         *self.stream_wish.lock().unwrap() = StreamWish::default();
-        let list = std::mem::take(&mut *list);
+        let list = lists.take(List::Streamers);
+        drop(lists);
         *self.stream_started.lock().unwrap() = None;
-        finish_later(list, Duration::from_secs(5));
+        finish_later(list.into_iter().map(|e| e.encoder).collect(), BRIEF_STOP);
     }
 
     /// Starts the restarts that are due, each on a thread of its own: an
@@ -646,45 +817,39 @@ impl Engine {
         }
     }
 
+    /// A start error is no word of ffmpeg's about the destination: waiting may
+    /// heal it, as ffmpeg found again, so it is retried as a dropped
+    /// connection is.
     fn reconnect(&self, slot: usize, attempt: u32) {
         eprintln!("stream: reconnecting, attempt {attempt}");
         // The group it started with, not today's project.
         let group = self.stream_wish.lock().unwrap().slots.get(&slot).and_then(|s| s.group.clone());
-        let opened = group
-            .ok_or_else(|| "its destination is no longer set".to_string())
-            .and_then(|g| self.start_group(&g));
-        let mut list = self.streamers.lock().unwrap();
+        let opened = match group {
+            Some(g) => self.start_group(&g).map_err(|e| e.to_string()),
+            None => Err("its destination is no longer set".to_string()),
+        };
+        let mut lists = self.outputs.lock();
         let mut wish = self.stream_wish.lock().unwrap();
         // Stopped while it started: the new encoder goes with the rest.
         if !wish.wanted {
-            drop((wish, list));
+            drop((wish, lists));
             if let Ok(enc) = opened {
-                finish_later(vec![enc], Duration::from_secs(3));
+                finish_later(vec![enc], SHORT_STOP);
             }
             return;
         }
         match opened {
-            Ok(enc) => {
+            Ok(encoder) => {
                 if let Some(s) = wish.slots.get_mut(&slot) {
                     s.trying = false;
                     s.since = Some(Instant::now());
                 }
-                list.push(enc);
+                lists.entries(List::Streamers).push(Entry { feed: Feed::Program, encoder });
             }
             Err(e) => {
-                // Mask before giving up: the slot's group holds the keys.
-                let heals = !cannot_heal(&e);
-                let (n, wait) = if heals { wish.lost(slot, Instant::now()) } else { (0, Duration::ZERO) };
-                drop((wish, list));
+                let (n, wait) = wish.lost(slot, Instant::now());
+                drop((wish, lists));
                 let line = mask_keys(&e, &self.stream_keys());
-                if !heals {
-                    self.stream_wish.lock().unwrap().give_up(slot);
-                    eprintln!("stream: attempt {attempt} failed for good: {line}; giving up");
-                    let said = t!("outputs.streaming_stopped", reason = line);
-                    *self.output_failure.lock().unwrap() = Some(said.clone());
-                    *self.output_error.lock().unwrap() = Some(said);
-                    return;
-                }
                 eprintln!(
                     "stream: attempt {attempt} failed: {line}; next in {}s (attempt {n})",
                     wait.as_secs()
@@ -707,17 +872,12 @@ impl Engine {
             let picked: Vec<Input> = p.inputs.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
             (picked, p.records[0].clone())
         };
-        if let Some(p) = cfg.editing()
-            && crate::ffmpeg::capabilities_if_known().is_some_and(|c| c.lacks_editing(p.encoder))
-        {
-            return Err(t!("outputs.profile_missing", n = 1, encoder = p.encoder));
-        }
+        Self::check_editing(&cfg, 0)?;
         let stamp = stamp();
         // At the rate of the first recorder, which these files are set by, but
         // always at the project's size.
         let made = self.made_at_project_size(cfg.rate_div);
-        let mut started: Vec<(u64, Encoder)> = Vec::new();
-        for input in inputs {
+        let started = start_each(inputs, BRIEF_STOP, |input| {
             let safe: String =
                 input.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             let ext = if cfg.editing().is_some() { cfg.extension() } else { "mp4" };
@@ -725,52 +885,38 @@ impl Engine {
                 .join(format!("{stamp}-{}-{safe}.{ext}", input.id))
                 .to_string_lossy()
                 .into_owned();
-            let opened = Encoder::start(Spec {
-                label: t!("outputs.multi_label", name = input.name),
-                target: Target::File { path, split_minutes: 0 },
-                codec: cfg.encoder().to_string(),
-                w: made.w,
-                h: made.h,
-                fps: made.fps,
-                every: made.every,
-                kbps: cfg.video_kbps.min(20000),
-                quality: cfg.quality(),
-                audio_kbps: 160,
-                audio,
-            });
-            match opened {
-                Ok(e) => started.push((input.id, e)),
-                Err(e) => {
-                    finish_later(started.into_iter().map(|(_, e)| e).collect(), Duration::from_secs(5));
-                    return Err(e);
-                }
-            }
-        }
+            let target = Target::File { path, split_minutes: 0 };
+            let label = t!("outputs.multi_label", name = input.name);
+            let spec = Spec::new(label, target, cfg.encoder(), made, cfg.video_kbps.min(20000), 160, audio);
+            Ok((input.id, Encoder::start(Spec { quality: cfg.quality(), ..spec })?))
+        })?;
         let n = started.len();
-        *self.multi.lock().unwrap() = started;
+        *self.outputs.lock().entries(List::Multi) =
+            started.into_iter().map(|(id, encoder)| Entry { feed: Feed::Input(id), encoder }).collect();
         Ok(n)
     }
 
     /// Each file ends where it was stopped, as a recording does.
     pub fn stop_multi(&self) {
-        let mut ending = self.ending.lock().unwrap();
-        let list = std::mem::take(&mut *self.multi.lock().unwrap());
-        ending.end(list.into_iter().map(|(id, e)| (e, Some(id))), Duration::from_secs(15));
+        let mut lists = self.outputs.lock();
+        let list = lists.take(List::Multi);
+        let inputs = list.into_iter().map(|e| match e.feed {
+            Feed::Input(id) => (e.encoder, Some(id)),
+            _ => (e.encoder, None),
+        });
+        lists.ending.end(inputs, FILE_STOP);
     }
 
     /// Ends at once what records the inputs `which` picks, those already
     /// ending included: such an input is closing, or about to be another one
     /// carrying the same number in a new project.
     pub(crate) fn stop_multi_at_once(&self, which: impl Fn(u64) -> bool) {
-        let mut ending = self.ending.lock().unwrap();
-        let mut multi = self.multi.lock().unwrap();
-        let (gone, kept): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut *multi).into_iter().partition(|(i, _)| which(*i));
-        *multi = kept;
-        drop(multi);
-        let mut list: Vec<Encoder> = gone.into_iter().map(|(_, e)| e).collect();
-        list.extend(ending.list.extract_if(.., |e| e.input.is_some_and(&which)).map(|e| e.encoder));
-        ending.finish(list, Duration::from_secs(15));
+        let mut lists = self.outputs.lock();
+        let picked = |e: &Entry| matches!(e.feed, Feed::Input(id) if which(id));
+        let mut list: Vec<Encoder> =
+            lists.entries(List::Multi).extract_if(.., |e| picked(e)).map(|e| e.encoder).collect();
+        list.extend(lists.ending.list.extract_if(.., |e| e.input.is_some_and(&which)).map(|e| e.encoder));
+        lists.ending.finish(list, FILE_STOP);
     }
 
     pub fn start_srt(&self) -> Result<usize, String> {
@@ -778,38 +924,30 @@ impl Engine {
             return Ok(0);
         }
         let cfgs = self.state.lock().unwrap().project.srt.clone();
-        let mut started: Vec<(Route, Encoder)> = Vec::new();
-        for (n, c) in cfgs.iter().enumerate().filter(|(_, c)| c.enabled) {
+        let enabled = cfgs.iter().enumerate().filter(|(_, c)| c.enabled);
+        let started = start_each(enabled, SHORT_STOP, |(n, c)| {
             let made = self.made_at_project_size(c.rate_div);
-            let opened = Encoder::start(Spec {
-                label: format!("SRT {}", n + 1),
-                target: Target::Srt(c.url.clone()),
-                codec: "libx264".into(),
-                w: made.w,
-                h: made.h,
-                fps: made.fps,
-                every: made.every,
-                kbps: c.kbps,
-                quality: None,
-                audio_kbps: 160,
-                audio: c.audio,
-            });
-            match opened {
-                Ok(e) => started.push((c.route, e)),
-                Err(e) => {
-                    finish_later(started.into_iter().map(|(_, e)| e).collect(), Duration::from_secs(3));
-                    return Err(e);
-                }
-            }
-        }
+            let target = Target::Srt(c.url.clone());
+            let spec = Spec::new(
+                format!("SRT {}", n + 1),
+                target,
+                crate::hwenc::SOFTWARE,
+                made,
+                c.kbps,
+                160,
+                c.audio,
+            );
+            Ok((c.route, Encoder::start(spec)?))
+        })?;
         let n = started.len();
-        *self.srt.lock().unwrap() = started;
+        *self.outputs.lock().entries(List::Srt) =
+            started.into_iter().map(|(route, encoder)| Entry { feed: Feed::Route(route), encoder }).collect();
         Ok(n)
     }
 
     pub fn stop_srt(&self) {
-        let list = std::mem::take(&mut *self.srt.lock().unwrap());
-        finish_later(list.into_iter().map(|(_, e)| e).collect(), Duration::from_secs(3));
+        let list = self.outputs.lock().take(List::Srt);
+        finish_later(list.into_iter().map(|e| e.encoder).collect(), SHORT_STOP);
     }
 
     pub fn is_net(&self) -> bool {
@@ -885,9 +1023,9 @@ impl Engine {
     /// An input closing ends whatever was recording it on its own.
     pub(crate) fn stop_outputs_of(&self, id: u64) {
         self.stop_multi_at_once(|i| i == id);
-        for (route, _) in self.srt.lock().unwrap().iter_mut() {
-            if *route == Route::Input(id) {
-                *route = Route::Output;
+        for e in self.outputs.lock().entries(List::Srt) {
+            if e.feed == Feed::Route(Route::Input(id)) {
+                e.feed = Feed::Route(Route::Output);
             }
         }
     }
@@ -895,15 +1033,17 @@ impl Engine {
     /// For closing the program: waits for files to be complete.
     pub fn shutdown(&self) {
         // Streams and network senders stop at once, as when stopped by hand.
+        let mut lists = self.outputs.lock();
         *self.stream_wish.lock().unwrap() = StreamWish::default();
-        let mut streams = std::mem::take(&mut *self.streamers.lock().unwrap());
-        streams.extend(std::mem::take(&mut *self.srt.lock().unwrap()).into_iter().map(|(_, e)| e));
-        let mut jobs = finish_all(streams, Duration::from_secs(15));
+        let mut streams = lists.take(List::Streamers);
+        streams.extend(lists.take(List::Srt));
+        drop(lists);
+        let mut jobs = finish_all(streams.into_iter().map(|e| e.encoder).collect(), FILE_STOP);
         drop(std::mem::take(&mut *self.net.lock().unwrap()));
         // Every file ends where it was stopped, while the loops still run to
         // bring it the picture under way. Those already ending stay to be fed
         // too, but the loops no longer hand them on: they are finished here.
-        self.ending.lock().unwrap().closing = true;
+        self.outputs.lock().ending.closing = true;
         self.each_ending_encoder(Encoder::stop);
         let asked = Instant::now();
         while asked.elapsed() < END_WAIT {
@@ -916,11 +1056,14 @@ impl Engine {
         }
         self.quit.store(true, Ordering::Relaxed);
         self.replay_stop();
-        let ended = std::mem::take(&mut *self.ending.lock().unwrap());
-        let mut list = std::mem::take(&mut *self.recorders.lock().unwrap());
+        let mut lists = self.outputs.lock();
+        let ended = std::mem::take(&mut lists.ending);
+        let mut list: Vec<Encoder> = lists.take(List::Recorders).into_iter().map(|e| e.encoder).collect();
+        list.extend(lists.take(List::Multi).into_iter().map(|e| e.encoder));
+        lists.pending.clear();
+        drop(lists);
         list.extend(ended.list.into_iter().map(|e| e.encoder));
-        list.extend(std::mem::take(&mut *self.multi.lock().unwrap()).into_iter().map(|(_, e)| e));
-        jobs.extend(finish_all(list, Duration::from_secs(15)));
+        jobs.extend(finish_all(list, FILE_STOP));
         // Those stopped earlier and still being finished.
         jobs.extend(ended.finishing);
         for job in jobs {
@@ -929,6 +1072,16 @@ impl Engine {
         for rt in self.rts.lock().unwrap().values() {
             rt.shutdown();
         }
+    }
+
+    /// Every encoder that closing the program lets reach its end.
+    fn each_ending_encoder(&self, mut visit: impl FnMut(&Encoder)) {
+        {
+            let lists = self.outputs.lock();
+            lists.encoders(List::Recorders).chain(lists.encoders(List::Multi)).for_each(&mut visit);
+            lists.ending.list.iter().for_each(|e| visit(&e.encoder));
+        }
+        self.replay.lock().unwrap().cams.iter().for_each(|c| visit(&c.encoder));
     }
 
     /// A stream encoder ended on its own. While the stream is wanted, a restart
@@ -940,7 +1093,7 @@ impl Engine {
         let reason = mask_keys(reason, &self.stream_keys());
         let mut wish = self.stream_wish.lock().unwrap();
         let wanted = wish.wanted;
-        if !wanted || cannot_heal(&reason) {
+        if !wanted || crate::fault::classify(&reason).lasting {
             if wanted {
                 wish.give_up(slot);
                 eprintln!("stream: lost for good ({reason}); giving up");
@@ -956,84 +1109,101 @@ impl Engine {
         (t!("outputs.stream_reconnecting", reason = reason, secs = wait.as_secs(), n = n), false)
     }
 
-    /// Lock order: `state` comes before `recorders`, `streamers` and
-    /// `stream_wish`. Code holding `state` may ask for the stream state, so
-    /// `state` is never taken while one of these is held. `streamers` comes
-    /// before `stream_wish`.
-    pub(crate) fn check_outputs(&self) {
-        let (mut problem, mut stopped) = (None, None);
-        for (slot, recording) in [(&self.recorders, true), (&self.streamers, false)] {
-            let mut list = slot.lock().unwrap();
-            for enc in list.iter() {
-                if let Some(warning) = enc.take_warning() {
-                    problem = Some(if recording {
-                        t!("outputs.recording_warning", warning = warning)
-                    } else {
-                        t!("outputs.streaming_warning", warning = warning)
-                    });
-                }
-            }
-            if let Some(i) = list.iter().position(|e| e.failure().is_some() && e.last_words_in()) {
-                let enc = list.remove(i);
-                match try_software(&enc, true) {
-                    Some((replacement, said)) => {
-                        // In the place of the one that ended: fed from the next picture on.
-                        list.insert(i, replacement);
-                        problem = Some(said);
-                    }
-                    None => {
-                        // stream_lost takes `state` (for the keys) and `stream_wish`.
-                        drop(list);
-                        let reason = enc.failure().unwrap_or_default();
-                        if recording {
-                            stopped = Some(t!("outputs.recording_stopped", reason = reason));
-                        } else {
-                            match self.stream_lost(enc.slot, &reason) {
-                                (said, true) => stopped = Some(said),
-                                (said, false) => problem = Some(said),
-                            }
-                        }
+    /// Once a second, from the picture loop: says the warnings, and takes each
+    /// output that failed out of its list. What follows its end (a restart in
+    /// software, a reconnect, or saying it stopped) is worked out on a thread
+    /// of its own: a software restart waits for ffmpeg's last words and starts
+    /// another ffmpeg, which neither loop may wait for.
+    pub(crate) fn check_outputs(self: &Arc<Self>) {
+        let mut problem = None;
+        let mut failed = Vec::new();
+        {
+            let mut lists = self.outputs.lock();
+            for list in List::ALL {
+                for enc in lists.encoders(list) {
+                    if let Some(warning) = enc.take_warning() {
+                        problem = match list {
+                            List::Recorders => Some(t!("outputs.recording_warning", warning = warning)),
+                            List::Streamers => Some(t!("outputs.streaming_warning", warning = warning)),
+                            _ => problem,
+                        };
                     }
                 }
-                finish_later(vec![enc], Duration::from_secs(2));
+                let entries = lists.entries(list);
+                if let Some(at) =
+                    entries.iter().position(|e| e.encoder.failure().is_some() && e.encoder.last_words_in())
+                {
+                    failed.push((list, entries.remove(at)));
+                    lists.pending.push(Pending { list, at });
+                }
             }
         }
-        // A clock must not keep running once what it times has stopped.
+        if let Some(msg) = problem {
+            *self.output_error.lock().unwrap() = Some(msg);
+        }
+        for (list, entry) in failed {
+            let engine = self.clone();
+            thread::spawn(move || engine.after_failure(list, entry));
+        }
+        self.stop_clocks();
+    }
+
+    /// A clock must not keep running once what it times has stopped.
+    fn stop_clocks(&self) {
         if !self.is_recording() {
             *self.record_started.lock().unwrap() = None;
         }
         if !self.is_streaming() {
             *self.stream_started.lock().unwrap() = None;
         }
-        let mut multi = self.multi.lock().unwrap();
-        if let Some(i) = multi.iter().position(|(_, e)| e.failure().is_some() && e.last_words_in()) {
-            let (id, enc) = multi.remove(i);
-            match try_software(&enc, false) {
-                Some((replacement, said)) => {
-                    multi.insert(i, (id, replacement));
-                    problem = Some(said);
-                }
-                None => {
-                    stopped = Some(t!("outputs.multi_failed", reason = enc.failure().unwrap_or_default()))
-                }
+    }
+
+    /// What follows an output that failed, taken out of `list` by
+    /// `check_outputs`: one whose hardware encoder is why is started again in
+    /// software, in its place and fed from the next picture on; any other is
+    /// said to have stopped, and a stream reconnects.
+    fn after_failure(&self, list: List, Entry { feed, encoder: ended }: Entry) {
+        let replaced = try_software(&ended, list != List::Multi && list != List::Srt);
+        let mut lists = self.outputs.lock();
+        let place = lists.pending.iter().position(|p| p.list == list);
+        let pending = place.map(|i| lists.pending.remove(i));
+        let replaced = match (replaced, pending) {
+            (Some((encoder, said)), Some(p)) => {
+                let entries = lists.entries(list);
+                let at = p.at.min(entries.len());
+                entries.insert(at, Entry { feed, encoder });
+                drop(lists);
+                Some(said)
             }
-            finish_later(vec![enc], Duration::from_secs(2));
-        }
-        drop(multi);
-        let mut srt = self.srt.lock().unwrap();
-        if let Some(i) = srt.iter().position(|(_, e)| e.failure().is_some() && e.last_words_in()) {
-            let (_, enc) = srt.remove(i);
-            stopped = Some(t!("outputs.srt_stopped", reason = enc.failure().unwrap_or_default()));
-            finish_later(vec![enc], Duration::from_secs(2));
-        }
-        drop(srt);
+            // Stopped meanwhile: the replacement goes with the rest.
+            (Some((encoder, _)), None) => {
+                drop(lists);
+                finish_later(vec![encoder], SHORT_STOP);
+                None
+            }
+            (None, _) => {
+                drop(lists);
+                None
+            }
+        };
+        let reason = ended.failure().unwrap_or_default();
+        let slot = ended.slot;
+        finish_later(vec![ended], FAILED_STOP);
+        let (said, stopped) = match replaced {
+            Some(said) => (said, false),
+            None => match list {
+                List::Recorders => (t!("outputs.recording_stopped", reason = reason), true),
+                List::Streamers => self.stream_lost(slot, &reason),
+                List::Multi => (t!("outputs.multi_failed", reason = reason), true),
+                List::Srt => (t!("outputs.srt_stopped", reason = reason), true),
+            },
+        };
         // A warning is said once; only an output that stopped stays said.
-        if stopped.is_some() {
-            *self.output_failure.lock().unwrap() = stopped.clone();
+        if stopped {
+            *self.output_failure.lock().unwrap() = Some(said.clone());
         }
-        if let Some(msg) = stopped.or(problem) {
-            *self.output_error.lock().unwrap() = Some(msg);
-        }
+        *self.output_error.lock().unwrap() = Some(said);
+        self.stop_clocks();
     }
 }
 
@@ -1041,7 +1211,7 @@ impl Engine {
 /// the choice the ended one made about NV12 (`on_card`): the mixer makes NV12
 /// only while some encoder takes it, and which pictures it makes was decided
 /// when the first one started.
-fn start_again(spec: Spec, program: bool, on_card: bool) -> Result<Encoder, String> {
+fn start_again(spec: Spec, program: bool, on_card: bool) -> Result<Encoder, StartError> {
     if program { Encoder::start_program(spec, on_card) } else { Encoder::start(spec) }
 }
 
@@ -1095,7 +1265,7 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
     let (spec, reason) = ended.fallback()?;
     let (label, hardware) = (spec.label.clone(), ended.codec.clone());
     // Only the encoder's name goes to the log: the reason may carry an address.
-    eprintln!("{label}: {hardware} did not start, using libx264");
+    eprintln!("{label}: {hardware} did not start, using {}", crate::hwenc::SOFTWARE);
     let started = start_again(spec, program, ended.takes_nv12());
     let mut replacement = started.ok()?;
     // The same destination group, so that a later restart brings back that
@@ -1201,12 +1371,13 @@ mod tests {
             thread::sleep(Duration::from_millis(40));
         }
         assert!(path.exists(), "ffmpeg made the file before failing, as reported");
-        engine.recorders.lock().unwrap().push(encoder);
+        engine.outputs.add(List::Recorders, Feed::Program, encoder);
         engine.check_outputs();
-        // It is finished on its own thread, once ffmpeg has exited.
+        // It is finished on its own thread, once ffmpeg has exited, and said
+        // from another.
         let removed_by = Instant::now() + Duration::from_secs(10);
-        while path.exists() {
-            assert!(Instant::now() < removed_by, "the empty file is still there");
+        while path.exists() || engine.output_failure.lock().unwrap().is_none() {
+            assert!(Instant::now() < removed_by, "the empty file is still there, or nothing was said");
             thread::sleep(Duration::from_millis(50));
         }
         let said = engine.output_failure.lock().unwrap().clone().unwrap_or_default();
@@ -1232,16 +1403,16 @@ mod tests {
         // Its process never ends by itself: finishing it waits this long.
         let patience = Duration::from_secs(2);
         let stopped = Instant::now();
-        engine.ending.lock().unwrap().end([(crate::output::never_ending(), None)], patience);
+        engine.outputs.lock().ending.end([(crate::output::never_ending(), None)], patience);
         engine.finish_ended();
-        assert_eq!(engine.ending.lock().unwrap().list.len(), 1, "finished before its end");
+        assert_eq!(engine.outputs.lock().ending.list.len(), 1, "finished before its end");
         // Both loops hand it on once the second is up.
-        while !engine.ending.lock().unwrap().list.is_empty() {
+        while !engine.outputs.lock().ending.list.is_empty() {
             assert!(stopped.elapsed() < END_WAIT * 2, "still open after {:?}", stopped.elapsed());
             thread::sleep(Duration::from_millis(10));
         }
         assert!(stopped.elapsed() >= END_WAIT);
-        assert_eq!(engine.ending.lock().unwrap().finishing.len(), 1);
+        assert_eq!(engine.outputs.lock().ending.finishing.len(), 1);
         let handed = Instant::now();
         engine.shutdown();
         let waited = handed.elapsed();
@@ -1343,6 +1514,82 @@ mod tests {
         ended.finish(Duration::from_secs(1));
     }
 
+    /// The picture loop only finds an output that failed: what follows, here
+    /// a restart in software, runs on a thread of its own. `check_outputs`
+    /// used to start the new ffmpeg itself, with the lists locked, holding up
+    /// the picture and sound loops; here the window's message is held
+    /// meanwhile, which a `check_outputs` doing that work would wait on.
+    #[test]
+    fn a_hardware_fallback_runs_off_the_picture_loop() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let engine = Engine::start(Project::blank());
+        let ended = crate::output::tests::hardware_ended(1, program_spec());
+        let id = ended.id();
+        engine.outputs.add(List::Streamers, Feed::Program, ended);
+        let message = engine.output_error.lock().unwrap();
+        let (done, checked) = std::sync::mpsc::channel();
+        let checker = engine.clone();
+        thread::spawn(move || {
+            checker.check_outputs();
+            done.send(()).unwrap();
+        });
+        assert!(
+            checked.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "check_outputs waited for the restart"
+        );
+        assert_eq!(engine.stream_state(), StreamState::Streaming, "still counted while it restarts");
+        drop(message);
+        // The replacement stands for the same group, fed from then on.
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let running: Vec<(u64, String, usize)> = engine
+                .outputs
+                .read(|l| l.encoders(List::Streamers).map(|e| (e.id(), e.codec.clone(), e.slot)).collect());
+            if let [(new, codec, slot)] = &running[..] {
+                assert!(*new != id && codec == crate::hwenc::SOFTWARE && *slot == 1, "{running:?}");
+                break;
+            }
+            assert!(Instant::now() < until, "no replacement: {running:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        engine.shutdown();
+    }
+
+    /// A picture is handed to the encoder it was made for, found by its
+    /// number: an output stopped between the moment the encoders due are read
+    /// and the moment their pictures are handed over takes none, and none goes
+    /// to the output then standing at its place, as when the SRT routes were
+    /// read first and their encoders found again by position.
+    #[test]
+    fn a_picture_follows_its_encoder_when_the_list_changes_meanwhile() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let outputs = Outputs::default();
+        let small = Spec { w: 64, h: 36, ..program_spec() };
+        for input in [1, 2] {
+            let encoder = Encoder::start(small.clone()).unwrap();
+            outputs.add(List::Srt, Feed::Route(Route::Input(input)), encoder);
+        }
+        let mut due = Vec::new();
+        outputs.due(&mut due);
+        assert_eq!(due.len(), 2);
+        let gone = outputs.lock().entries(List::Srt).remove(0).encoder;
+        let mut made: Vec<(u64, Made)> =
+            due.iter().map(|d| (d.id, Made::Rgba(Arc::new(Frame::new(d.size.0, d.size.1))))).collect();
+        outputs.hand_over(&mut made, crate::clock::now());
+        assert_eq!(gone.sent.load(Ordering::Relaxed), 0);
+        let left: Vec<u64> =
+            outputs.read(|l| l.encoders(List::Srt).map(|e| e.sent.load(Ordering::Relaxed)).collect());
+        assert_eq!(left, [1], "one picture, its own");
+        gone.finish(Duration::from_secs(2));
+        for e in outputs.lock().take(List::Srt) {
+            e.encoder.finish(Duration::from_secs(2));
+        }
+    }
+
     /// The pipe follows what composes the program when the encoder starts.
     #[test]
     fn the_pipe_follows_the_compositor() {
@@ -1353,7 +1600,7 @@ mod tests {
             (Compositor::Gpu("card".into()), true),
         ] {
             *engine.compositor.lock().unwrap() = by;
-            assert_eq!(engine.composing_on_card(), card);
+            assert_eq!(engine.on_card(), card);
         }
         engine.shutdown();
     }
@@ -1365,10 +1612,10 @@ mod tests {
             return;
         }
         let engine = Engine::start(Project::blank());
-        assert!(engine.nv12_sizes().is_empty());
+        assert!(engine.outputs.nv12_sizes().is_empty());
         let enc = Encoder::start_program(program_spec(), true).unwrap();
-        engine.ending.lock().unwrap().end([(enc, None)], Duration::from_secs(5));
-        assert_eq!(engine.nv12_sizes(), vec![(640, 360)]);
+        engine.outputs.lock().ending.end([(enc, None)], Duration::from_secs(5));
+        assert_eq!(engine.outputs.nv12_sizes(), vec![(640, 360)]);
         engine.shutdown();
     }
 
@@ -1521,13 +1768,11 @@ mod tests {
         // What LiveCraft handed to each encoder: pushes taken into its queue
         // and those refused for a full one. Both count the pictures its loop
         // gave it, whatever the encoder's speed.
-        let handed: Vec<u64> = engine
-            .recorders
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| e.sent.load(Ordering::Relaxed) + e.dropped.load(Ordering::Relaxed))
-            .collect();
+        let handed: Vec<u64> = engine.outputs.read(|l| {
+            l.encoders(List::Recorders)
+                .map(|e| e.sent.load(Ordering::Relaxed) + e.dropped.load(Ordering::Relaxed))
+                .collect()
+        });
         engine.shutdown();
         let second = first.replace("-1.mp4", "-2.mp4");
         let (full, small) = (probe(&first), probe(&second));
@@ -1640,6 +1885,20 @@ mod reconnect_tests {
             StreamState::Streaming.xml().starts_with("<streaming>True</streaming><streamingState>streaming<")
         );
         assert!(StreamState::Off.xml().starts_with("<streaming>False</streaming><streamingState>off<"));
+    }
+
+    /// A stream address left whole in an error, with a key other than the
+    /// one set now, is hidden in the API as on screen.
+    #[test]
+    fn the_api_hides_a_key_inside_a_stream_address() {
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [dest(1, false)]);
+        *engine.output_failure.lock().unwrap() =
+            Some("Streaming stopped: rtmp://host1.example.com/app/oldkey: Connection refused, key1".into());
+        let xml = engine.xml_state();
+        assert!(!xml.contains("oldkey") && !xml.contains("key1"), "{xml}");
+        assert!(xml.contains("rtmp://host1.example.com/app/••••"), "{xml}");
+        engine.shutdown();
     }
 
     #[test]
@@ -1864,38 +2123,6 @@ mod reconnect_tests {
     }
 
     #[test]
-    fn errors_that_cannot_heal_are_told_from_those_that_can() {
-        for gone in [
-            "rtmp://x/live/k: Protocol not found",
-            "Unable to parse URL",
-            "rtmp://x/live: Server returned 403 Forbidden (access denied)",
-            "Server returned 401 Unauthorized",
-            "rtmp://x/live: Permission denied",
-            "Invalid argument",
-            "No such file or directory",
-            "Unknown encoder 'libx999'",
-        ] {
-            assert!(cannot_heal(gone), "{gone}");
-        }
-        for heals in [
-            "rtmp://x/live/k: Connection refused",
-            "Error number -138 occurred",
-            "Connection reset by peer",
-            "Connection timed out",
-            "av_interleaved_write_frame(): Broken pipe",
-            "No route to host: network is unreachable",
-            "Server returned 503 Service Unavailable",
-            "Server returned 429 Too Many Requests",
-            "something nobody has seen before",
-            "",
-        ] {
-            assert!(!cannot_heal(heals), "{heals}");
-        }
-        // A refusal said with a network word in it is still the network's.
-        assert!(!cannot_heal("Server returned 4xx: Connection reset"));
-    }
-
-    #[test]
     fn giving_up_on_the_last_group_ends_the_wish_and_on_one_of_two_keeps_the_other() {
         let mut w = wished(2);
         w.give_up(1);
@@ -1980,12 +2207,11 @@ mod reconnect_tests {
 
     /// What is known of a stream that has not arrived, for the failure message.
     fn report(engine: &Engine, file: &std::path::Path) -> String {
-        let fed: Vec<(u64, u64)> = {
-            let list = engine.streamers.lock().unwrap();
-            list.iter()
+        let fed: Vec<(u64, u64)> = engine.outputs.read(|l| {
+            l.encoders(List::Streamers)
                 .map(|e| (e.sent.load(Ordering::Relaxed), e.audio_sent.load(Ordering::Relaxed)))
                 .collect()
-        };
+        });
         let error = engine.output_error.lock().unwrap().clone();
         let ticks = engine.stats.ticks_per_sec.load(Ordering::Relaxed);
         format!("{} bytes, {:?}, {error:?}, {ticks} ticks/s, fed {fed:?}", size(file), engine.stream_state())
@@ -2095,7 +2321,7 @@ mod reconnect_tests {
         let mut rx2 = receiver(port, &second).expect("ffmpeg ran a moment ago");
         thread::sleep(Duration::from_secs(9));
         assert_eq!(size(&second), 0, "it published after being stopped");
-        assert!(engine.streamers.lock().unwrap().is_empty());
+        assert!(!engine.outputs.runs(List::Streamers));
         assert_eq!(engine.stream_state(), StreamState::Off);
         engine.shutdown();
         let _ = rx2.kill();

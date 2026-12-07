@@ -9,7 +9,6 @@ use crate::functions::Args;
 use crate::model::*;
 use crate::netvideo::Net;
 use crate::output::Padding;
-use crate::sources::ffmpeg;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
@@ -104,7 +103,7 @@ fn editing_profiles(dir: &str) -> Result<String, String> {
     let dir = format!("{dir}/profils");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let clip = format!("{dir}/clip.mp4");
-    let made = ffmpeg()
+    let made = crate::ffmpeg::command()
         .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -189,12 +188,16 @@ fn editing_profiles(dir: &str) -> Result<String, String> {
 
 /// The end padding of each recorder, to read once they are finished.
 fn paddings(engine: &Engine) -> Vec<(String, Pad)> {
-    engine.recorders.lock().unwrap().iter().map(|e| (e.label.clone(), e.padded.clone())).collect()
+    engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Recorders).map(|e| (e.label.clone(), e.padded.clone())).collect()
+    })
 }
 
 /// The same for each multi-recording.
 fn multi_paddings(engine: &Engine) -> Vec<(String, Pad)> {
-    engine.multi.lock().unwrap().iter().map(|(_, e)| (e.label.clone(), e.padded.clone())).collect()
+    engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Multi).map(|e| (e.label.clone(), e.padded.clone())).collect()
+    })
 }
 
 /// The longest end padding in seconds, and where each recording's picture
@@ -346,7 +349,7 @@ pub(crate) fn least_waiting(rt: &crate::sources::InputRt, span: Duration) -> Res
 fn check(dir: &str) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let clip = format!("{dir}/source.mp4");
-    let made = ffmpeg()
+    let made = crate::ffmpeg::command()
         .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -453,7 +456,7 @@ fn check(dir: &str) -> Result<String, String> {
     // Two recorders, a stream, separate recordings and replay, all at once.
     let first = engine.start_recording(dir)?;
     let received = format!("{dir}/diffusion.flv");
-    let mut server = ffmpeg()
+    let mut server = crate::ffmpeg::command()
         .args(["-y", "-listen", "1", "-timeout", "10", "-f", "flv", "-i"])
         .arg("rtmp://127.0.0.1:19350/live/test")
         .args(["-c", "copy"])
@@ -488,10 +491,14 @@ fn check(dir: &str) -> Result<String, String> {
     }
 
     let peak = rt.peak();
-    let (dropped, repeated) = engine.recorders.lock().unwrap().iter().fold((0, 0), |(d, r), e| {
-        (d + e.dropped.load(Ordering::Relaxed), r + e.repeated.load(Ordering::Relaxed))
+    let (dropped, repeated) = engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Recorders).fold((0, 0), |(d, r), e| {
+            (d + e.dropped.load(Ordering::Relaxed), r + e.repeated.load(Ordering::Relaxed))
+        })
     });
-    let cut: u64 = engine.streamers.lock().unwrap().iter().map(|e| e.cut.load(Ordering::Relaxed)).sum();
+    let cut: u64 = engine
+        .outputs
+        .read(|l| l.encoders(crate::outputs::List::Streamers).map(|e| e.cut.load(Ordering::Relaxed)).sum());
     let fps = engine.stats.ticks_per_sec.load(Ordering::Relaxed);
     let project_fps = engine.state.lock().unwrap().project.fps;
     let frame_s = 1.0 / project_fps.max(1) as f64;
@@ -592,7 +599,7 @@ mod tests {
         let dir = dir.to_string_lossy().into_owned();
         std::fs::create_dir_all(&dir).unwrap();
         let clip = format!("{dir}/clip.mp4");
-        let made = ffmpeg()
+        let made = crate::ffmpeg::command()
             .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=20"])
             .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
@@ -606,7 +613,7 @@ mod tests {
         let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // 48 000 samples relabelled as 47 976 a second, then brought back to
         // 48 000: the sender delivers 24 samples a second too many.
-        let mut sender = ffmpeg()
+        let mut sender = crate::ffmpeg::command()
             .args(["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30"])
             .args(["-re", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000"])
             .args(["-af", "asetrate=47976,aresample=48000"])
@@ -664,9 +671,11 @@ mod tests {
             }
         }
         let late = engine.stats.late_ticks.load(Ordering::Relaxed);
-        let (sent, dropped, repeated) = engine.recorders.lock().unwrap().iter().fold((0, 0, 0), |t, e| {
-            let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
-            (t.0 + get(&e.sent), t.1 + get(&e.dropped), t.2 + get(&e.repeated))
+        let (sent, dropped, repeated) = engine.outputs.read(|l| {
+            l.encoders(crate::outputs::List::Recorders).fold((0, 0, 0), |t, e| {
+                let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+                (t.0 + get(&e.sent), t.1 + get(&e.dropped), t.2 + get(&e.repeated))
+            })
         });
         let pads = paddings(&engine);
         engine.shutdown();

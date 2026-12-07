@@ -383,6 +383,53 @@ fn open_by(key: &SealKey, sealed: &[u8]) -> Option<Vec<u8>> {
     ChaCha20Poly1305::new(Key::from_slice(key)).decrypt(Nonce::from_slice(nonce), body).ok()
 }
 
+/// Ends a running process and everything it started, knowing only its
+/// number: the group it leads when started with `prepare_child`, then itself.
+pub fn end_process_tree_by_id(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill only sends a signal; a negative number names the group.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+/// Only Windows installers look for a running LiveCraft.
+pub fn announce_running() {}
+
+/// The locale the session runs in, such as `fr_FR.UTF-8`.
+pub fn system_language() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty())
+}
+
+/// There are no drive letters to list here: a disc is opened from an image
+/// or a folder.
+pub fn optical_drives() -> Vec<String> {
+    Vec::new()
+}
+
+/// Not measured here.
+pub fn handle_count() -> Option<u32> {
+    None
+}
+
+/// The NDI and OMT runtimes are only looked for on Windows so far: elsewhere
+/// they count as missing, and the rest of LiveCraft works without them.
+pub struct Library(std::convert::Infallible);
+
+impl Library {
+    pub fn open(_candidates: &[PathBuf]) -> Option<Self> {
+        None
+    }
+
+    /// # Safety
+    /// Never callable: no `Library` exists on this system.
+    pub unsafe fn symbol<T: Copy>(&self, _name: &str) -> Result<T, String> {
+        match self.0 {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

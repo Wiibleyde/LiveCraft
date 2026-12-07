@@ -4,14 +4,13 @@
 //! program is shipped: they are started from where they are installed, as
 //! ffmpeg is.
 
-use crate::platform::end_process_tree;
-use crate::sources::InputRt;
+use crate::platform::{end_process_tree, prepare_child};
+use crate::sources::{InputRt, PastEnd, Viewer};
 use crate::titles;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -70,15 +69,6 @@ impl Converter {
     }
 }
 
-fn no_window(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd
-}
-
 /// PowerPoint is driven through automation, which it registers on install.
 fn powerpoint_installed() -> bool {
     let mut c = Command::new("reg");
@@ -86,7 +76,8 @@ fn powerpoint_installed() -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    no_window(&mut c).status().is_ok_and(|s| s.success())
+    prepare_child(&mut c);
+    c.status().is_ok_and(|s| s.success())
 }
 
 /// LibreOffice is rarely on the `PATH` on Windows: its usual folders count too.
@@ -218,8 +209,8 @@ pub fn convert(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child =
-        no_window(&mut cmd).spawn().map_err(|e| t!("slides.wont_start", program = conv.name(), error = e))?;
+    prepare_child(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| t!("slides.wont_start", program = conv.name(), error = e))?;
     let (tx, rx) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
         thread::spawn(move || {
@@ -307,7 +298,8 @@ fn end_started_powerpoint(out: &Path, image: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let _ = no_window(&mut kill).status();
+    prepare_child(&mut kill);
+    let _ = kill.status();
 }
 
 /// What `-EncodedCommand` takes: the script as UTF-16, in base64. It avoids
@@ -383,7 +375,7 @@ fn prepare(
     rt.set_status(t!("slides.opening", program = conv.name()));
     // The slide the show stands on goes up as soon as it exists: a format
     // change converts again, and the screen must not fall back to slide 1.
-    let wanted = rt.item.load(Ordering::Relaxed) as usize + 1;
+    let wanted = rt.item() as usize + 1;
     let mut early = false;
     let n = convert(&conv, file, dir, w, h, &|| rt.stopped(), &mut |done, total| {
         rt.set_status(t!("slides.converting", done = done, total = total));
@@ -399,28 +391,17 @@ fn prepare(
 }
 
 fn show(rt: &InputRt, dir: &Path, count: usize, w: usize, h: usize) {
-    rt.items.store(count as u64, Ordering::Relaxed);
-    let mut index = (rt.item.load(Ordering::Relaxed) as usize).min(count - 1);
-    let mut shown = None;
-    while !rt.stopped() {
-        let jump = rt.select.swap(-1, Ordering::Relaxed);
-        if jump >= 0 {
-            // Past the end means the last slide, as a clicker held too long.
-            index = (jump as usize).min(count - 1);
-        }
-        if shown != Some(index) {
-            shown = Some(index);
-            rt.item.store(index as u64, Ordering::Relaxed);
-            match titles::load_image(&slide_file(dir, index + 1).to_string_lossy(), w, h) {
-                Ok(f) => {
-                    rt.publish(f);
-                    rt.clear_status();
-                }
-                Err(e) => rt.set_status(t!("slides.slide_unreadable", error = e)),
+    // Past the end means the last slide, as a clicker held too long.
+    let viewer = Viewer { count, past_end: PastEnd::Clamp, every: None, tick: Duration::from_millis(20) };
+    viewer.run(rt, rt.item() as usize, |index| {
+        match titles::load_image(&slide_file(dir, index + 1).to_string_lossy(), w, h) {
+            Ok(f) => {
+                rt.publish(f);
+                rt.clear_status();
             }
+            Err(e) => rt.set_status(t!("slides.slide_unreadable", error = e)),
         }
-        thread::sleep(Duration::from_millis(20));
-    }
+    });
 }
 
 /// Builds a small presentation by hand: one blank slide per colour, the
@@ -617,6 +598,7 @@ fn stored_zip(parts: &[(String, String)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::Transport;
 
     const COLOURS: [[u8; 3]; 3] = [[230, 20, 20], [20, 200, 40], [30, 40, 220]];
 
@@ -659,7 +641,8 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut other = Command::new("ping");
         other.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
-        let mut other = no_window(&mut other).spawn().unwrap();
+        prepare_child(&mut other);
+        let mut other = other.spawn().unwrap();
         std::fs::write(out.join("powerpoint.pid"), other.id().to_string()).unwrap();
         end_started_powerpoint(&out, "POWERPNT.EXE");
         thread::sleep(Duration::from_millis(1500));
@@ -676,10 +659,12 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut ours = Command::new("ping");
         ours.args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null());
-        let mut ours = no_window(&mut ours).spawn().unwrap();
+        prepare_child(&mut ours);
+        let mut ours = ours.spawn().unwrap();
         let mut bystander = Command::new("ping");
         bystander.args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null());
-        let mut bystander = no_window(&mut bystander).spawn().unwrap();
+        prepare_child(&mut bystander);
+        let mut bystander = bystander.spawn().unwrap();
         std::fs::write(
             out.join("powerpoint.pid"),
             format!(
@@ -799,15 +784,15 @@ mod tests {
         thread::spawn(move || run_with(&worker, &path, 320, 180, || Some(conv2)));
         // The first slide may go up before the others are made.
         wait_for("first slide", 180, || centre(&rt).is_some_and(|c| near(c, COLOURS[0])));
-        wait_for("every slide", 60, || rt.items.load(Ordering::Relaxed) == 3);
+        wait_for("every slide", 60, || rt.items() == 3);
         assert_eq!(rt.status(), None);
-        rt.select.store(2, Ordering::Relaxed);
+        rt.control(Transport::Select(2));
         wait_for("third slide", 5, || centre(&rt).is_some_and(|c| near(c, COLOURS[2])));
-        assert_eq!(rt.item.load(Ordering::Relaxed), 2);
-        rt.select.store(40, Ordering::Relaxed);
+        assert_eq!(rt.item(), 2);
+        rt.control(Transport::Select(40));
         thread::sleep(Duration::from_millis(200));
-        assert_eq!(rt.item.load(Ordering::Relaxed), 2, "past the end stays on the last slide");
-        rt.select.store(1, Ordering::Relaxed);
+        assert_eq!(rt.item(), 2, "past the end stays on the last slide");
+        rt.control(Transport::Select(1));
         wait_for("second slide", 5, || centre(&rt).is_some_and(|c| near(c, COLOURS[1])));
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);

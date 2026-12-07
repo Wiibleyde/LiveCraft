@@ -32,7 +32,7 @@ Sound from a microphone, an NDI or OMT sender or a video call guest (heard at th
 receiving the call) runs on that device's clock, not ours: the sound loop learns how fast each one runs and
 plays it at that speed, keeping what waits near 10 ms, so a fast device does not fall further and further
 behind the picture, which these sources show as it arrives. The speed is played through a cubic resampler
-(`Smooth`) whose read position moves a fraction of a frame per output frame, not a whole frame more or less in
+(`Smooth`, in `drift.rs`) whose read position moves a fraction of a frame per output frame, not a whole frame more or less in
 a block, which would add a step to a tone each time; so a tone keeps its pitch and its shape. The speed moves
 by a few dozen ppm at a time and is followed up to a frame a block (about 0.1 %) for a device; a device
 further off is cut back to the margin now and then, or given it back as a moment of silence. A network stream
@@ -51,37 +51,46 @@ Closing the program waits for that, and for every file still being finished. Str
 
 | File | Holds |
 | --- | --- |
-| `model.rs` | Everything that is saved: inputs, settings, the project |
-| `desk.rs` | What the buttons mean: preview, program, transitions, overlays. No threads |
+| `model.rs` | Everything that is saved: inputs, settings, the project. Also the counts of buses, overlay channels and stingers, and `Input::links`, the one list of the inputs an input points to; closing, appending, `desk::shown_by` and the mixer's picture fingerprint each pick the kinds of link they follow |
+| `desk.rs` | What the buttons mean: preview, program, transitions, overlays. No threads and no clock: every action that starts something in time is given the time |
 | `engine.rs` | Starts the threads, owns sources and outputs |
-| `mixer.rs` | The video loop: what to compose, and reusing what has not changed |
+| `mixer/` | The video loop: what to compose, and reusing what has not changed. `mod.rs` works out the plan and the output's fingerprint, and holds the picture pools and delays; `render.rs` draws inputs, mixes, sets, layers and overlays, at the output's size or a card's; `cards.rs` makes the input cards, a few each tick, with the same drawing at card size; `video_loop.rs` runs the tick and the playlist; `fanout.rs` hands the program out to preview, routes and outputs; `multiview.rs` draws the multiview; `tests.rs` holds the tests |
+| `triggers.rs` | What the desk asks of the running inputs, and the triggers: on an event or a playing time, each after its delay; one that fails says why |
 | `canvas.rs` | The steps of composing, which the processor and the graphics card both follow |
-| `frame.rs`, `fx.rs`, `transitions.rs` | Pixels on the processor: blending, scaling, colour, keys, effects |
-| `gpu.rs`, `gpu.wgsl` | Pixels on the graphics card, with the same arithmetic |
+| `frame.rs`, `fx.rs`, `transitions.rs` | Pixels on the processor: blending, scaling, colour, keys, effects. `fx.rs` also lists an input's processing steps and a key's settings, which the card follows too |
+| `gpu/`, `gpu.wgsl` | Pixels on the graphics card, with the same arithmetic. `mod.rs` is the painter; `device.rs` opens the card; `work.rs` gathers its commands, pictures and uploads; `readback.rs` brings pictures back; `canvas.rs` composes; `process.rs` applies an input's settings |
+| `cache.rs` | Small caches: keys by a shared value's address, and maps that start afresh when full |
 | `nv12.rs` | Pictures as encoders take them: NV12 planes in BT.709, made on the card or the processor |
 | `sets.rs` | Virtual sets: built-in decors and camera moves; the mixer composes them |
-| `sources.rs`, `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
+| `sources/` | Live inputs. `mod.rs` starts one and picks how it runs, and keeps a source that panics from freezing silently; `rt.rs` is what an input shares with the mixer, and `Transport`, how the desk asks it to play, pause, move or jump; `ring.rs` its sound queue; `pipe.rs` what ffmpeg pipes and the filters that fit it; `decoder.rs` one ffmpeg run of an input and reading its pictures; `ffmpeg_log.rs` reading ffmpeg's log; `capture.rs` cameras, cards and streams through ffmpeg, restarted when lost; `synth.rs` the generated inputs (tone, clock, photos, ticker, countdown, titles, telestrator, system sound) and the item viewer photos and slides share; `audio_in.rs` sound devices |
+| `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
 | `capture_mode.rs` | The video modes a DirectShow camera lists (Windows only): which one to open at the show's size and rate, the picker's list, and the retry with no options |
 | `decode.rs` | Which files and streams the graphics card decodes |
 | `deinterlace.rs` | Deinterlacing cameras, streams and files: off, on, or only the pictures found or said to be interlaced |
 | `call.rs` | Video calls: the guest's link and page, and the call received in the windowless browser |
 | `slides.rs` | Presentations, turned into one picture per slide by PowerPoint or LibreOffice |
 | `clock.rs` | The shared clock: pacing the loops, placing pictures and sound in encoders |
+| `drift.rs` | Keeping live sound in step with the clock: each device's speed learnt and played at (`Drift`, `Smooth`) |
+| `tone_check.rs` | Whether a stretch of sound is the test tone, for the live check and the drift tests |
 | `playout.rs` | Network inputs played by stream time: the play position, its latency, and the picture queue (capped in bytes) |
-| `audio.rs`, `dsp.rs` | The sound loop, buses and per-input processing |
+| `audio.rs`, `dsp.rs`, `pcm.rs` | The sound loop, buses and per-input processing; sound as 16-bit samples through pipes and sockets |
 | `plugins.rs`, `clap.rs` | CLAP plug-ins: finding, running and saving them. Their own thread starts, saves and shows them; the sound thread only runs blocks, without waiting on a lock. Tests build `fixtures/clap-test-gain` |
-| `output.rs`, `outputs.rs` | One encoder, starting and stopping them, and restarting a dropped stream (2 s, 5 s, then every 10 s, with the settings it started with; it gives up on an error that cannot heal, as a refused key or a bad address) |
+| `output.rs`, `outputs.rs` | One encoder, starting and stopping them, and restarting a dropped stream (2 s, 5 s, then every 10 s, with the settings it started with; it gives up on an error that cannot heal, as a refused key or a bad address). `outputs.rs` holds every running encoder in one registry (`Outputs`), which the loops feed through; an output that fails is looked into on a thread of its own, never on the loops |
+| `fault.rs` | What an output's ffmpeg log says went wrong: one table of words, telling the card's encoder from the destination, the line worth showing, and what waiting cannot heal |
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
-| `netvideo.rs`, `ndi.rs`, `omt.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped |
-| `replay.rs`, `extras.rs` | Instant replay, scripts, data sources, PTZ |
-| `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash |
+| `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` sends the program |
+| `replay.rs` | Instant replay |
+| `script_lines.rs` | Line scripts (`API.Function(...)`, `Sleep`, loops); a failed call is reported and ends the script |
+| `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash; the stop and sleep both script languages share |
+| `datasource.rs` | Titles linked to a CSV or text file, each file read once a second |
+| `ptz.rs` | PTZ camera control over VISCA |
 | `delay.rs` | Video Delay: the pictures and sound kept to show an input again later; the mixer and the sound loop feed it |
-| `functions.rs`, `api.rs` | Named functions, and HTTP and TCP remote control, also https for guests |
+| `functions.rs`, `api.rs` | Named functions, read once by name into `Function` from one table, with the arguments every caller reads the same way (`Args::from_pairs`); HTTP and TCP remote control, also https for guests |
 | `vmix_import.rs` | Reading `.vmix` projects |
 | `secret.rs` | Sealing secrets in the session file |
 | `update.rs` | Whether a newer version is out: one request to GitHub's releases, at most once a day |
-| `platform.rs`, `platform/` | What differs between Windows, Linux and macOS: capture devices, ending child processes, screens, browser, folders, the key that seals secrets, the private channel between starts |
+| `platform.rs`, `platform/` | What differs between Windows, Linux and macOS: capture devices, ending child processes, screens, browser, folders, the key that seals secrets, the private channel between starts, the system language, optical drives, the handle count, loading the NDI/OMT runtimes, plug-in editor windows, and the installer's "running" mark |
 | `instance.rs` | One window per person: a later start, such as a double-clicked project, hands its project to the window already open and ends |
 | `ui.rs`, `ui/`, `widgets.rs` | The window |
 | `i18n.rs`, `locales/` | Interface text: `t!("key")` reads it from one catalog per language |

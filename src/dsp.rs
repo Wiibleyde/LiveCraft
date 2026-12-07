@@ -1,8 +1,8 @@
 //! Per-input sound treatment: channel select, noise gate, compressor,
 //! graphic equaliser, gain and delay. Works on interleaved stereo blocks.
 
+use crate::clock::AUDIO_RATE;
 use crate::model::AudioCfg;
-use crate::sources::AUDIO_RATE;
 use std::collections::VecDeque;
 
 pub const EQ_BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];

@@ -7,6 +7,8 @@ use crate::functions::Args;
 use crate::model::*;
 use crate::output::Encoder;
 use crate::titles::{Stroke, StrokeShape};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -215,29 +217,6 @@ pub fn parse_query(q: &str) -> HashMap<String, String> {
         .collect()
 }
 
-pub fn base64_decode(s: &str) -> Vec<u8> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    for v in s.bytes().filter_map(value) {
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    out
-}
-
 /// `<outputs>` lists, for each running output, how many of its pictures were
 /// refused for lack of room. Read-only: the counters are plain atomics.
 fn outputs_xml(list: &[(&str, u64)]) -> String {
@@ -250,15 +229,13 @@ fn outputs_xml(list: &[(&str, u64)]) -> String {
 }
 
 impl Engine {
-    /// Pictures refused by each running output, by kind. Each list is locked
-    /// on its own and let go before the state is read.
+    /// Pictures refused by each running output, by kind. The registry and
+    /// the replay are each locked on their own and let go before the state
+    /// is read.
     fn output_drops(&self) -> Vec<(&'static str, u64)> {
+        let mut v: Vec<(&'static str, u64)> =
+            self.outputs.stats().into_iter().map(|s| (s.list.api_name(), s.dropped)).collect();
         let count = |e: &Encoder| e.dropped.load(Ordering::Relaxed);
-        let mut v = Vec::new();
-        v.extend(self.recorders.lock().unwrap().iter().map(|e| ("recording", count(e))));
-        v.extend(self.streamers.lock().unwrap().iter().map(|e| ("streaming", count(e))));
-        v.extend(self.multi.lock().unwrap().iter().map(|(_, e)| ("multiCorder", count(e))));
-        v.extend(self.srt.lock().unwrap().iter().map(|(_, e)| ("srt", count(e))));
         v.extend(self.replay.lock().unwrap().cams.iter().map(|c| ("replay", count(&c.encoder))));
         v
     }
@@ -283,13 +260,10 @@ impl Engine {
         for (n, i) in p.inputs.iter().enumerate() {
             let rt = self.rt(i.id);
             let state = if rt.as_ref().is_some_and(|r| r.is_playing()) { "Running" } else { "Paused" };
-            let pos = rt.as_ref().map_or(0, |r| r.pos_ms.load(Ordering::Relaxed));
-            let dur = rt.as_ref().map_or(0, |r| r.dur_ms.load(Ordering::Relaxed));
+            let pos = rt.as_ref().map_or(0, |r| r.pos_ms());
+            let dur = rt.as_ref().map_or(0, |r| r.dur_ms());
             // Lists, photos and slides count from 1 here, as SelectIndex does.
-            let index = rt
-                .as_ref()
-                .filter(|r| r.items.load(Ordering::Relaxed) > 0)
-                .map_or(0, |r| r.item.load(Ordering::Relaxed) + 1);
+            let index = rt.as_ref().filter(|r| r.items() > 0).map_or(0, |r| r.item() + 1);
             let looped = matches!(i.kind, Kind::Video { looped: true, .. });
             let title = esc(&i.name);
             let cap = |b: bool| if b { "True" } else { "False" };
@@ -358,8 +332,7 @@ impl Engine {
         x.push_str(&outputs_xml(&outputs));
         // Why an output stopped by itself, until recording or streaming
         // starts again. Stream keys are masked, as on screen.
-        let keys: Vec<String> = s.project.streams.iter().map(|d| d.key.trim().to_string()).collect();
-        let failure = keys.iter().filter(|k| !k.is_empty()).fold(failure, |e, k| e.replace(k, "••••"));
+        let failure = crate::outputs::mask_keys(&failure, &s.stream_keys());
         x.push_str(&format!("<outputError>{}</outputError>", esc(&failure)));
         x.push_str("</vmix>");
         x
@@ -386,7 +359,6 @@ impl Engine {
 
     /// Adds a stroke from the browser page to a Telestrator input.
     fn telestrator_stroke(&self, id: u64, spec: &str) {
-        let Some(rt) = self.rt(id) else { return };
         let mut fields = spec.split('|');
         let shape = match fields.next() {
             Some("rect") => StrokeShape::Rect,
@@ -405,23 +377,24 @@ impl Engine {
                 Some((a.parse().ok()?, b.parse().ok()?))
             })
             .collect();
-        rt.strokes.lock().unwrap().push(Stroke { shape, points, color: [c(0), c(2), c(4)], size });
-        rt.strokes_gen.fetch_add(1, Ordering::Release);
+        self.telestrator_add(id, Stroke { shape, points, color: [c(0), c(2), c(4)], size });
+    }
+
+    /// Draws a mark on a telestrator input.
+    pub fn telestrator_add(&self, id: u64, mark: Stroke) {
+        if let Some(rt) = self.rt(id) {
+            rt.add_stroke(mark);
+        }
     }
 
     pub fn telestrator_clear(&self, id: u64, last_only: bool) {
-        let Some(rt) = self.rt(id) else { return };
-        let mut list = rt.strokes.lock().unwrap();
-        if last_only {
-            list.pop();
-        } else {
-            list.clear();
+        if let Some(rt) = self.rt(id) {
+            rt.clear_strokes(last_only);
         }
-        rt.strokes_gen.fetch_add(1, Ordering::Release);
     }
 
     fn handle_function(self: &Arc<Self>, name: &str, q: &HashMap<String, String>) -> Result<(), String> {
-        let args = Args::from_query(q);
+        let (args, _) = Args::from_pairs(q);
         if name.starts_with("Telestrator") {
             let id = {
                 let s = self.state.lock().unwrap();
@@ -556,7 +529,10 @@ impl Engine {
         // A guest link is its own key: it opens that guest's page and call,
         // and nothing else, so it needs no password and gives none away.
         if guest.is_none() && !local && !password.is_empty() {
-            let given = String::from_utf8_lossy(&base64_decode(&auth)).into_owned();
+            let given = BASE64_STANDARD
+                .decode(auth.trim())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             if given.split_once(':').map(|(_, p)| p) != Some(password.as_str()) {
                 let _ = reader.get_mut().write_all(
                     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"LiveCraft\"\r\n\
@@ -865,11 +841,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_auth_decodes() {
-        assert_eq!(base64_decode("dXNlcjpzZWNyZXQ="), b"user:secret");
-    }
-
-    #[test]
     fn special_characters_are_escaped() {
         assert_eq!(esc("a<b&\"c\""), "a&lt;b&amp;&quot;c&quot;");
     }
@@ -1073,7 +1044,7 @@ mod tests {
         assert!(offer_by_get.starts_with("HTTP/1.1 405"), "{offer_by_get}");
         assert_eq!(engine.state.lock().unwrap().project.program, Some(1), "nothing was cut");
 
-        let auth = format!("Authorization: Basic {}\r\n", crate::secret::base64(b"x:secret"));
+        let auth = format!("Authorization: Basic {}\r\n", BASE64_STANDARD.encode(b"x:secret"));
         let with_password =
             format!("GET /api/?Function=Cut HTTP/1.1\r\nHost: 192.168.1.20:8088\r\n{auth}\r\n");
         assert!(ask_from_afar(&engine, &with_password).starts_with("HTTP/1.1 200"));

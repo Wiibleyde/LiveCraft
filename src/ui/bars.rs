@@ -2,7 +2,29 @@
 
 use super::*;
 
+/// What a closed padlock keeps from a click. It protects the window's sensitive
+/// buttons only: the remote control is not held by it.
+#[derive(Clone, Copy)]
+pub(super) enum Guarded {
+    Stop,
+    CloseInput,
+    OpenProject,
+}
+
 impl App {
+    /// True, after saying why, while the padlock is closed.
+    pub(super) fn padlocked(&mut self, what: Guarded) -> bool {
+        if !self.with(|s| s.padlock) {
+            return false;
+        }
+        self.say(match what {
+            Guarded::Stop => t!("bars.locked_stop"),
+            Guarded::CloseInput => t!("inputs.locked_close"),
+            Guarded::OpenProject => t!("inputs.locked_open_project"),
+        });
+        true
+    }
+
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         let locked = self.with(|s| s.padlock);
@@ -148,9 +170,10 @@ impl App {
     /// start, replaces the desk: it asks first, and never gets past the padlock.
     /// A file that cannot be read is reported at once, without asking.
     pub(super) fn open_from_outside(&mut self, path: String) {
-        if self.with(|s| s.padlock) {
-            self.say(t!("inputs.locked_open_project"));
-        } else if let Err(msg) = check_readable(&path) {
+        if self.padlocked(Guarded::OpenProject) {
+            return;
+        }
+        if let Err(msg) = check_readable(&path) {
             self.say(msg);
         } else if self.with(|s| s.project.inputs.is_empty()) {
             self.open_path(path);
@@ -247,9 +270,7 @@ impl App {
             }
             if m {
                 if recording {
-                    if locked {
-                        self.say(t!("bars.locked_stop"));
-                    } else {
+                    if !self.padlocked(Guarded::Stop) {
                         self.engine.stop_recording();
                         self.say(t!("bars.recording_done"));
                     }
@@ -275,9 +296,7 @@ impl App {
             }
             if m {
                 if streaming {
-                    if locked {
-                        self.say(t!("bars.locked_stop"));
-                    } else {
+                    if !self.padlocked(Guarded::Stop) {
                         self.engine.stop_streaming();
                     }
                 } else if let Err(e) = self.engine.start_streaming() {
@@ -289,9 +308,7 @@ impl App {
             self.multi_open |= g;
             if m {
                 if multi {
-                    if locked {
-                        self.say(t!("bars.locked_stop"));
-                    } else {
+                    if !self.padlocked(Guarded::Stop) {
                         self.engine.stop_multi();
                         self.say(t!("bars.multi_record_done"));
                     }
@@ -337,9 +354,7 @@ impl App {
     pub(super) fn status_line(&mut self, ui: &mut egui::Ui) {
         if let Some(err) = self.engine.output_error.lock().unwrap().take() {
             // Stream keys never reach the screen, even inside an error.
-            let keys: Vec<String> =
-                self.with(|s| s.project.streams.iter().map(|d| d.key.trim().to_string()).collect());
-            let shown = crate::outputs::mask_keys(&err, &keys);
+            let shown = crate::outputs::mask_keys(&err, &self.with(|s| s.stream_keys()));
             self.message = Some((shown, Instant::now()));
         }
         if let Some(err) = self.engine.script_error.lock().unwrap().take() {
@@ -392,9 +407,7 @@ impl App {
             } else if let Some(failure) = failure {
                 // An output that stopped by itself stays said until it starts
                 // again: a message gone after 12 s is easy to miss mid-show.
-                let keys: Vec<String> =
-                    self.with(|s| s.project.streams.iter().map(|d| d.key.trim().to_string()).collect());
-                let shown = keys.iter().filter(|k| !k.is_empty()).fold(failure, |e, k| e.replace(k, "••••"));
+                let shown = crate::outputs::mask_keys(&failure, &self.with(|s| s.stream_keys()));
                 ui.add_space(16.0);
                 ui.label(RichText::new(shown).size(11.0).color(RED))
                     .on_hover_text(t!("bars.output_failed_tip"));
@@ -414,7 +427,9 @@ impl App {
             return;
         };
         let dir = user_dir(crate::platform::pictures_dir());
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.say(t!("bars.snapshot_folder_failed", path = dir.display(), error = e));
+        }
         let name = chrono::Local::now().format("instantane-%Y%m%d-%H%M%S.png").to_string();
         let picked = FileDialog::new()
             .add_filter("Image", &["png", "jpg", "bmp"])

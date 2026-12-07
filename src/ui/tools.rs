@@ -3,7 +3,7 @@
 
 use super::settings::audio_pick;
 use super::*;
-use crate::extras::{Ptz, ptz_send};
+use crate::ptz::{Ptz, ptz_send};
 use crate::replay;
 use crate::titles::{Stroke as Mark, StrokeShape};
 
@@ -146,17 +146,13 @@ impl App {
                     ui.label(t!("tools.frames"));
                     ui.label(t!("tools.dropped"));
                     ui.end_row();
-                    let mut row = |e: &crate::output::Encoder| {
-                        ui.label(&e.label);
-                        ui.label(codec_label(&e.codec));
-                        ui.label(e.sent.load(Ordering::Relaxed).to_string());
-                        ui.label(e.dropped.load(Ordering::Relaxed).to_string());
+                    for s in self.engine.outputs.stats() {
+                        ui.label(s.label);
+                        ui.label(codec_label(&s.codec));
+                        ui.label(s.sent.to_string());
+                        ui.label(s.dropped.to_string());
                         ui.end_row();
-                    };
-                    self.engine.recorders.lock().unwrap().iter().for_each(&mut row);
-                    self.engine.streamers.lock().unwrap().iter().for_each(&mut row);
-                    self.engine.multi.lock().unwrap().iter().for_each(|(_, e)| row(e));
-                    self.engine.srt.lock().unwrap().iter().for_each(|(_, e)| row(e));
+                    }
                 });
             });
         self.stats_open = open;
@@ -188,10 +184,10 @@ impl App {
                 audio_pick(ui, "multi-son", &mut self.multi_audio);
                 let running = self.engine.is_multi();
                 if ui.button(if running { t!("tools.stop") } else { t!("tools.start_btn") }).clicked() {
-                    if running && self.with(|s| s.padlock) {
-                        self.say(t!("tools.locked_stop"));
-                    } else if running {
-                        self.engine.stop_multi();
+                    if running {
+                        if !self.padlocked(bars::Guarded::Stop) {
+                            self.engine.stop_multi();
+                        }
                     } else {
                         let dir = self.saved.record_dir.clone();
                         let (ids, audio) = (self.multi_ids.clone(), self.multi_audio);
@@ -264,12 +260,8 @@ impl App {
                             self.engine.replay_mark_last(secs);
                         }
                     }
-                    if ui.button(t!("tools.stop")).clicked() {
-                        if self.with(|s| s.padlock) {
-                            self.say(t!("tools.locked_stop"));
-                        } else {
-                            self.engine.replay_stop();
-                        }
+                    if ui.button(t!("tools.stop")).clicked() && !self.padlocked(bars::Guarded::Stop) {
+                        self.engine.replay_stop();
                     }
                 });
                 ui.add(
@@ -408,10 +400,10 @@ impl App {
 
     pub(super) fn telestrator_window(&mut self, ctx: &egui::Context, project: &Project) {
         let Some(id) = self.telestrator_for else { return };
-        let Some(rt) = self.engine.rt(id) else {
+        if self.engine.rt(id).is_none() {
             self.telestrator_for = None;
             return;
-        };
+        }
         let aspect = project.out_w as f32 / project.out_h.max(1) as f32;
         let mut open = true;
         // Drawn over its chosen picture, or over the output when it has none.
@@ -468,8 +460,7 @@ impl App {
                         _ => StrokeShape::Line,
                     };
                     let mark = Mark { shape, points, color: self.tele_color, size: self.tele_size };
-                    rt.strokes.lock().unwrap().push(mark);
-                    rt.strokes_gen.fetch_add(1, Ordering::Release);
+                    self.engine.telestrator_add(id, mark);
                 }
                 ui.label(RichText::new(t!("tools.telestrator_hint")).small().color(DIM));
             });

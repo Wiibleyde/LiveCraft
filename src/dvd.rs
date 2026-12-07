@@ -65,37 +65,11 @@ pub fn optical_drives_cached() -> Vec<String> {
     match &*cache {
         Some((at, drives)) if at.elapsed() < Duration::from_secs(5) => drives.clone(),
         _ => {
-            let drives = optical_drives();
+            let drives = crate::platform::optical_drives();
             *cache = Some((Instant::now(), drives.clone()));
             drives
         }
     }
-}
-
-/// Elsewhere than Windows there are no drive letters to list: a disc is
-/// opened from an image or a folder.
-#[cfg(not(windows))]
-fn optical_drives() -> Vec<String> {
-    Vec::new()
-}
-
-/// Drive letters of the computer's optical drives, such as `D:\`.
-#[cfg(windows)]
-fn optical_drives() -> Vec<String> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
-    // DRIVE_CDROM, as documented for GetDriveTypeW; DVD drives report it too.
-    const DRIVE_CDROM: u32 = 5;
-    // SAFETY: no arguments; returns a bit mask of the drive letters in use.
-    let mask = unsafe { GetLogicalDrives() };
-    (0..26u8)
-        .filter(|n| mask & (1 << n) != 0)
-        .map(|n| format!("{}:\\", (b'A' + n) as char))
-        .filter(|root| {
-            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-            // SAFETY: `wide` is a NUL-terminated UTF-16 root path that outlives the call.
-            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_CDROM }
-        })
-        .collect()
 }
 
 /// The titles of a disc, folder or image, in order.
@@ -313,7 +287,7 @@ mod tests {
             assert_eq!(titles(&iso).unwrap(), found);
             assert_eq!(recognise(Path::new(&iso)), Some(iso.clone()));
             // ffmpeg opens the same image and title with the same arguments.
-            let played = crate::sources::ffmpeg()
+            let played = crate::ffmpeg::command()
                 .args(input_args(&iso, 2))
                 .args(["-frames:v", "1", "-f", "null", "-"])
                 .stderr(std::process::Stdio::null())

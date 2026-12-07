@@ -64,6 +64,7 @@ bars.session_not_saved_tip = Another open LiveCraft holds the session: this wind
 bars.nothing_to_capture = Nothing to capture
 bars.image_saved = Image saved: {path}
 bars.snapshot_failed = Snapshot failed: {error}
+bars.snapshot_folder_failed = The folder {path} could not be created: {error}
 
 # src/ui.rs
 app.capture_failed = Capture failed: {error}
@@ -72,6 +73,8 @@ app.first_again = The other LiveCraft has closed: this window saves the session 
 app.session_set_aside = The other LiveCraft has closed: this window saves the session again. Its last session is kept beside it, in {file}.
 app.session_not_set_aside = The other LiveCraft has closed, but its session could not be set aside: this window still does not save it, and tries again every {seconds} seconds.
 app.channel_foreign = LiveCraft's private channel is held by another account or by a program with fewer rights: this window runs on its own.
+app.session_save_failed = The session could not be saved: {error}
+app.session_unreadable_kept = The saved session could not be read nor set aside: this window does not save over it, so it can still be recovered from {file}.
 
 # src/widgets.rs
 widgets.input_settings = Input settings
@@ -406,7 +409,6 @@ settings.active = Active
 settings.srt_outputs = SRT outputs
 settings.stop_srt = Stop SRT
 settings.start_srt = Start SRT
-settings.locked_unlock_to_stop = Locked: open the padlock to stop
 settings.folder = Folder…
 settings.recorder_n = Recorder {n}
 settings.video_kbps = Video (kb/s)
@@ -575,7 +577,6 @@ tools.multi_hint = One separate track per source, alongside the main recording
 tools.multi_none = No camera, video or capture
 tools.stop = Stop
 tools.start_btn = Start
-tools.locked_stop = Locked: open the padlock to stop
 tools.multi_started = {n} source(s) recorded separately
 tools.replay_title = Replay
 tools.replay_cams = Cameras to record (up to 8)
@@ -742,6 +743,7 @@ script.bad_duration = "duration" must be a number of milliseconds
 script.unknown_key = Unknown key "{name}" (use input, value, duration or selected_name)
 script.failed = Script stopped: {error}
 script.too_much_work = Too much work without a pause (a loop with no sleep, or data growing without end)
+trigger.failed = Trigger "{event}" of {input} ({function}): {error}
 functions.unknown_function = Unknown function: {name}
 functions.unknown_channel = Unknown channel
 functions.unreadable_duration = Unreadable duration: {value}
@@ -788,6 +790,7 @@ import.stream_destinations_skipped = Streaming destinations not imported: enter 
 
 # src/sources.rs
 sources.ffmpeg_missing = ffmpeg not found: install it for this source
+sources.crashed = This source stopped on an internal error
 sources.unreadable_image = Unreadable image: {error}
 sources.sequence_needs_number = The file name must end with a number
 sources.system_audio_unavailable = System audio unavailable
@@ -843,6 +846,7 @@ call.guest.no_answer = The studio is not answering. Try again in a moment.
 
 # src/output.rs
 output.ffmpeg_missing = ffmpeg not found: install it for this output
+output.ffmpeg_not_started = ffmpeg could not start: {reason}
 output.destination_not_responding = a destination is no longer responding
 
 # src/outputs.rs

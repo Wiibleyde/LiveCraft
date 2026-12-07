@@ -6,11 +6,11 @@
 //! and hear the tone. `--break freeze|silence|drop` spoils one link on purpose,
 //! to show that the check notices.
 
-use crate::clock::{TONE_HZ, judge_heard_tone};
 use crate::engine::Engine;
 use crate::functions::Args;
 use crate::model::*;
-use crate::sources::ffmpeg;
+use crate::platform::registry;
+use crate::tone_check::{TONE_HZ, judge_heard_tone};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -112,9 +112,12 @@ fn check(dir: &str, sabotage: Sabotage) -> Result<String, String> {
     let engine = Engine::start(project);
     let outcome = on_air(&engine, &server, &camera, &mic, dir, sabotage);
     // How the desk kept up explains a stream short of pictures.
-    let dropped: u64 =
-        engine.streamers.lock().unwrap().iter().map(|e| e.dropped.load(Ordering::Relaxed)).sum::<u64>()
-            + engine.srt.lock().unwrap().iter().map(|(_, e)| e.dropped.load(Ordering::Relaxed)).sum::<u64>();
+    let dropped: u64 = engine.outputs.read(|l| {
+        l.encoders(crate::outputs::List::Streamers)
+            .chain(l.encoders(crate::outputs::List::Srt))
+            .map(|e| e.dropped.load(Ordering::Relaxed))
+            .sum::<u64>()
+    });
     let pace = format!(
         "cadence {}/s, rendu {} µs, images perdues {dropped}",
         engine.stats.ticks_per_sec.load(Ordering::Relaxed),
@@ -240,7 +243,7 @@ fn pull(url: &str, pictures: &str, sound: &str, log: &str) -> Result<(), String>
 /// What ffmpeg says, warnings included, goes to `log`.
 fn pull_once(url: &str, pictures: &str, sound: &str, log: &str) -> Result<(), String> {
     let seconds = PULL_SECONDS.to_string();
-    let mut child = ffmpeg()
+    let mut child = crate::ffmpeg::command()
         .args(["-y", "-loglevel", "warning", "-i", url])
         .args([
             "-map",
@@ -425,51 +428,6 @@ impl Drop for Registration {
     }
 }
 
-mod registry {
-    use windows_sys::Win32::System::Registry::*;
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    pub fn exists(key: &str) -> bool {
-        let mut handle = std::ptr::null_mut();
-        // SAFETY: the name is NUL-terminated and the handle is closed at once.
-        unsafe {
-            let found = RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut handle) == 0;
-            if found {
-                RegCloseKey(handle);
-            }
-            found
-        }
-    }
-
-    pub fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
-        let data = wide(value);
-        let name = name.map(wide);
-        // SAFETY: strings are NUL-terminated and the size covers `data`.
-        let status = unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                wide(key).as_ptr(),
-                name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
-                REG_SZ,
-                data.as_ptr().cast(),
-                (data.len() * 2) as u32,
-            )
-        };
-        if status == 0 { Ok(()) } else { Err(format!("registre {key} : erreur {status}")) }
-    }
-
-    pub fn remove(key: &str) {
-        // SAFETY: the name is NUL-terminated.
-        unsafe {
-            RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr());
-            RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr());
-        }
-    }
-}
-
 type ScCreate = unsafe extern "C" fn(i32, i32, f32) -> *mut std::ffi::c_void;
 type ScSend = unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_void);
 type ScDelete = unsafe extern "C" fn(*mut std::ffi::c_void);
@@ -553,33 +511,17 @@ struct Softcam {
 
 impl Softcam {
     fn load(dll: &str) -> Result<Self, String> {
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        let path: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: the path is NUL-terminated; the library stays loaded for the
-        // rest of the process, so the function pointers never dangle.
+        let path = std::path::absolute(dll).map_err(|e| e.to_string())?;
+        let lib =
+            crate::platform::Library::open(&[path]).ok_or_else(|| format!("impossible de charger {dll}"))?;
+        // SAFETY: the types are those of softcam.h; the library stays loaded
+        // for the rest of the process, so the function pointers never dangle.
         unsafe {
-            let lib = LoadLibraryW(path.as_ptr());
-            if lib.is_null() {
-                return Err(format!("impossible de charger {dll}"));
-            }
-            let find = |name: &[u8]| {
-                GetProcAddress(lib, name.as_ptr()).ok_or_else(|| {
-                    format!("{dll} ne contient pas {}", String::from_utf8_lossy(&name[..name.len() - 1]))
-                })
-            };
             Ok(Self {
-                create: std::mem::transmute::<unsafe extern "system" fn() -> isize, ScCreate>(find(
-                    b"scCreateCamera\0",
-                )?),
-                send: std::mem::transmute::<unsafe extern "system" fn() -> isize, ScSend>(find(
-                    b"scSendFrame\0",
-                )?),
-                delete: std::mem::transmute::<unsafe extern "system" fn() -> isize, ScDelete>(find(
-                    b"scDeleteCamera\0",
-                )?),
-                connected: std::mem::transmute::<unsafe extern "system" fn() -> isize, ScConnected>(find(
-                    b"scIsConnected\0",
-                )?),
+                create: lib.symbol("scCreateCamera")?,
+                send: lib.symbol("scSendFrame")?,
+                delete: lib.symbol("scDeleteCamera")?,
+                connected: lib.symbol("scIsConnected")?,
             })
         }
     }
@@ -791,7 +733,7 @@ mod tests {
         let thousandth = sine(TONE_HZ * 1.001, TONE_LEVEL, 4.0);
         assert!(judge_heard_tone(&thousandth, SAMPLE_RATE).is_ok());
         // What the drift tests listen for is its pitch, which this is not.
-        assert!(crate::clock::judge_tone(&thousandth, SAMPLE_RATE).is_err());
+        assert!(crate::tone_check::judge_tone(&thousandth, SAMPLE_RATE).is_err());
         let mut gap = sine(TONE_HZ, TONE_LEVEL, 2.0);
         // 10.4 ms: the tone comes back 0.4 of a period out of step.
         gap.extend(std::iter::repeat_n(0.0, 500));

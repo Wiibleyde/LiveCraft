@@ -254,22 +254,43 @@ pub fn placement(w: usize, h: usize, p: &Position, mirror: bool) -> Placed {
     Placed::Turned(Turn { cx, cy, pan_x, pan_y, sin, cos, zoom, mirror, bounds: [l, r, t, b] })
 }
 
-/// Applies an input's settings to a source frame, in the order a signal
-/// passes through them: geometry, colour, key, then effects.
+/// One step of an input's processing. `steps` gives them in the order a
+/// signal passes through them, which the processor and the card both follow.
+pub enum Step<'a> {
+    /// Moved, zoomed, turned, cropped or mirrored, by its position.
+    Place,
+    /// Colour correction, then the key: one pass on the card.
+    ColourKey,
+    Effect(&'a Effect),
+}
+
+/// The steps an input's settings ask for: geometry, colour and key, then
+/// its effects in their order.
+pub fn steps(input: &Input) -> impl Iterator<Item = Step<'_>> {
+    let place = !input.position.is_identity() || input.mirror;
+    let colour_key = !input.colour.is_identity() || input.key.mode != KeyMode::Off;
+    let effects = input.effects.iter().filter(|e| e.enabled).map(Step::Effect);
+    place.then_some(Step::Place).into_iter().chain(colour_key.then_some(Step::ColourKey)).chain(effects)
+}
+
+/// Applies an input's settings to a source frame, step by step.
 pub fn process(src: &Frame, input: &Input, fill: Option<&Frame>) -> Frame {
-    let mut f = if !input.position.is_identity() || input.mirror {
-        src.transform(&input.position, input.mirror)
-    } else {
-        src.clone()
-    };
-    if !input.colour.is_identity() {
-        apply_colour(&mut f, &input.colour);
+    // Copied only once a step works on it.
+    let mut f: Option<Frame> = None;
+    for step in steps(input) {
+        match step {
+            Step::Place => f = Some(f.as_ref().unwrap_or(src).transform(&input.position, input.mirror)),
+            Step::ColourKey => {
+                let f = f.get_or_insert_with(|| src.clone());
+                if !input.colour.is_identity() {
+                    apply_colour(f, &input.colour);
+                }
+                apply_key(f, &input.key, fill);
+            }
+            Step::Effect(e) => apply_effect(f.get_or_insert_with(|| src.clone()), e),
+        }
     }
-    apply_key(&mut f, &input.key, fill);
-    for e in input.effects.iter().filter(|e| e.enabled) {
-        apply_effect(&mut f, e);
-    }
-    f
+    f.unwrap_or_else(|| src.clone())
 }
 
 /// One lookup per channel holds everything that treats channels separately.
@@ -353,44 +374,80 @@ fn scale_px(p: &mut [u8], a: f32) {
     }
 }
 
+/// A key's settings as the processor and the card both apply them.
+pub struct KeyParams {
+    /// Up to `lo` from the key a pixel is gone; over the `span` after it,
+    /// it comes back.
+    pub lo: f32,
+    pub span: f32,
+    /// What the distance is measured from: the key colour in RGB for a
+    /// colour key, its (Cb, Cr) for a chroma key.
+    pub colour: [f32; 3],
+    /// The channel the key colour is made of, pulled down by `spill` on
+    /// what a chroma key leaves.
+    pub spill_channel: usize,
+    pub spill: f32,
+}
+
+impl KeyParams {
+    pub fn of(key: &Key) -> KeyParams {
+        let rgb = key.color.map(f32::from);
+        // Distances run up to 441 between colours (the RGB cube's diagonal),
+        // 180 between chromas and 255 between lumas.
+        let (lo, span, colour) = match key.mode {
+            KeyMode::Colour => (key.tolerance * 441.0, key.softness.max(0.002) * 441.0, rgb),
+            KeyMode::Chroma => {
+                let (kb, kr) = chroma(rgb[0], rgb[1], rgb[2]);
+                (key.tolerance.max(0.0) * 180.0, key.softness.max(0.01) * 180.0, [kb, kr, 0.0])
+            }
+            KeyMode::Luma => (key.tolerance * 255.0, key.softness.max(0.002) * 255.0, rgb),
+            KeyMode::Off | KeyMode::Fill => (0.0, 1.0, rgb),
+        };
+        let spill_channel = (0..3).max_by_key(|&i| key.color[i]).unwrap_or(1);
+        KeyParams { lo, span, colour, spill_channel, spill: key.spill.clamp(0.0, 1.0) }
+    }
+
+    /// How much of a pixel this far from the key stays, from 0 to 1.
+    #[inline]
+    fn kept(&self, distance: f32) -> f32 {
+        ((distance - self.lo) / self.span).clamp(0.0, 1.0)
+    }
+}
+
+fn chroma(r: f32, g: f32, b: f32) -> (f32, f32) {
+    (-0.169 * r - 0.331 * g + 0.5 * b, 0.5 * r - 0.419 * g - 0.081 * b)
+}
+
+/// Keeps of each pixel what its distance from the key leaves.
+fn key_by(f: &mut Frame, k: &KeyParams, distance: impl Fn(&[u8; 4]) -> f32 + Sync) {
+    f.data.par_chunks_mut(f.w * 4).for_each(|row| {
+        for p in row.as_chunks_mut::<4>().0 {
+            let a = k.kept(distance(p));
+            if a < 1.0 {
+                scale_px(p, a);
+            }
+        }
+    });
+}
+
 fn apply_key(f: &mut Frame, key: &Key, fill: Option<&Frame>) {
-    let stride = f.w * 4;
+    let k = KeyParams::of(key);
     match key.mode {
         KeyMode::Off => {}
         KeyMode::Chroma => {
-            let keyed = f.chroma_key(key.color, key.tolerance, key.softness);
-            *f = keyed;
-            remove_spill(f, key);
+            key_by(f, &k, |p| {
+                let (cb, cr) = chroma(p[0] as f32, p[1] as f32, p[2] as f32);
+                ((cb - k.colour[0]).powi(2) + (cr - k.colour[1]).powi(2)).sqrt()
+            });
+            remove_spill(f, &k);
         }
         KeyMode::Colour => {
-            let k = [key.color[0] as f32, key.color[1] as f32, key.color[2] as f32];
-            let lo = key.tolerance * 441.0;
-            let span = key.softness.max(0.002) * 441.0;
-            f.data.par_chunks_mut(stride).for_each(|row| {
-                for p in row.as_chunks_mut::<4>().0 {
-                    let d: f32 = (0..3).map(|i| (p[i] as f32 - k[i]).powi(2)).sum::<f32>().sqrt();
-                    let a = ((d - lo) / span).clamp(0.0, 1.0);
-                    if a < 1.0 {
-                        scale_px(p, a);
-                    }
-                }
-            });
+            key_by(f, &k, |p| (0..3).map(|i| (p[i] as f32 - k.colour[i]).powi(2)).sum::<f32>().sqrt());
         }
-        KeyMode::Luma => {
-            let lo = key.tolerance * 255.0;
-            let span = key.softness.max(0.002) * 255.0;
-            f.data.par_chunks_mut(stride).for_each(|row| {
-                for p in row.as_chunks_mut::<4>().0 {
-                    let y = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
-                    let a = ((y - lo) / span).clamp(0.0, 1.0);
-                    if a < 1.0 {
-                        scale_px(p, a);
-                    }
-                }
-            });
-        }
+        KeyMode::Luma => key_by(f, &k, |p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32),
         KeyMode::Fill => {
             let Some(mask) = fill.filter(|m| m.w == f.w && m.h == f.h) else { return };
+            let stride = f.w * 4;
             f.data.par_chunks_mut(stride).zip(mask.data.par_chunks(stride)).for_each(|(row, m)| {
                 for (p, q) in row.as_chunks_mut::<4>().0.iter_mut().zip(m.as_chunks::<4>().0) {
                     let y = 0.299 * q[0] as f32 + 0.587 * q[1] as f32 + 0.114 * q[2] as f32;
@@ -401,17 +458,12 @@ fn apply_key(f: &mut Frame, key: &Key, fill: Option<&Frame>) {
     }
 }
 
-/// The channel a key colour is made of, pulled down on what remains.
-pub fn spill_channel(key: &Key) -> usize {
-    (0..3).max_by_key(|&i| key.color[i]).unwrap_or(1)
-}
-
 /// Pulls the key colour's dominant channel down to its neighbours on what
 /// remains, which removes the green or blue halo around people.
-fn remove_spill(f: &mut Frame, key: &Key) {
-    let dominant = spill_channel(key);
+fn remove_spill(f: &mut Frame, k: &KeyParams) {
+    let dominant = k.spill_channel;
     let (a, b) = ((dominant + 1) % 3, (dominant + 2) % 3);
-    let amount = key.spill.clamp(0.0, 1.0);
+    let amount = k.spill;
     let stride = f.w * 4;
     f.data.par_chunks_mut(stride).for_each(|row| {
         for p in row.as_chunks_mut::<4>().0 {
@@ -833,6 +885,23 @@ mod tests {
         let mut f = Frame::solid(2, 1, [0, 0, 0]);
         f.data[4..8].copy_from_slice(&[255, 255, 255, 255]);
         let key = Key { mode: KeyMode::Luma, tolerance: 0.2, softness: 0.1, ..Key::default() };
+        apply_key(&mut f, &key, None);
+        assert_eq!(f.data[3], 0);
+        assert_eq!(f.data[7], 255);
+    }
+
+    #[test]
+    fn chroma_key_removes_green_keeps_red() {
+        let mut f = Frame::solid(2, 1, [0, 255, 0]);
+        f.data[4..8].copy_from_slice(&[255, 0, 0, 255]);
+        let key = Key {
+            mode: KeyMode::Chroma,
+            color: [0, 255, 0],
+            tolerance: 0.3,
+            softness: 0.1,
+            spill: 0.0,
+            ..Key::default()
+        };
         apply_key(&mut f, &key, None);
         assert_eq!(f.data[3], 0);
         assert_eq!(f.data[7], 255);

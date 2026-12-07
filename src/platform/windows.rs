@@ -32,14 +32,19 @@ pub fn has_exited(child: &mut Child) -> bool {
 /// launcher, and a browser is dozens of processes. Stopping only the first
 /// would leave the real work running.
 pub fn end_process_tree(child: &mut Child) {
+    end_process_tree_by_id(child.id());
+    let _ = child.kill();
+}
+
+/// Ends a running process and everything it started, knowing only its number.
+pub fn end_process_tree_by_id(pid: u32) {
     let mut kill = Command::new("taskkill");
-    kill.args(["/T", "/F", "/PID", &child.id().to_string()])
+    kill.args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     prepare_child(&mut kill);
     let _ = kill.status();
-    let _ = child.kill();
 }
 
 /// A job that ends everything in it when its last handle closes, including
@@ -148,7 +153,7 @@ pub fn list_screens() -> Vec<(i32, i32, i32, i32)> {
 
 /// Capture devices ffmpeg can open: (cameras, microphones).
 pub fn list_devices() -> (Vec<String>, Vec<String>) {
-    let Ok(out) = crate::sources::ffmpeg()
+    let Ok(out) = crate::ffmpeg::command()
         .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -681,9 +686,153 @@ pub fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Lets the installer see that LiveCraft is running (`AppMutex`), so that an
+/// upgrade or an uninstall asks to close it. It is the same for every account
+/// and stops nothing: `instance` keeps one window per person.
+pub fn announce_running() {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = "LiveCraft-running\0".encode_utf16().collect();
+    // SAFETY: the name is NUL-terminated; the handle stays open until the process ends, on purpose.
+    unsafe {
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+    }
+}
+
+/// The language the interface of the system is in, as a code `i18n` reads.
+pub fn system_language() -> Option<String> {
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+    // The low bits of a language identifier name the language, the high ones its region.
+    // SAFETY: no arguments.
+    let primary = unsafe { GetUserDefaultUILanguage() } & 0x3ff;
+    match primary {
+        0x0c => Some("fr".into()),
+        0x09 => Some("en".into()),
+        _ => None,
+    }
+}
+
+/// Drive letters of the computer's optical drives, such as `D:\`.
+pub fn optical_drives() -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    // DRIVE_CDROM, as documented for GetDriveTypeW; DVD drives report it too.
+    const DRIVE_CDROM: u32 = 5;
+    // SAFETY: no arguments; returns a bit mask of the drive letters in use.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|n| mask & (1 << n) != 0)
+        .map(|n| format!("{}:\\", (b'A' + n) as char))
+        .filter(|root| {
+            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 root path that outlives the call.
+            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_CDROM }
+        })
+        .collect()
+}
+
+/// How many handles this process holds: every thread and process holds
+/// some, so a leak of either shows here.
+pub fn handle_count() -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut n = 0;
+    // SAFETY: the pseudo handle of this process is always valid, and `n`
+    // outlives the call.
+    let read = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+    (read != 0).then_some(n)
+}
+
+/// A runtime library, loaded for good: its functions are kept for the life of
+/// the program, so it is never unloaded.
+pub struct Library(windows_sys::Win32::Foundation::HMODULE);
+
+impl Library {
+    /// The first existing candidate that loads. Only a full path is ever
+    /// loaded: a bare name would also be searched for in the current folder,
+    /// where anyone could have planted a library. The library's own folder is
+    /// searched for what it needs (libvmx beside libomt).
+    pub fn open(candidates: &[PathBuf]) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::*;
+        candidates.iter().filter(|p| p.is_absolute() && p.is_file()).find_map(|path| {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+            // SAFETY: the name is a NUL-terminated wide string that outlives the call.
+            let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags) };
+            (!module.is_null()).then_some(Self(module))
+        })
+    }
+
+    /// # Safety
+    /// `T` must be a function pointer type matching what the library exports
+    /// under `name`.
+    pub unsafe fn symbol<T: Copy>(&self, name: &str) -> Result<T, String> {
+        let wanted = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+        // SAFETY: the module is loaded and the name is NUL-terminated.
+        let found = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetProcAddress(self.0, wanted.as_ptr().cast())
+        };
+        let Some(found) = found else {
+            return Err(t!("netvideo.symbol_missing", name = name));
+        };
+        assert_eq!(size_of::<T>(), size_of_val(&found));
+        // SAFETY: same size, and the caller vouches for the signature.
+        Ok(unsafe { std::mem::transmute_copy(&found) })
+    }
+}
+
+/// Keys of the current account's registry, for the live check's virtual camera.
+pub mod registry {
+    use windows_sys::Win32::System::Registry::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn exists(key: &str) -> bool {
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: the name is NUL-terminated and the handle is closed at once.
+        unsafe {
+            let found = RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut handle) == 0;
+            if found {
+                RegCloseKey(handle);
+            }
+            found
+        }
+    }
+
+    pub fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+        let data = wide(value);
+        let name = name.map(wide);
+        // SAFETY: strings are NUL-terminated and the size covers `data`.
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(key).as_ptr(),
+                name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        };
+        if status == 0 { Ok(()) } else { Err(format!("registre {key} : erreur {status}")) }
+    }
+
+    pub fn remove(key: &str) {
+        // SAFETY: the name is NUL-terminated.
+        unsafe {
+            RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr());
+            RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_name_is_never_loaded() {
+        assert!(Library::open(&[PathBuf::from("kernel32.dll")]).is_none());
+    }
 
     #[test]
     fn an_elevated_window_and_an_ordinary_start_still_reach_each_other() {

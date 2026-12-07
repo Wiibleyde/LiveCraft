@@ -6,12 +6,12 @@
 //! behind it go to `soak.json` at the end.
 
 use crate::api::ApiConfig;
+use crate::clock::AUDIO_RATE;
 use crate::engine::{Engine, TICK_BUCKETS, TICK_STEP_US};
 use crate::model::*;
 use crate::platform::end_process_tree;
 use crate::playtest::{make, until};
 use crate::selftest::http_get;
-use crate::sources::{AUDIO_RATE, ffmpeg};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -196,7 +196,8 @@ struct Machine {
 struct Usage {
     private_mb: f64,
     working_set_mb: f64,
-    handles: u32,
+    /// None where the system does not tell: the report then says it was not measured.
+    handles: Option<u32>,
     children: u32,
     children_mb: f64,
 }
@@ -227,7 +228,7 @@ impl Machine {
         Usage {
             private_mb: me.map_or(0.0, |p| mb(p.virtual_memory())),
             working_set_mb: me.map_or(0.0, |p| mb(p.memory())),
-            handles: handle_count(),
+            handles: crate::platform::handle_count(),
             children: family.len() as u32,
             children_mb: mb(children_bytes),
         }
@@ -266,19 +267,8 @@ fn descendants<P: Copy + Eq + Hash>(root: P, rows: &[(P, Option<P>, u64)]) -> Ve
     found
 }
 
-#[cfg(windows)]
-fn handle_count() -> u32 {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-    let mut n = 0;
-    // SAFETY: the pseudo handle of this process is always valid, and `n`
-    // outlives the call.
-    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
-    n
-}
-
-#[cfg(not(windows))]
-fn handle_count() -> u32 {
-    0
+fn handles_text(handles: Option<u32>) -> String {
+    handles.map_or_else(|| "non mesurées".into(), |n| n.to_string())
 }
 
 struct Sample {
@@ -318,8 +308,8 @@ struct Feed {
 }
 
 impl Feed {
-    fn of(list: &[crate::output::Encoder], fps: f64) -> Self {
-        let total = |f: fn(&crate::output::Encoder) -> u64| list.iter().map(f).sum::<u64>();
+    fn of(list: &[&crate::output::Encoder], fps: f64) -> Self {
+        let total = |f: fn(&crate::output::Encoder) -> u64| list.iter().map(|e| f(e)).sum::<u64>();
         let frames = total(|e| e.sent.load(Ordering::Relaxed));
         let rate = AUDIO_RATE as f64 * list.len().max(1) as f64;
         Self {
@@ -333,7 +323,7 @@ impl Feed {
                 / list.len().max(1) as f64,
             audio_s: total(|e| e.audio_written.load(Ordering::Relaxed)) as f64 / rate,
             audio_lost_s: total(|e| e.audio_dropped.load(Ordering::Relaxed)) as f64 / rate,
-            wall_s: list.first().and_then(file_start).map_or(0.0, |b| b.elapsed().as_secs_f64()),
+            wall_s: list.first().and_then(|e| file_start(e)).map_or(0.0, |b| b.elapsed().as_secs_f64()),
         }
     }
 
@@ -359,7 +349,7 @@ impl Sample {
             self.t_s,
             u.private_mb,
             u.working_set_mb,
-            u.handles,
+            u.handles.map_or_else(String::new, |n| n.to_string()),
             u.children,
             u.children_mb,
             self.cpu_self,
@@ -547,8 +537,7 @@ impl Show {
                 self.engine.replay_mark_last(4.0);
                 let last = self.engine.replay.lock().unwrap().events.len().checked_sub(1);
                 let input = last.and_then(|i| self.engine.replay_play(i)).ok_or("ralenti impossible")?;
-                self.replay_check =
-                    Some(self.engine.rt(input).map_or(0, |r| r.completions.load(Ordering::Relaxed)));
+                self.replay_check = Some(self.engine.rt(input).map_or(0, |r| r.completions()));
                 self.api(&format!("Function=CutDirect&Input={}", self.number(input)?))?;
                 "ralenti à l'antenne".into()
             }
@@ -560,7 +549,7 @@ impl Show {
                 // The clip lasts eight seconds at half speed: it had twelve.
                 let before = self.replay_check.take();
                 let done = self.replay_input().and_then(|id| self.engine.rt(id));
-                let done = done.map_or(0, |r| r.completions.load(Ordering::Relaxed));
+                let done = done.map_or(0, |r| r.completions());
                 if before.is_some_and(|b| done <= b) {
                     return Err("le ralenti n'a pas fini sa lecture".into());
                 }
@@ -633,8 +622,12 @@ impl Watch {
             self.late_since = None;
         }
 
-        let rec = Feed::of(&e.recorders.lock().unwrap(), fps);
-        let stream = Feed::of(&e.streamers.lock().unwrap(), fps);
+        let rec = e
+            .outputs
+            .read(|l| Feed::of(&l.encoders(crate::outputs::List::Recorders).collect::<Vec<_>>(), fps));
+        let stream = e
+            .outputs
+            .read(|l| Feed::of(&l.encoders(crate::outputs::List::Streamers).collect::<Vec<_>>(), fps));
         let (replay_frames, replay_dropped) = {
             let r = e.replay.lock().unwrap();
             for c in &r.cams {
@@ -661,7 +654,7 @@ impl Watch {
         let mut launches = 0;
         for (id, name) in inputs {
             let Some(rt) = e.rt(id) else { continue };
-            launches += rt.launches.load(Ordering::Relaxed);
+            launches += rt.launches();
             let entry = self.inputs.entry(id).or_insert((rt.seq(), 0, 0));
             entry.2 = if rt.status().is_some() { entry.2 + 1 } else { 0 };
             if entry.2 >= STATUS_SAMPLES {
@@ -833,7 +826,7 @@ fn receiver(dir: &str, url: &str, received: &str, watch: Duration) -> Result<Chi
     // a picture: minutes on a loaded machine. Should the run stop before
     // that, `finish` ends it.
     let listen = ((4.0 * SOURCE_START_S + PAGE_START_S) as u32 + 60).to_string();
-    let mut server = ffmpeg()
+    let mut server = crate::ffmpeg::command()
         .args(["-y", "-listen", "1", "-timeout", &listen, "-f", "flv", "-i", url, "-c", "copy"])
         .arg(received)
         .stdin(Stdio::null())
@@ -878,10 +871,8 @@ struct Run {
 fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut File) -> Result<Run, String> {
     for id in [ids.cam_a, ids.cam_b, ids.list, ids.music] {
         let rt = engine.rt(id).ok_or("entrée absente")?;
-        until(SOURCE_START_S, "première image ou durée des médias", || {
-            rt.seq() >= 1 || rt.dur_ms.load(Ordering::Relaxed) > 0
-        })?;
-        rt.playing.store(true, Ordering::Relaxed);
+        until(SOURCE_START_S, "première image ou durée des médias", || rt.seq() >= 1 || rt.dur_ms() > 0)?;
+        rt.control(crate::sources::Transport::Play);
     }
     let page = engine.rt(ids.page).ok_or("page absente")?;
     // A browser starting on a loaded machine can take most of a minute. A page
@@ -896,7 +887,7 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
 
     let warmup = WARMUP_MIN.min(length / 2).max(length / 10);
     let cam_a = ids.cam_a;
-    let cam_a_launches = || engine.rt(cam_a).map_or(0, |r| r.launches.load(Ordering::Relaxed));
+    let cam_a_launches = || engine.rt(cam_a).map_or(0, |r| r.launches());
     let mut show = Show {
         engine: engine.clone(),
         dir: dir.to_string(),
@@ -961,7 +952,7 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
                      d'image et {:.1} s de son en {:.1} s",
                     clock(s.t_s),
                     s.usage.private_mb,
-                    s.usage.handles,
+                    handles_text(s.usage.handles),
                     s.usage.children,
                     s.missed,
                     s.p99_ms,
@@ -977,16 +968,16 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
         sleep(Duration::from_millis(100));
     }
     let end_counts = engine.stats.tick_times.counts();
-    let record_began = engine.recorders.lock().unwrap().first().and_then(file_start);
-    let stream_began = engine.streamers.lock().unwrap().first().and_then(file_start);
+    let record_began =
+        engine.outputs.read(|l| l.encoders(crate::outputs::List::Recorders).next().and_then(file_start));
+    let stream_began =
+        engine.outputs.read(|l| l.encoders(crate::outputs::List::Streamers).next().and_then(file_start));
     show.replay_close();
     let inputs: Vec<(u64, String)> =
         engine.state.lock().unwrap().project.inputs.iter().map(|i| (i.id, i.name.clone())).collect();
     let launches = inputs
         .into_iter()
-        .filter_map(|(id, name)| {
-            engine.rt(id).map(|r| (name, r.launches.load(Ordering::Relaxed), r.status()))
-        })
+        .filter_map(|(id, name)| engine.rt(id).map(|r| (name, r.launches(), r.status())))
         .collect();
     let show_s = show.t();
     Ok(Run {
@@ -1059,7 +1050,10 @@ fn finish(
     let points = |f: fn(&Sample) -> f64| steady.iter().map(|s| (s.t_s, f(s))).collect::<Vec<_>>();
     let enough = steady.len() >= 12;
     let (mem_slope, mem_rise, mem_bad) = trend(&points(|s| s.usage.private_mb), MEM_SLOPE_MB_H, MEM_RISE_MB);
-    let (h_slope, h_rise, h_bad) = trend(&points(|s| s.usage.handles as f64), HANDLE_SLOPE_H, HANDLE_RISE);
+    let handles: Option<Vec<(f64, f64)>> =
+        steady.iter().map(|s| Some((s.t_s, f64::from(s.usage.handles?)))).collect();
+    let (h_slope, h_rise, h_bad) =
+        handles.map_or((0.0, 0.0, false), |p| trend(&p, HANDLE_SLOPE_H, HANDLE_RISE));
     if enough && mem_bad {
         let msg = format!("la mémoire monte de {mem_slope:.0} Mo/h ({mem_rise:+.0} Mo sur la période)");
         failures.add("memory", t_end, msg);
@@ -1205,8 +1199,8 @@ fn finish(
             "children_private_end_mb": last.map(|s| s.usage.children_mb),
         },
         "handles": {
-            "after_warmup": first.map(|s| s.usage.handles),
-            "end": last.map(|s| s.usage.handles),
+            "after_warmup": first.and_then(|s| s.usage.handles),
+            "end": last.and_then(|s| s.usage.handles),
             "slope_per_h": h_slope,
             "rise": h_rise,
         },
@@ -1249,7 +1243,7 @@ fn finish(
     std::fs::write(Path::new(dir).join("soak.json"), text).map_err(|e| e.to_string())?;
 
     let summary = format!(
-        "{} d'émission, mémoire privée {:.0} → {:.0} Mo ({mem_slope:+.0} Mo/h), poignées {} → {}, \
+        "{} d'émission, mémoire privée {:.0} → {:.0} Mo ({mem_slope:+.0} Mo/h), poignées {}, \
          ticks p50 {:.2} / p99 {:.2} / max {max_ms:.1} ms, images manquées {missed} ({:.3} %) \
          avec le processeur occupé à {cpu_total:.0} % (dont {cpu_self:.0} % pour LiveCraft), \
          enregistrement image {rec_video:.1} s / son {rec_audio:.1} s pour {rec_wall:.1} s, \
@@ -1257,8 +1251,11 @@ fn finish(
         clock(t_end),
         first.map_or(0.0, |s| s.usage.private_mb),
         last.map_or(0.0, |s| s.usage.private_mb),
-        first.map_or(0, |s| s.usage.handles),
-        last.map_or(0, |s| s.usage.handles),
+        match (first.map(|s| s.usage.handles), last.map(|s| s.usage.handles)) {
+            (Some(Some(a)), Some(Some(b))) => format!("{a} → {b}"),
+            (Some(_), Some(_)) => handles_text(None),
+            _ => "0 → 0".into(),
+        },
         percentile(&steady_counts, 0.50),
         percentile(&steady_counts, 0.99),
         missed_ratio * 100.0,
@@ -1303,7 +1300,7 @@ mod tests {
     #[test]
     fn a_receiver_that_cannot_listen_stops_the_run_with_what_it_said() {
         // CI has no ffmpeg.
-        if ffmpeg().arg("-version").output().is_err() {
+        if crate::ffmpeg::command().arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("livecraft-soak-{}", std::process::id()));

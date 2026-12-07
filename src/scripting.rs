@@ -1,9 +1,9 @@
-//! Rhai scripts: a second script language next to the line format in `extras.rs`.
+//! Rhai scripts: a second script language next to the line format in `script_lines.rs`.
 //! A Rhai script can read the desk (what is on air, what is recording) and decide,
 //! which the line format cannot.
 
 use crate::engine::Engine;
-use crate::functions::Args;
+use crate::functions::{ArgProblem, Args};
 use crate::model::{Script, ScriptLanguage};
 use rhai::{Array, Dynamic, EvalAltResult, ImmutableString, Map, Position};
 use std::sync::Arc;
@@ -112,28 +112,38 @@ fn text_of(v: &Dynamic, what: &str) -> Result<String, Fail> {
     v.clone().into_string().map_err(|_| failure(t!("script.bad_argument", name = what)))
 }
 
-/// The keys of the map given to `api`, mapped onto what the desk's functions read.
+/// The keys of the map given to `api`, read as every caller's arguments are.
 fn args_from(map: &Map) -> Result<Args, Fail> {
-    let mut a = Args::new();
+    let mut pairs = Vec::with_capacity(map.len());
     for (key, v) in map {
-        match key.to_lowercase().as_str() {
-            "input" => a.input = Some(text_of(v, "input")?),
-            "value" => a.value = Some(text_of(v, "value")?),
-            "selected_name" => a.selected_name = Some(text_of(v, "selected_name")?),
-            "duration" => {
-                a.duration = Some(
-                    text_of(v, "duration")?.trim().parse().map_err(|_| failure(t!("script.bad_duration")))?,
-                );
-            }
-            // A misspelt key silently ignored would be a show that does nothing.
-            other => return Err(failure(t!("script.unknown_key", name = other))),
+        pairs.push((key.as_str(), text_of(v, key)?));
+    }
+    let (a, problems) = Args::from_pairs(pairs);
+    match problems.into_iter().next() {
+        None => Ok(a),
+        Some(ArgProblem::BadDuration(_)) => Err(failure(t!("script.bad_duration"))),
+        // A misspelt key silently ignored would be a show that does nothing.
+        Some(ArgProblem::UnknownKey(key)) => {
+            Err(failure(t!("script.unknown_key", name = key.to_lowercase())))
         }
     }
-    Ok(a)
 }
 
-fn stopped(engine: &Engine, started_at: u64) -> bool {
+/// Whether a stop request or the end of the program came since a script started.
+pub(crate) fn stopped(engine: &Engine, started_at: u64) -> bool {
     engine.script_stop.load(Ordering::Relaxed) != started_at || engine.quit.load(Ordering::Relaxed)
+}
+
+/// A script's pause, in both languages. False when a stop ended it early.
+pub(crate) fn sleep_unless_stopped(engine: &Engine, started_at: u64, ms: u64) -> bool {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        if stopped(engine, started_at) {
+            return false;
+        }
+        thread::sleep(SLEEP_SLICE.min(end.saturating_duration_since(Instant::now())));
+    }
+    true
 }
 
 /// An engine with the desk's functions. A failed call becomes a script error and
@@ -161,14 +171,7 @@ fn build(desk: &Arc<Engine>, started_at: u64) -> rhai::Engine {
         if ms > 0 {
             w.slice_start.store(w.now.load(Ordering::Relaxed), Ordering::Relaxed);
         }
-        let end = Instant::now() + Duration::from_millis(ms.max(0) as u64);
-        while Instant::now() < end {
-            if stopped(&d, started_at) {
-                return Err(terminated());
-            }
-            thread::sleep(SLEEP_SLICE.min(end.saturating_duration_since(Instant::now())));
-        }
-        Ok(())
+        if sleep_unless_stopped(&d, started_at, ms.max(0) as u64) { Ok(()) } else { Err(terminated()) }
     });
 
     let run = |desk: &Arc<Engine>, name: &str, a: Args| -> Result<(), Fail> {
@@ -271,7 +274,7 @@ impl Engine {
     /// not compile is refused here, so the caller sees the error with its line.
     pub fn start_script(self: &Arc<Self>, script: &Script) -> Result<(), String> {
         match script.language {
-            ScriptLanguage::LineFormat => self.run_script(script.code.clone()),
+            ScriptLanguage::LineFormat => self.run_script(script),
             ScriptLanguage::Rhai => {
                 self.start_rhai(script)?;
             }

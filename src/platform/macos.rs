@@ -7,7 +7,7 @@ use std::process::Stdio;
 /// AVFoundation's devices by number, as it lists them: (video, audio). The
 /// video list includes the screens, named "Capture screen N".
 fn devices() -> (Vec<(u32, String)>, Vec<(u32, String)>) {
-    let listed = crate::sources::ffmpeg()
+    let listed = crate::ffmpeg::command()
         .args(["-f", "avfoundation", "-list_devices", "true", "-i", ""])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

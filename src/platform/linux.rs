@@ -15,7 +15,7 @@ struct Source {
 }
 
 fn sources(format: &'static str) -> Vec<Source> {
-    let listed = crate::sources::ffmpeg()
+    let listed = crate::ffmpeg::command()
         .args(["-sources", format])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

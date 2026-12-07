@@ -12,9 +12,9 @@
 //! average; the nearest is within half a frame either way, and level with the
 //! sound on average.
 
+use crate::clock::AUDIO_RATE;
 use crate::frame::Frame;
 use crate::nv12::Nv12;
-use crate::sources::AUDIO_RATE;
 use crate::sources::InputPicture;
 use std::collections::VecDeque;
 use std::sync::Arc;

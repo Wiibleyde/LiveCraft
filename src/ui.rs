@@ -128,35 +128,38 @@ impl Saved {
         }
     }
 
-    fn load() -> Self {
-        let path = session_to_read(saved_path(), older_saved_path());
-        let Ok(bytes) = std::fs::read(&path) else { return Self::default() };
+    /// The saved session, and whether this window must leave the file alone:
+    /// it could not be read, nor set aside to be recovered.
+    fn load() -> (Self, bool) {
+        Self::load_from(&session_to_read(saved_path(), older_saved_path()))
+    }
+
+    fn load_from(path: &std::path::Path) -> (Self, bool) {
+        let Ok(bytes) = std::fs::read(path) else { return (Self::default(), false) };
         match serde_json::from_slice::<Self>(&bytes) {
             Ok(mut saved) => {
                 saved.each_secret(secret::open);
-                saved
+                (saved, false)
             }
             Err(_) => {
                 // Set aside, not overwritten: the empty desk that starts now
                 // must not erase a session someone could still recover.
-                let _ = std::fs::rename(&path, path.with_extension("illisible.json"));
-                Self::default()
+                let kept = std::fs::rename(path, path.with_extension("illisible.json")).is_err();
+                (Self::default(), kept)
             }
         }
     }
 
-    fn store(&self, path: &std::path::Path) {
+    fn store(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut sealed = self.clone();
         sealed.each_secret(secret::seal);
-        if let (Some(dir), Ok(json)) = (path.parent(), serde_json::to_vec_pretty(&sealed)) {
-            let _ = std::fs::create_dir_all(dir);
-            // Written beside and swapped in: a crash half way through a write
-            // must leave the previous session whole.
-            let next = path.with_extension("tmp");
-            if std::fs::write(&next, json).is_ok() {
-                let _ = std::fs::rename(next, path);
-            }
+        let json = serde_json::to_vec_pretty(&sealed)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        // Written beside and swapped in: a crash half way through a write
+        // must leave the previous session whole.
+        bars::write_beside_then_swap(path, &json)
     }
 }
 
@@ -222,6 +225,8 @@ pub struct App {
     imported: Option<String>,
     import_report: Option<crate::vmix_import::Report>,
     last_autosave: Instant,
+    /// What the last autosave, done away from the window, ran into.
+    autosave_failure: Arc<Mutex<Option<std::io::Error>>>,
     format_draft: (usize, usize, u32),
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
     encoders: Arc<Mutex<Vec<String>>>,
@@ -379,8 +384,8 @@ impl App {
         }
         // The check picture opens the worked example, as the reference picture
         // shows a project already open. A normal first start is an empty desk.
-        let saved = if shot_path.is_some() {
-            Saved::fresh(if open == "vide" { Project::blank() } else { Project::sample() })
+        let (saved, unreadable_kept) = if shot_path.is_some() {
+            (Saved::fresh(if open == "vide" { Project::blank() } else { Project::sample() }), false)
         } else {
             Saved::load()
         };
@@ -393,8 +398,19 @@ impl App {
         }
         let remote = shot_path.is_none();
         let mut app = Self::start(cc, saved, shot_path, open, project_file, remote);
+        if unreadable_kept {
+            app.keep_off_unreadable_session();
+        }
         app.take_role(&cc.egui_ctx, role);
         app
+    }
+
+    /// A session that could neither be read nor set aside stays as it is, to
+    /// be recovered: this window does not save over it.
+    fn keep_off_unreadable_session(&mut self) {
+        let Some(file) = self.session_file.take() else { return };
+        self.not_saving = true;
+        self.say_held(t!("app.session_unreadable_kept", file = file.display()));
     }
 
     /// Where this window stands among the LiveCraft windows of this account.
@@ -659,6 +675,7 @@ impl App {
             imported,
             import_report,
             last_autosave: Instant::now(),
+            autosave_failure: Arc::new(Mutex::new(None)),
             format_draft,
             devices,
             encoders,
@@ -839,7 +856,8 @@ impl App {
         });
         let custom = !to_run.is_empty();
         for s in to_run {
-            let a = Args::new().input(&s.input).value(&s.value);
+            let given = [("Input", &s.input), ("Value", &s.value)].into_iter().filter(|(_, v)| !v.is_empty());
+            let (a, _) = Args::from_pairs(given);
             self.call(&s.function, &a);
         }
         if custom {
@@ -862,13 +880,13 @@ impl App {
         });
         if let Some(input) = digit.and_then(|n| project.inputs.get(n)) {
             let id = input.id;
-            self.with(|s| if shift { s.quick_play(id) } else { s.set_preview(id) });
+            self.with(|s| if shift { s.quick_play(Instant::now(), id) } else { s.set_preview(id) });
         }
         if space {
             self.with(State::cut);
         }
         if enter {
-            self.with(State::quick_play_preview);
+            self.with(|s| s.quick_play_preview(Instant::now()));
         }
     }
 
@@ -889,6 +907,10 @@ impl App {
 
     /// Keeps the session safe from a crash without touching the live threads.
     fn autosave(&mut self, project: &Project) {
+        let failure = self.autosave_failure.lock().unwrap().take();
+        if let Some(e) = failure {
+            self.say(t!("app.session_save_failed", error = e));
+        }
         let Some(path) = self.session_file.clone() else { return };
         if self.last_autosave.elapsed() < Duration::from_secs(30) {
             return;
@@ -896,7 +918,12 @@ impl App {
         self.last_autosave = Instant::now();
         self.saved.project = project.clone();
         let snapshot = self.saved.clone();
-        std::thread::spawn(move || snapshot.store(&path));
+        let failure = self.autosave_failure.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = snapshot.store(&path) {
+                *failure.lock().unwrap() = Some(e);
+            }
+        });
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
@@ -1022,7 +1049,9 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(path) = self.session_file.clone() {
             self.saved.project = self.with(|s| s.project.clone());
-            self.saved.store(&path);
+            if let Err(e) = self.saved.store(&path) {
+                eprintln!("{}", t!("app.session_save_failed", error = e));
+            }
         }
         // Outputs can take a while to close: a later start meanwhile finds the
         // name free and the session saved, not a window that will not answer.

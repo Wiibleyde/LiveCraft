@@ -7,21 +7,24 @@ mod i18n;
 mod api;
 mod audio;
 mod browser;
+mod cache;
 mod call;
 mod calltest;
 mod canvas;
 mod capture_mode;
 mod clap;
 mod clock;
+mod datasource;
 mod decode;
 mod deinterlace;
 mod delay;
 mod delaytest;
 mod desk;
+mod drift;
 mod dsp;
 mod dvd;
 mod engine;
-mod extras;
+mod fault;
 mod ffmpeg;
 mod frame;
 mod functions;
@@ -37,12 +40,14 @@ mod model;
 #[cfg(test)]
 mod model_tests;
 mod ndi;
+mod net_out;
 mod netvideo;
 mod nv12;
 mod omt;
 mod output;
 mod outputs;
 mod outsize;
+mod pcm;
 mod platform;
 mod playback;
 mod playout;
@@ -50,7 +55,9 @@ mod playout;
 mod playout_tests;
 mod playtest;
 mod plugins;
+mod ptz;
 mod replay;
+mod script_lines;
 mod scripting;
 mod secret;
 mod selftest;
@@ -60,7 +67,11 @@ mod soak;
 mod sources;
 mod text;
 mod titles;
+// Only the live check (Windows) and tests listen for the tone.
+#[cfg(any(windows, test))]
+mod tone_check;
 mod transitions;
+mod triggers;
 mod ui;
 mod update;
 mod vmix_import;
@@ -73,7 +84,7 @@ fn main() -> eframe::Result {
     if let Some(code) = hand_over_to_avx2_build() {
         std::process::exit(code);
     }
-    announce_running();
+    platform::announce_running();
     let args: Vec<String> = std::env::args().collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     if let Some(dir) = value_of("--selftest") {
@@ -216,22 +227,6 @@ fn hand_over_to_avx2_build() -> Option<i32> {
 fn crashed_at_start(code: i32, after: std::time::Duration) -> bool {
     after < std::time::Duration::from_secs(2) && (code as u32) & 0xC000_0000 == 0xC000_0000
 }
-
-/// Lets the installer see that LiveCraft is running (`AppMutex`), so that an
-/// upgrade or an uninstall asks to close it. It is the same for every account
-/// and stops nothing: `instance` keeps one window per person.
-#[cfg(windows)]
-fn announce_running() {
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "LiveCraft-running\0".encode_utf16().collect();
-    // SAFETY: the name is NUL-terminated; the handle stays open until the process ends, on purpose.
-    unsafe {
-        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-    }
-}
-
-#[cfg(not(windows))]
-fn announce_running() {}
 
 /// Prints what opening a .vmix keeps and leaves, without starting anything.
 fn import_report(file: &str) -> i32 {

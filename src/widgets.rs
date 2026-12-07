@@ -2,9 +2,7 @@
 
 use crate::frame::Frame;
 use crate::model::{Border, Input, Layer, Placement, Project};
-use crate::sources;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
-use std::sync::atomic::Ordering;
 
 pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 29);
@@ -436,18 +434,33 @@ pub fn layers_canvas(
     clicked
 }
 
-pub fn video_controls(ui: &mut egui::Ui, rt: &sources::InputRt, width: f32) {
-    let dur = rt.dur_ms.load(Ordering::Relaxed);
-    let pos = rt.pos_ms.load(Ordering::Relaxed);
-    let playing = rt.is_playing();
+/// What was clicked in `video_controls`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VideoClick {
+    Restart,
+    PlayPause,
+    /// To this position, in milliseconds.
+    Seek(u64),
+}
+
+/// Back to the start, play or pause, and the position, of an input playing
+/// at `pos` of `dur` milliseconds.
+pub fn video_controls(
+    ui: &mut egui::Ui,
+    playing: bool,
+    pos: u64,
+    dur: u64,
+    width: f32,
+) -> Option<VideoClick> {
+    let mut click = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         if icon_button(ui, Icon::Restart, None).on_hover_text(t!("widgets.back_to_start")).clicked() {
-            rt.seek_ms.store(0, Ordering::Relaxed);
+            click = Some(VideoClick::Restart);
         }
         let icon = if playing { Icon::Pause } else { Icon::Play };
         if icon_button(ui, icon, None).clicked() {
-            rt.playing.store(!playing, Ordering::Relaxed);
+            click = Some(VideoClick::PlayPause);
         }
         ui.label(RichText::new(format!("{} / {}", clock(pos), clock(dur))).size(10.5).color(DIM));
         if dur > 0 {
@@ -455,10 +468,11 @@ pub fn video_controls(ui: &mut egui::Ui, rt: &sources::InputRt, width: f32) {
             ui.spacing_mut().slider_width = (width - 150.0).max(40.0);
             let r = ui.add(egui::Slider::new(&mut at, 0.0..=1.0).show_value(false));
             if r.drag_stopped() {
-                rt.seek_ms.store((at * dur as f32) as i64, Ordering::Relaxed);
+                click = Some(VideoClick::Seek((at * dur as f32) as u64));
             }
         }
     });
+    click
 }
 
 pub fn clock(ms: u64) -> String {

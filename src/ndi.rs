@@ -3,7 +3,8 @@
 //! from where the NDI installer put it, the first time someone needs it.
 
 use crate::frame::Frame;
-use crate::netvideo::{self, Alpha, Got, Library, Order, Picture, Sound};
+use crate::netvideo::{self, Alpha, Got, Order, Picture, Sound};
+use crate::platform::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex};
@@ -356,7 +357,7 @@ impl netvideo::Sender for Sender {
         let samples = stereo.len() / 2;
         netvideo::to_planar(stereo, &mut self.planar);
         let frame = AudioFrame {
-            rate: crate::sources::AUDIO_RATE as i32,
+            rate: crate::clock::AUDIO_RATE as i32,
             channels: 2,
             samples: samples as i32,
             timecode: TIMECODE_SYNTHESIZE,

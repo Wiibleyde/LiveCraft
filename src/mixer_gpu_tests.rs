@@ -197,7 +197,7 @@ fn desk(w: usize, h: usize) -> Desk {
             (i.id, rt)
         })
         .collect();
-    Desk { state: State::new(p), rts }
+    Desk { state: State::new(p, Instant::now()), rts }
 }
 
 /// How far apart two pictures are: the share of pixels off by more than
@@ -652,7 +652,7 @@ fn delay_cost() {
         p.inputs.push(Input::new(k, "Caméra", Kind::Bars));
         p.inputs.push(Input::new(10 + k, "Retard", Kind::VideoDelay { source: Some(k), ms: 1000 }));
     }
-    let plan = State::new(p).plan(Instant::now(), Vec::new());
+    let plan = State::new(p, Instant::now()).plan(Instant::now(), Vec::new());
     let rts: HashMap<u64, Arc<InputRt>> =
         (1..=4).chain(11..=14).map(|id| (id, InputRt::new(false, true))).collect();
     let c = Ctx { plan: &plan, rts: &rts };
@@ -699,7 +699,7 @@ fn engine_cost() {
         let clip = |name: &str, filter: &str| {
             let path = dir.join(name).to_string_lossy().into_owned();
             if !std::path::Path::new(&path).exists() {
-                let made = crate::sources::ffmpeg()
+                let made = crate::ffmpeg::command()
                     .args(["-y", "-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}:rate=30:duration=8")])
                     .args(["-vf", filter, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
                     .arg(&path)
@@ -744,7 +744,7 @@ fn engine_cost() {
         p.overlays[0] = Some(3);
         let engine = Engine::start(p);
         for id in [1, 2] {
-            engine.rt(id).unwrap().playing.store(true, Ordering::Relaxed);
+            engine.rt(id).unwrap().control(crate::sources::Transport::Play);
         }
         for on_gpu in [false, true] {
             engine.use_gpu.store(on_gpu, Ordering::Relaxed);
@@ -910,7 +910,7 @@ fn an_input_piping_nv12_looks_the_same_on_the_card_with_settings() {
     // The scene layering them, and the small copy the input cards show.
     let (a, b) = (cpu.picture(SCENE, &c, 0).unwrap(), gpu.picture(SCENE, &c, 0).unwrap());
     assert_close("the scene", &a, &b);
-    let small = cpu.small_picture(1, &c, 0, (64, 36)).unwrap();
+    let small = cpu.cards.picture(1, &c, (64, 36)).unwrap();
     let from_rgba = d.rts[&1].latest().unwrap().thumbnail(64, 36);
     assert_eq!(small.data, from_rgba.data, "a thumbnail of NV12 is the thumbnail of its RGBA");
 }
@@ -932,7 +932,7 @@ fn eight_inputs_cut_through_keep_the_loop_on_time() {
     for n in 1..=8u64 {
         let path = dir.join(format!("clip{n}.mp4")).to_string_lossy().into_owned();
         if !std::path::Path::new(&path).exists() {
-            let made = crate::sources::ffmpeg()
+            let made = crate::ffmpeg::command()
                 .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=4"])
                 .args(["-vf", &format!("hue=h={}", n * 40)])
                 .args([
@@ -965,7 +965,7 @@ fn eight_inputs_cut_through_keep_the_loop_on_time() {
     p.preview = Some(2);
     let engine = Engine::start(p);
     for n in 1..=8u64 {
-        engine.rt(n).unwrap().playing.store(true, Ordering::Relaxed);
+        engine.rt(n).unwrap().control(crate::sources::Transport::Play);
     }
     let late = || engine.stats.late_ticks.load(Ordering::Relaxed);
     thread::sleep(Duration::from_secs(5));
@@ -1034,7 +1034,7 @@ fn the_card_scales_while_making_nv12_as_the_processor_does() {
 /// go of what was made from the old one.
 #[test]
 fn outputs_of_one_size_share_the_picture_made_for_them() {
-    let mut m = Mixer::default();
+    let mut m = Fanout::default();
     let out = Arc::new(picture(192, 108, 2, false));
     let (small, same) = ((96, 56), (192, 108));
     let a = m.nv12_at(&out, small).unwrap();
@@ -1059,7 +1059,7 @@ fn outputs_of_one_size_share_the_picture_made_for_them() {
 /// of one size, and kept while it is the same picture.
 #[test]
 fn an_inputs_picture_is_scaled_once_for_the_outputs_of_one_size() {
-    let mut m = Mixer::default();
+    let mut m = Fanout::default();
     let pic = Arc::new(picture(192, 108, 2, false));
     let small = (96, 56);
     let a = m.fit(pic.clone(), small);
@@ -1103,11 +1103,13 @@ fn outputs_of_one_size_ask_for_one_readback() {
             audio_kbps: 64,
             audio: AudioPick::MASTER,
         };
-        Encoder::start_program(spec, true).unwrap()
+        crate::output::Encoder::start_program(spec, true).unwrap()
     };
     let list = vec![start("a", 640, 360), start("b", 640, 360), start("c", 320, 180)];
-    *engine.recorders.lock().unwrap() = list;
-    let sizes = engine.nv12_sizes();
+    for e in list {
+        engine.outputs.add(crate::outputs::List::Recorders, crate::outputs::Feed::Program, e);
+    }
+    let sizes = engine.outputs.nv12_sizes();
     assert_eq!(sizes, vec![(640, 360), (320, 180)], "two sizes, three outputs");
     engine.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

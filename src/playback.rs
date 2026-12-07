@@ -6,7 +6,10 @@ use crate::decode::{self, Hardware};
 use crate::deinterlace::Origin;
 use crate::frame::Frame;
 use crate::model::ListItem;
-use crate::sources::*;
+use crate::sources::{
+    Follow, InputRt, Log, Pictures, Pipe, ReplayClip, ReplayPlay, Ring, Session, Transport, audio_out_args,
+    ffmpeg_missing, fit_scale, input_filter, join_within, pump_audio,
+};
 use std::io::Read;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -28,13 +31,9 @@ pub struct Spec {
 }
 
 impl Spec {
-    #[cfg(test)]
-    pub(crate) fn pipe_for_test(&self, on_card: bool, w: usize, h: usize) -> Pipe {
-        self.pipe(on_card, w, h)
-    }
-
     /// How this file's pictures are piped, from what ffprobe says of it.
-    fn pipe(&self, on_card: bool, w: usize, h: usize) -> Pipe {
+    #[cfg(test)]
+    pub(crate) fn pipe(&self, on_card: bool, w: usize, h: usize) -> Pipe {
         Pipe::file(on_card, self.look().as_ref(), w, h)
     }
 
@@ -182,33 +181,29 @@ enum End {
     },
 }
 
+/// How long one picture lasts at the output rate, in milliseconds.
+fn frame_ms(fps: u32) -> f64 {
+    1000.0 / fps.max(1) as f64
+}
+
+/// A second decoder for the file's sound, piped into `ring` until `stop`.
 fn start_audio(
     rt: &Arc<InputRt>,
+    ring: &Arc<Ring>,
     spec: &Spec,
     start_ms: u64,
     stop: Arc<AtomicBool>,
 ) -> Option<thread::JoinHandle<()>> {
-    let mut cmd = ffmpeg();
+    let mut cmd = crate::ffmpeg::command();
     cmd.args(spec.time_args(start_ms)).args(&spec.input_args);
     if let Some(f) = tempo_filter(spec.rate) {
         cmd.args(["-af", &f]);
     }
-    let spawned =
-        cmd.args(audio_out_args()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-    let mut child = spawned.ok()?;
-    let out = child.stdout.take()?;
-    rt.adopt(child);
-    let rt = rt.clone();
-    Some(thread::spawn(move || pump_audio(&rt, out, Some(&stop))))
-}
-
-/// Lets the sound reader finish, so nothing old lands after the ring is cleared.
-fn wait_for_pump(pump: Option<thread::JoinHandle<()>>) {
-    let Some(pump) = pump else { return };
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while !pump.is_finished() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(5));
-    }
+    cmd.args(audio_out_args());
+    // The picture's decoder reads the file's log.
+    let session = Session::start(rt, cmd, Log::Ignored)?;
+    let (rt, ring) = (rt.clone(), ring.clone());
+    Some(thread::spawn(move || pump_audio(&rt, &ring, session.out, Some(&stop))))
 }
 
 /// Whether the graphics card decodes a file: allowed by the desk, known to pay
@@ -229,6 +224,26 @@ impl CardChoice<'_> {
     }
 }
 
+/// How often a paused file asks again whether the card would decode it: each
+/// question looks at the file on disk, which a share that is down can hold up.
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// Lets a question through at most once per `RECHECK`.
+#[derive(Default)]
+struct Recheck {
+    last: Option<Instant>,
+}
+
+impl Recheck {
+    fn due(&mut self, now: Instant) -> bool {
+        if self.last.is_some_and(|last| now.saturating_duration_since(last) < RECHECK) {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 /// Plays from `start_ms` until the file ends or something interrupts it.
 fn play_once(
     rt: &Arc<InputRt>,
@@ -240,9 +255,8 @@ fn play_once(
     choice: &CardChoice,
 ) -> End {
     let look = spec.look();
-    let pipe = Pipe::file(rt.on_card.load(Ordering::Relaxed), look.as_ref(), w, h);
-    let size = pipe.bytes(w, h);
-    let frame_ms = 1000.0 / fps as f64;
+    let pipe = Pipe::file(rt.on_card(), look.as_ref(), w, h);
+    let frame_ms = frame_ms(fps);
     // Only a plain file says how it is interlaced.
     let origin = matches!(spec.input_args.as_slice(), [flag, _] if flag == "-i").then(|| Origin::File {
         order: look.as_ref().map(|l| l.order),
@@ -251,86 +265,77 @@ fn play_once(
     let fit = input_filter(w, h, fps, pipe, rt.deinterlace(), origin, false);
     let vf = if (spec.rate - 1.0).abs() < 0.001 { fit } else { format!("setpts=PTS/{},{fit}", spec.rate) };
     let card = choice.now();
-    let mut cmd = ffmpeg();
+    let mut cmd = crate::ffmpeg::command();
     if let Some(card) = card {
         // A decoding error then ends ffmpeg, so a card failing mid-file hands
         // over to software instead of leaving a frozen or broken picture.
         cmd.args(card).arg("-xerror");
     }
-    rt.hardware.store(card.is_some(), Ordering::Relaxed);
-    let spawned = cmd
-        .args(spec.time_args(start_ms))
-        .args(&spec.input_args)
-        .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", pipe.pix_fmt(), "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(c) => c,
-        Err(_) => {
-            rt.set_status(ffmpeg_missing());
-            return End::Stopped;
-        }
-    };
-    let log = watch_log(rt, &mut child);
-    let mut out = child.stdout.take().unwrap();
-    let pid = child.id();
-    rt.adopt(child);
+    rt.set_hardware(card.is_some());
+    cmd.args(spec.time_args(start_ms)).args(&spec.input_args).args([
+        "-an",
+        "-vf",
+        &vf,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        pipe.pix_fmt(),
+        "pipe:1",
+    ]);
+    let Some(mut session) = Session::start(rt, cmd, Log::Read) else { return End::Stopped };
 
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let pump = spec.with_audio.then(|| start_audio(rt, spec, start_ms, audio_stop.clone())).flatten();
-    let mut buf = Slot::new(pipe, w, h);
+    let ring = rt.audio.as_ref();
+    let pump =
+        ring.filter(|_| spec.with_audio).and_then(|r| start_audio(rt, r, spec, start_ms, audio_stop.clone()));
+    let mut pictures = Pictures::new(pipe, Follow::File, w, h);
     let mut shown: u64 = 0;
     let mut anchor = Instant::now();
-    let mut first_done = false;
+    let mut recheck = Recheck::default();
     let end = loop {
         if rt.stopped() {
             break End::Stopped;
         }
-        let seek = rt.seek_ms.swap(-1, Ordering::Relaxed);
-        if seek >= 0 {
-            break End::Seek(seek as u64);
+        if let Some(at) = rt.take_seek() {
+            break End::Seek(at);
         }
-        if rt.select.load(Ordering::Relaxed) >= 0 {
+        if rt.select_pending() {
             break End::Jump;
         }
         // The card was lost (or switched off) since this started on NV12:
         // carry on from here as RGBA, which is what composes now.
-        if pipe == Pipe::Nv12 && spec.pipe(rt.on_card.load(Ordering::Relaxed), w, h) == Pipe::Rgba {
-            break End::Seek(rt.pos_ms.load(Ordering::Relaxed));
+        if pictures.stale(rt) {
+            break End::Seek(rt.pos_ms());
         }
         // The first frame shows even when paused, so the card isn't black.
-        if !rt.is_playing() && first_done {
+        if !rt.is_playing() && pictures.got_any() {
             // A file cued before the card was known to pay off moves to it
             // before anyone sees it play.
-            if card.is_none() && choice.now().is_some() {
-                break End::Seek(rt.pos_ms.load(Ordering::Relaxed));
+            if card.is_none() && recheck.due(Instant::now()) && choice.now().is_some() {
+                break End::Seek(rt.pos_ms());
             }
             thread::sleep(Duration::from_millis(15));
             anchor = Instant::now();
             shown = 0;
             continue;
         }
-        if out.read_exact(&mut buf.bytes()[..size]).is_err() {
-            if card.is_some() && !rt.stopped() && (!first_done || rt.ended_badly(pid)) {
+        if !pictures.next(rt, &mut session.out) {
+            let first_done = pictures.got_any();
+            if card.is_some() && !rt.stopped() && (!first_done || rt.ended_badly(session.pid)) {
                 break End::CardFailed { shown: first_done };
             }
             break if first_done || choice.resumed { End::Finished } else { End::Failed };
         }
-        first_done = true;
-        rt.clear_status();
-        buf = buf.publish(rt, w, h);
         if spec.chapters {
-            follow_chapter(rt);
+            rt.follow_chapter();
         }
         if !rt.is_playing() {
             continue;
         }
-        let pos = rt.pos_ms.load(Ordering::Relaxed) as f64 + frame_ms * spec.rate as f64;
-        let dur = rt.dur_ms.load(Ordering::Relaxed) as f64;
+        let pos = rt.pos_ms() as f64 + frame_ms * spec.rate as f64;
+        let dur = rt.dur_ms() as f64;
         let wrapped = if spec.native_loop() && dur > 0.0 { pos % dur } else { pos };
-        rt.pos_ms.store(wrapped as u64, Ordering::Relaxed);
+        rt.set_position(wrapped as u64);
         shown += 1;
         let due = anchor + Duration::from_secs_f64(shown as f64 * frame_ms / 1000.0);
         let now = Instant::now();
@@ -340,15 +345,16 @@ fn play_once(
     };
     audio_stop.store(true, Ordering::Relaxed);
     rt.kill_children();
-    wait_for_pump(pump);
+    // Lets the sound reader finish, so nothing old lands after the ring is cleared.
+    join_within(pump, Duration::from_millis(500));
     // At a natural end the last second of sound is still waiting to be heard.
     if !matches!(end, End::Finished)
-        && let Some(ring) = &rt.audio
+        && let Some(ring) = ring
     {
         ring.clear();
     }
     if matches!(end, End::Failed) {
-        rt.set_status(t!("playback.cannot_play", reason = log.lock().unwrap()));
+        rt.set_status(t!("playback.cannot_play", reason = session.last_line()));
     }
     end
 }
@@ -356,20 +362,77 @@ fn play_once(
 /// Holds the last picture until asked to play again. Returns where to resume.
 /// A seek only moves the position: it does not start playing by itself.
 fn wait_after_end(rt: &InputRt, from: u64) -> Option<u64> {
-    rt.playing.store(false, Ordering::Relaxed);
+    rt.control(Transport::Pause);
     while !rt.stopped() {
-        let seek = rt.seek_ms.swap(-1, Ordering::Relaxed);
+        let seek = rt.take_seek();
         // A list can still be told to move to another item.
-        let jump = rt.items.load(Ordering::Relaxed) > 0 && rt.select.load(Ordering::Relaxed) >= 0;
-        if seek >= 0 || jump || rt.is_playing() {
+        let jump = rt.items() > 0 && rt.select_pending();
+        if seek.is_some() || jump || rt.is_playing() {
             if let Some(ring) = &rt.audio {
                 ring.clear();
             }
-            return Some(if seek >= 0 { seek as u64 } else { from });
+            return Some(seek.unwrap_or(from));
         }
         thread::sleep(Duration::from_millis(30));
     }
     None
+}
+
+/// Where a file stands between two runs of its decoder, and whether the card
+/// may still decode it. Every position it takes is kept inside the marks and
+/// is the input's position.
+struct Cursor<'a> {
+    spec: Spec,
+    start: u64,
+    choice: CardChoice<'a>,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(rt: &InputRt, spec: Spec, at: u64, choice: CardChoice<'a>) -> Self {
+        let mut cursor = Self { spec, start: 0, choice };
+        cursor.seek(rt, at);
+        cursor
+    }
+
+    fn play(&mut self, rt: &Arc<InputRt>, w: usize, h: usize, fps: u32) -> End {
+        let end = play_once(rt, &self.spec, self.start, w, h, fps, &self.choice);
+        self.choice.resumed = false;
+        end
+    }
+
+    fn seek(&mut self, rt: &InputRt, at: u64) {
+        self.start = self.spec.clamp(at);
+        rt.set_position(self.start);
+    }
+
+    /// The card failed on this file, which is not asked again: software
+    /// carries on from where the card was, a little before it when the card
+    /// had been showing pictures.
+    fn card_failed(&mut self, rt: &InputRt, shown: bool, fps: u32) {
+        self.choice.failed = true;
+        self.choice.resumed = shown;
+        let at = rt.pos_ms();
+        if shown {
+            self.start = self.spec.resume_point(at, frame_ms(fps));
+            rt.set_position(self.start);
+        } else {
+            self.seek(rt, at);
+        }
+    }
+
+    /// Holds the last picture until asked to play again, then stands where
+    /// asked. False once the input was stopped meanwhile.
+    fn hold(&mut self, rt: &InputRt) -> bool {
+        let Some(at) = wait_after_end(rt, self.spec.mark_in) else { return false };
+        self.seek(rt, at);
+        true
+    }
+
+    /// The file reached its end: counted, then held.
+    fn finished(&mut self, rt: &InputRt) -> bool {
+        rt.completed();
+        self.hold(rt)
+    }
 }
 
 /// For `--selftest`: software taking over at `start_ms` after a card that had
@@ -382,60 +445,33 @@ pub(crate) fn resumes_to_the_end(rt: &Arc<InputRt>, spec: &Spec, start_ms: u64, 
 
 pub fn run_file(rt: &Arc<InputRt>, spec: Spec, w: usize, h: usize, fps: u32, card: Option<Hardware>) {
     let path = spec.input_args.last().cloned().unwrap_or_default();
-    let mut choice = CardChoice { allowed: card, path: &path, failed: false, resumed: false };
+    let choice = CardChoice { allowed: card, path: &path, failed: false, resumed: false };
     // A replacement source carries on from where the old one stood.
-    let mut start = spec.clamp(rt.pos_ms.load(Ordering::Relaxed));
-    rt.pos_ms.store(start, Ordering::Relaxed);
+    let mut at = Cursor::new(rt, spec, rt.pos_ms(), choice);
     loop {
-        rt.seek_ms.store(-1, Ordering::Relaxed);
-        let end = play_once(rt, &spec, start, w, h, fps, &choice);
-        choice.resumed = false;
-        match end {
+        rt.take_seek();
+        match at.play(rt, w, h, fps) {
             End::Stopped | End::Failed => return,
-            // Once failed on this file, the card is not asked again.
-            End::CardFailed { shown } => {
-                choice.failed = true;
-                let at = rt.pos_ms.load(Ordering::Relaxed);
-                start = if shown { spec.resume_point(at, 1000.0 / fps as f64) } else { spec.clamp(at) };
-                choice.resumed = shown;
-                rt.pos_ms.store(start, Ordering::Relaxed);
-            }
-            End::Seek(at) => {
-                start = spec.clamp(at);
-                rt.pos_ms.store(start, Ordering::Relaxed);
-            }
+            End::CardFailed { shown } => at.card_failed(rt, shown, fps),
+            End::Seek(ms) => at.seek(rt, ms),
             End::Jump => {
-                let n = rt.select.swap(-1, Ordering::Relaxed);
-                if spec.chapters {
+                let n = rt.take_select();
+                if at.spec.chapters {
                     // A chapter that does not exist leaves the title where it is.
-                    let chapter =
-                        usize::try_from(n).ok().and_then(|n| rt.chapters.lock().unwrap().get(n).copied());
-                    start = chapter.unwrap_or_else(|| rt.pos_ms.load(Ordering::Relaxed));
-                    rt.pos_ms.store(start, Ordering::Relaxed);
+                    let chapter = n.and_then(|n| rt.chapter_start(n));
+                    at.seek(rt, chapter.unwrap_or_else(|| rt.pos_ms()));
                 }
             }
             End::Finished => {
-                if spec.looped {
-                    start = spec.mark_in;
-                    rt.pos_ms.store(start, Ordering::Relaxed);
-                    continue;
+                if at.spec.looped {
+                    let first = at.spec.mark_in;
+                    at.seek(rt, first);
+                } else if !at.finished(rt) {
+                    return;
                 }
-                rt.completions.fetch_add(1, Ordering::Relaxed);
-                let Some(at) = wait_after_end(rt, spec.mark_in) else { return };
-                start = spec.clamp(at);
-                rt.pos_ms.store(start, Ordering::Relaxed);
             }
         }
     }
-}
-
-/// Keeps the current item on the chapter that holds the position.
-fn follow_chapter(rt: &InputRt) {
-    let chapters = rt.chapters.lock().unwrap();
-    let pos = rt.pos_ms.load(Ordering::Relaxed);
-    rt.items.store(chapters.len() as u64, Ordering::Relaxed);
-    let at = chapters.iter().rposition(|&start| start <= pos).unwrap_or(0);
-    rt.item.store(at as u64, Ordering::Relaxed);
 }
 
 /// Reads the disc's titles first: they are what the settings offer, and a
@@ -448,7 +484,7 @@ pub fn run_dvd(rt: &Arc<InputRt>, path: &str, title: u32, w: usize, h: usize, fp
         match crate::dvd::titles(path) {
             Ok(titles) => {
                 let found = titles.iter().any(|t| t.number == title.max(1));
-                *rt.titles.lock().unwrap() = titles;
+                rt.set_titles(titles);
                 if !found {
                     rt.set_status(t!("playback.dvd_no_title", title = title.max(1)));
                     return;
@@ -463,11 +499,8 @@ pub fn run_dvd(rt: &Arc<InputRt>, path: &str, title: u32, w: usize, h: usize, fp
             // No VIDEO_TS.IFO: an empty drive, worth waiting on until a disc goes in.
             Err(e) if crate::dvd::recognise(std::path::Path::new(path)).is_none() => {
                 rt.set_status(t!("playback.dvd_unreadable", error = e));
-                for _ in 0..wait_ms / 50 {
-                    if rt.stopped() {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(50));
+                if !rt.rest(Duration::from_millis(wait_ms)) {
+                    return;
                 }
                 wait_ms = (wait_ms * 2).min(10_000);
             }
@@ -481,30 +514,19 @@ pub fn run_dvd(rt: &Arc<InputRt>, path: &str, title: u32, w: usize, h: usize, fp
     run_file(rt, Spec::dvd(path, title), w, h, fps, None);
 }
 
-pub fn run_audio_file(rt: &Arc<InputRt>, path: &str, looped: bool) {
+pub fn run_audio_file(rt: &Arc<InputRt>, ring: &Arc<Ring>, path: &str, looped: bool) {
     let spec = Spec::file(path.to_string(), looped, 0, 0, 1.0, true);
-    let mut start = rt.pos_ms.load(Ordering::Relaxed);
+    let mut start = rt.pos_ms();
     while !rt.stopped() {
-        let mut cmd = ffmpeg();
+        let mut cmd = crate::ffmpeg::command();
         cmd.args(spec.time_args(start)).args(&spec.input_args).args(audio_out_args());
-        let spawned = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(_) => {
-                rt.set_status(ffmpeg_missing());
-                return;
-            }
-        };
-        watch_log(rt, &mut child);
-        let out = child.stdout.take().unwrap();
-        rt.adopt(child);
+        let Some(session) = Session::start(rt, cmd, Log::Read) else { return };
         let stop = Arc::new(AtomicBool::new(false));
-        let (flag, worker) = (stop.clone(), rt.clone());
-        let pump = thread::spawn(move || pump_audio(&worker, out, Some(&flag)));
+        let (flag, worker, pumped) = (stop.clone(), rt.clone(), ring.clone());
+        let pump = thread::spawn(move || pump_audio(&worker, &pumped, session.out, Some(&flag)));
         let mut played_ms = 0u64;
         let mut seek = None;
         let mut last = Instant::now();
-        let ring = rt.audio.clone().unwrap();
         // The file is done when the last of it has been heard, not when read.
         while (!pump.is_finished() || !ring.is_empty()) && !rt.stopped() {
             thread::sleep(Duration::from_millis(30));
@@ -513,33 +535,32 @@ pub fn run_audio_file(rt: &Arc<InputRt>, path: &str, looped: bool) {
                 played_ms += now.duration_since(last).as_millis() as u64;
             }
             last = now;
-            let dur = rt.dur_ms.load(Ordering::Relaxed);
+            let dur = rt.dur_ms();
             let pos = start + played_ms;
             let pos = if looped && dur > 0 { pos % dur } else { pos };
-            rt.pos_ms.store(pos, Ordering::Relaxed);
-            let s = rt.seek_ms.swap(-1, Ordering::Relaxed);
-            if s >= 0 {
-                seek = Some(s as u64);
+            rt.set_position(pos);
+            if let Some(at) = rt.take_seek() {
+                seek = Some(at);
                 break;
             }
         }
         stop.store(true, Ordering::Relaxed);
         rt.kill_children();
-        wait_for_pump(Some(pump));
+        join_within(Some(pump), Duration::from_millis(500));
         if let Some(at) = seek {
             ring.clear();
             start = at;
-            rt.pos_ms.store(at, Ordering::Relaxed);
+            rt.set_position(at);
             continue;
         }
         if rt.stopped() {
             return;
         }
-        rt.completions.fetch_add(1, Ordering::Relaxed);
+        rt.completed();
         match wait_after_end(rt, 0) {
             Some(at) => {
                 start = at;
-                rt.pos_ms.store(at, Ordering::Relaxed);
+                rt.set_position(at);
             }
             None => return,
         }
@@ -566,59 +587,60 @@ pub fn run_list(
     if shuffle {
         shuffle_items(&mut items);
     }
-    rt.items.store(items.len() as u64, Ordering::Relaxed);
-    let mut index = (rt.item.load(Ordering::Relaxed) as usize).min(items.len() - 1);
-    let mut start = rt.pos_ms.load(Ordering::Relaxed);
+    let count = items.len();
+    rt.set_items(count as u64);
+    let mut index = (rt.item() as usize).min(count - 1);
+    let mut start = rt.pos_ms();
     let mut failures = 0;
-    let mut card_failed = vec![false; items.len()];
+    let mut card_failed = vec![false; count];
     let mut resumed = false;
     if card.is_some() {
         // Asked ahead, so the next item knows its answer when its turn comes.
         decode::ask_ahead(items.iter().map(|i| i.path.clone()).collect());
     }
     loop {
-        rt.item.store(index as u64, Ordering::Relaxed);
-        rt.pos_ms.store(start, Ordering::Relaxed);
+        rt.set_item(index as u64);
         let path = &items[index].path;
         let choice = CardChoice { allowed: card, path, failed: card_failed[index], resumed };
-        let spec = Spec::file(path.clone(), false, 0, 0, 1.0, true);
-        let end = play_once(rt, &spec, start, w, h, fps, &choice);
+        let mut at = Cursor::new(rt, Spec::file(path.clone(), false, 0, 0, 1.0, true), start, choice);
+        let end = at.play(rt, w, h, fps);
         resumed = false;
         start = 0;
         match end {
             End::Stopped => return,
             End::CardFailed { shown } => {
                 card_failed[index] = true;
-                let at = rt.pos_ms.load(Ordering::Relaxed);
-                start = if shown { spec.resume_point(at, 1000.0 / fps as f64) } else { at };
-                resumed = shown;
+                at.card_failed(rt, shown, fps);
+                (start, resumed) = (at.start, at.choice.resumed);
             }
-            End::Seek(at) => start = at,
-            End::Jump => {
-                index = rt.select.swap(-1, Ordering::Relaxed).max(0) as usize % items.len();
+            End::Seek(ms) => {
+                at.seek(rt, ms);
+                start = at.start;
             }
+            End::Jump => index = (rt.take_select().unwrap_or(0) % count as u64) as usize,
             End::Failed => {
                 // A bad file is skipped; a list of nothing but bad files stops.
                 failures += 1;
-                if failures >= items.len() {
+                if failures >= count {
                     return;
                 }
-                index = (index + 1) % items.len();
+                index = (index + 1) % count;
             }
             End::Finished => {
                 failures = 0;
-                let last = index + 1 >= items.len();
-                let next = (index + 1) % items.len();
-                if last && !looped {
-                    rt.completions.fetch_add(1, Ordering::Relaxed);
-                    let Some(at) = wait_after_end(rt, 0) else { return };
+                if index + 1 >= count && !looped {
+                    if !at.finished(rt) {
+                        return;
+                    }
                     index = 0;
-                    start = at;
+                    start = at.start;
                 } else {
-                    index = next;
+                    index = (index + 1) % count;
                     if !auto_next {
-                        let Some(at) = wait_after_end(rt, 0) else { return };
-                        start = at;
+                        if !at.hold(rt) {
+                            return;
+                        }
+                        start = at.start;
                     }
                 }
             }
@@ -646,16 +668,16 @@ pub fn run_replay(rt: &Arc<InputRt>, w: usize, h: usize, fps: u32) {
     // few hundred milliseconds per press.
     let mut starts = std::collections::HashMap::new();
     while !rt.stopped() {
-        let Some(play) = rt.replay.lock().unwrap().take() else {
+        let Some(play) = rt.take_replay() else {
             thread::sleep(Duration::from_millis(30));
             continue;
         };
-        rt.playing.store(true, Ordering::Relaxed);
-        rt.pos_ms.store(0, Ordering::Relaxed);
-        rt.dur_ms.store((play.span_s.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        rt.control(Transport::Play);
+        rt.set_position(0);
+        rt.set_duration((play.span_s.max(0.0) * 1000.0) as u64);
         play_clip(rt, &play, w, h, fps, &mut starts);
-        rt.completions.fetch_add(1, Ordering::Relaxed);
-        rt.playing.store(false, Ordering::Relaxed);
+        rt.completed();
+        rt.control(Transport::Pause);
     }
 }
 
@@ -676,7 +698,7 @@ fn first_pts(framecrc: &str) -> Option<f64> {
 
 /// When a file's first picture is stamped, in seconds, or None before it has one.
 fn first_picture_s(file: &str) -> std::io::Result<Option<f64>> {
-    let probe = ffmpeg()
+    let probe = crate::ffmpeg::command()
         .args(["-v", "error", "-copyts", "-i", file, "-map", "0:v:0", "-c", "copy"])
         .args(["-frames:v", "1", "-f", "framecrc", "-"])
         .stdin(Stdio::null())
@@ -697,7 +719,7 @@ fn clip_decoder(clip: &ReplayClip, first: f64, w: usize, h: usize) -> std::io::R
         first + clip.to_s,
         fit_scale(w, h, Pipe::Rgba)
     );
-    ffmpeg()
+    crate::ffmpeg::command()
         .args(["-copyts", "-noaccurate_seek", "-ss", &format!("{rough:.6}"), "-i", &clip.file])
         .args([
             "-an",
@@ -738,7 +760,7 @@ fn play_clip(
     for clip in play.clips.iter().take(4) {
         // Probing a file takes a while: give up if the show is closing or
         // another moment was asked for meanwhile.
-        if rt.stopped() || rt.replay.lock().unwrap().is_some() {
+        if rt.stopped() || rt.replay_waiting() {
             rt.kill_children();
             return;
         }
@@ -774,7 +796,7 @@ fn play_clip(
     let mut ticks = 0u64;
     let mut last_shown = false;
     while !rt.stopped() {
-        if rt.replay.lock().unwrap().is_some() {
+        if rt.replay_waiting() {
             break;
         }
         if !rt.is_playing() {
@@ -820,7 +842,7 @@ fn play_clip(
         }
         rt.publish(picture);
         ticks += 1;
-        rt.pos_ms.store((ticks as f64 * step * 1000.0) as u64, Ordering::Relaxed);
+        rt.set_position((ticks as f64 * step * 1000.0) as u64);
         next += period;
         let now = Instant::now();
         if next > now {
@@ -845,6 +867,37 @@ mod tests {
         assert_eq!(marked.resume_point(2010, 33.3), 2000, "never before the in mark");
         assert_eq!(marked.resume_point(6000, 33.3), 5934);
         assert_eq!(marked.resume_point(9000, 33.3), 5999, "past the out mark: the end, not the start");
+    }
+
+    #[test]
+    fn every_position_a_file_or_a_list_item_takes_stays_inside_the_marks() {
+        let rt = InputRt::new(false, false);
+        let marked = Spec::file("a.mp4".into(), false, 2000, 6000, 1.0, false);
+        let choice = CardChoice { allowed: None, path: "a.mp4", failed: false, resumed: false };
+        let mut at = Cursor::new(&rt, marked, 9000, choice);
+        assert_eq!((at.start, rt.pos_ms()), (2000, 2000), "carried on from past the out mark");
+        at.seek(&rt, 4000);
+        assert_eq!((at.start, rt.pos_ms()), (4000, 4000));
+        at.seek(&rt, 7000);
+        assert_eq!((at.start, rt.pos_ms()), (2000, 2000), "a seek past the out mark");
+        rt.set_position(8000);
+        at.card_failed(&rt, false, 25);
+        assert_eq!((at.start, rt.pos_ms()), (2000, 2000), "the card failed before any picture");
+        assert!(at.choice.failed && !at.choice.resumed);
+        rt.set_position(5000);
+        at.card_failed(&rt, true, 25);
+        assert_eq!((at.start, rt.pos_ms()), (4920, 4920), "two frames back once pictures were shown");
+        assert!(at.choice.resumed);
+    }
+
+    #[test]
+    fn a_paused_file_asks_about_the_card_at_most_once_a_second() {
+        let mut ask = Recheck::default();
+        let t0 = Instant::now();
+        assert!(ask.due(t0), "at once the first time");
+        assert!(!ask.due(t0 + Duration::from_millis(15)), "not at every paused step");
+        assert!(!ask.due(t0 + RECHECK - Duration::from_millis(1)));
+        assert!(ask.due(t0 + RECHECK));
     }
 
     #[test]

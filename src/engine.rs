@@ -5,9 +5,8 @@
 pub use crate::desk::*;
 use crate::frame::Frame;
 use crate::model::*;
-use crate::netvideo::NetOut;
-use crate::output::Encoder;
-use crate::outputs::Endings;
+use crate::net_out::NetOut;
+use crate::outputs::Outputs;
 use crate::plugins::PluginHost;
 use crate::replay::ReplayState;
 use crate::sources::{self, InputRt};
@@ -98,14 +97,11 @@ pub struct Engine {
     pub bus_peaks: [AtomicU32; 8],
     pub audio_devices: Mutex<Vec<String>>,
     pub plugins: PluginHost,
-    pub recorders: Mutex<Vec<Encoder>>,
-    pub streamers: Mutex<Vec<Encoder>>,
+    /// Every running encoder but the replay's, and the recordings stopped,
+    /// fed until they reach their end.
+    pub(crate) outputs: Outputs,
     /// Whether streaming is wanted, and the restarts waiting for a dropped stream.
     pub(crate) stream_wish: Mutex<crate::outputs::StreamWish>,
-    /// Recordings stopped, fed until they reach their end.
-    pub(crate) ending: Mutex<Endings>,
-    pub multi: Mutex<Vec<(u64, Encoder)>>,
-    pub srt: Mutex<Vec<(Route, Encoder)>>,
     /// NDI and OMT senders of the program.
     pub net: Mutex<Vec<NetOut>>,
     pub replay: Mutex<ReplayState>,
@@ -137,7 +133,7 @@ impl Engine {
         let (w, h) = (project.out_w, project.out_h);
         let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
         let engine = Arc::new(Self {
-            state: Mutex::new(State::new(project)),
+            state: Mutex::new(State::new(project, Instant::now())),
             rts: Mutex::new(HashMap::new()),
             program: Mutex::new(Arc::new(Frame::solid(w, h, [0, 0, 0]))),
             program_seq: AtomicU64::new(1),
@@ -151,12 +147,8 @@ impl Engine {
             bus_peaks: Default::default(),
             audio_devices: Mutex::new(Vec::new()),
             plugins: PluginHost::default(),
-            recorders: Mutex::new(Vec::new()),
-            streamers: Mutex::new(Vec::new()),
+            outputs: Outputs::default(),
             stream_wish: Mutex::new(Default::default()),
-            ending: Mutex::new(Endings::default()),
-            multi: Mutex::new(Vec::new()),
-            srt: Mutex::new(Vec::new()),
             net: Mutex::new(Vec::new()),
             replay: Mutex::new(ReplayState::default()),
             output_error: Mutex::new(None),
@@ -276,7 +268,7 @@ impl Engine {
         // The running source first, so the input never appears without one.
         let rt = sources::start(&closed.input, w, h, fps, card);
         self.rts.lock().unwrap().insert(closed.input.id, rt);
-        let unlinked = self.state.lock().unwrap().restore(closed);
+        let unlinked = self.state.lock().unwrap().restore(Instant::now(), closed);
         (!unlinked.is_empty()).then(|| t!("inputs.undo_unlinked", names = unlinked.join(", ")))
     }
 
@@ -337,7 +329,7 @@ impl Engine {
             let (ftb, ftb_level) = (s.ftb, s.ftb_level);
             // Opening a project mid-show must not reset the show clock.
             let clock = s.clock;
-            *s = State::new(project);
+            *s = State::new(project, Instant::now());
             s.version = version + 1;
             s.padlock = padlock;
             s.ftb = ftb;
@@ -369,18 +361,9 @@ impl Engine {
                 }
                 None => false,
             });
-            renumber(&mut input.key.fill_input);
+            // Every link follows its input.
+            input.links_mut(|_, v| renumber(v));
             match &mut input.kind {
-                Kind::Mix { preview, output, .. } => {
-                    renumber(preview);
-                    renumber(output);
-                }
-                Kind::Telestrator { background } => renumber(background),
-                Kind::VideoDelay { source, .. } => renumber(source),
-                Kind::VirtualSet { background, foreground, .. } => {
-                    renumber(background);
-                    renumber(foreground);
-                }
                 Kind::Title { data, .. } => *data = None,
                 // Never the link of a call already on this desk.
                 Kind::VideoCall { token, .. } => *token = crate::call::new_token(),
@@ -416,7 +399,7 @@ impl Engine {
             let mut stopped = Vec::new();
             for id in timed {
                 if let Some(rt) = self.rt(id).filter(|r| r.is_playing()) {
-                    rt.playing.store(false, Ordering::Relaxed);
+                    rt.control(crate::sources::Transport::Pause);
                     stopped.push(id);
                 }
             }
@@ -424,7 +407,7 @@ impl Engine {
         } else {
             for id in std::mem::take(&mut s.paused_by_desk) {
                 if let Some(rt) = self.rt(id) {
-                    rt.playing.store(true, Ordering::Relaxed);
+                    rt.control(crate::sources::Transport::Play);
                 }
             }
         }
@@ -440,5 +423,47 @@ impl Engine {
         }
         image::save_buffer(path, &frame.data, frame.w as u32, frame.h as u32, image::ColorType::Rgba8)
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each link follows its input to its new number; one to an input left
+    /// behind is dropped.
+    #[test]
+    fn appending_a_project_renumbers_every_link() {
+        let engine = Engine::start(Project::blank());
+        let set = Kind::VirtualSet {
+            look: SetLook::default(),
+            background: Some(1),
+            foreground: Some(99),
+            cameras: Vec::new(),
+            camera: 0,
+            move_ms: 0,
+        };
+        let mut keyed = Input::new(3, "Clé", Kind::Telestrator { background: Some(1) });
+        keyed.key.fill_input = Some(1);
+        let mut p = Project::blank();
+        p.inputs = vec![
+            Input::new(1, "Source", Kind::Scene),
+            Input::new(2, "Décor", set),
+            keyed,
+            Input::new(4, "Retard", Kind::VideoDelay { source: Some(1), ms: 500 }),
+        ];
+        engine.append_project(p);
+        let s = engine.state.lock().unwrap();
+        let source = s.project.inputs.iter().find(|i| i.name == "Source").unwrap().id;
+        let links: Vec<(Link, u64)> = s.project.inputs.iter().flat_map(|i| i.links()).collect();
+        assert_eq!(
+            links,
+            [
+                (Link::SetBackdrop, source),
+                (Link::Fill { active: false }, source),
+                (Link::TelestratorBackdrop, source),
+                (Link::DelaySource, source),
+            ]
+        );
     }
 }

@@ -4,11 +4,11 @@
 //! within a frame, both through the graphics card and through the processor.
 //! Then the video is closed: what the delay holds plays out, then it is black.
 
+use crate::clock::AUDIO_RATE;
 use crate::engine::{Compositor, Engine};
 use crate::functions::Args;
 use crate::model::*;
 use crate::playtest::{make, until};
-use crate::sources::{AUDIO_RATE, ffmpeg};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -85,7 +85,7 @@ fn record(engine: &Arc<Engine>, dir: &str, card: bool) -> Result<(String, String
 }
 
 fn decode(path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = ffmpeg()
+    let out = crate::ffmpeg::command()
         .args(["-v", "error", "-i", path])
         .args(args)
         .arg("pipe:1")

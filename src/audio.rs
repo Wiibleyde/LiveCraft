@@ -2,14 +2,16 @@
 //! feeds headphones and output devices, and hands sound to recordings.
 
 use crate::clap;
-use crate::clock::{self, Drift, Pace, Take};
+use crate::clock::AUDIO_RATE;
+use crate::clock::{self, Pace};
 use crate::delay;
+use crate::drift::{Drift, Take};
 use crate::dsp::Chain;
 use crate::engine::{Engine, delays_to_run};
-use crate::model::{AudioCfg, AudioPick, Kind, ReturnSound};
+use crate::model::{AudioCfg, AudioPick, BUSES, Kind, PHONES, ReturnSound};
 use crate::playout::{self, Playout};
 use crate::plugins::{Owner, Rack};
-use crate::sources::{AUDIO_RATE, Ring};
+use crate::sources::Ring;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,8 +68,8 @@ fn effective_routes(routes: &[(String, u8)], default_name: &str) -> Vec<(String,
         if d == DEFAULT_DEVICE && !default_name.is_empty() { default_name.to_string() } else { d.clone() }
     };
     let list: Vec<(String, u8)> = routes.iter().map(|(d, what)| (real(d), *what)).collect();
-    let phones = list.iter().find(|(_, what)| *what == 8).map(|(d, _)| d.clone());
-    list.into_iter().filter(|(d, what)| *what == 8 || Some(d) != phones.as_ref()).collect()
+    let phones = list.iter().find(|(_, what)| *what == PHONES).map(|(d, _)| d.clone());
+    list.into_iter().filter(|(d, what)| *what == PHONES || Some(d) != phones.as_ref()).collect()
 }
 
 fn device_name(d: &cpal::Device) -> Option<String> {
@@ -208,7 +210,7 @@ impl Engine {
         } else {
             p.headphones_device.clone()
         };
-        routes.push((phones, 8));
+        routes.push((phones, PHONES));
         Mix {
             strips,
             master,
@@ -244,7 +246,7 @@ impl Engine {
         let mut project = self.project_generation.load(Ordering::Acquire);
         let mut raw = vec![0f32; BLOCK + 2];
         let mut tmp = vec![0f32; BLOCK];
-        let mut buses = vec![vec![0f32; BLOCK]; 8];
+        let mut buses = vec![vec![0f32; BLOCK]; BUSES + 1];
         let mut solo = vec![0f32; BLOCK];
         // What each video call guest adds to Master, to take back out of
         // what they hear. It is taken out of `dry`, Master as the inputs
@@ -288,7 +290,7 @@ impl Engine {
                     let Some(rt) = &rt else { continue };
                     let Some(ring) = &rt.audio else { continue };
                     if !rt.is_playing() && !strip.always_on {
-                        rt.peak.store(0, Ordering::Relaxed);
+                        rt.set_peak(0.0);
                         continue;
                     }
                     // Time the loop gave up went by for every input too: a file's
@@ -367,11 +369,11 @@ impl Engine {
                     }
                 }
                 if let Some(rt) = rt {
-                    rt.peak.store(peak.to_bits(), Ordering::Relaxed);
+                    rt.set_peak(peak);
                 }
             }
             // Buses first, because some of them feed Master.
-            for b in 1..8 {
+            for b in 1..=BUSES {
                 let (level, to_master) = mix.buses[b - 1];
                 let (head, tail) = buses.split_at_mut(b);
                 rack.run(Owner::Bus(b as u8), &mut tail[0]);
@@ -418,27 +420,12 @@ impl Engine {
     /// `at` is the time on the shared clock of the block's first frame.
     fn feed_encoders(&self, buses: &[Vec<f32>], at: u64) {
         let pcm = |pick: AudioPick| interleave(buses, pick);
-        for enc in self.recorders.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for enc in self.streamers.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for (_, enc) in self.multi.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
-        for (_, enc) in self.srt.lock().unwrap().iter() {
-            enc.push_audio(pcm(enc.pick), at);
-        }
+        self.outputs.for_each_fed(|enc| enc.push_audio(pcm(enc.pick), at));
         for out in self.net.lock().unwrap().iter() {
             out.push_audio(&buses[0]);
         }
         for cam in self.replay.lock().unwrap().cams.iter() {
             cam.encoder.push_audio(pcm(cam.encoder.pick), at);
-        }
-        // Last, after the lists a stopped recording leaves: see `Endings`.
-        for e in self.ending.lock().unwrap().list.iter() {
-            e.encoder.push_audio(pcm(e.encoder.pick), at);
         }
     }
 
@@ -505,7 +492,7 @@ fn play_routes(
     let mut blocks: HashMap<&String, Vec<f32>> = HashMap::new();
     for (name, what) in &routes {
         let block = blocks.entry(name).or_insert_with(|| vec![0.0; BLOCK]);
-        if *what == 8 {
+        if *what == PHONES {
             let src = if mix.any_solo { solo } else { &buses[0][..] };
             block.iter_mut().zip(src).for_each(|(o, v)| *o += *v * mix.headphones);
         } else {
@@ -672,8 +659,8 @@ pub fn interleave(buses: &[Vec<f32>], pick: AudioPick) -> Vec<i16> {
     for n in 0..buses[0].len() / 2 {
         for b in &pick.buses[..count] {
             let bus = &buses[*b as usize];
-            out.push((bus[n * 2] * 32767.0) as i16);
-            out.push((bus[n * 2 + 1] * 32767.0) as i16);
+            out.push(crate::pcm::to_s16(bus[n * 2]));
+            out.push(crate::pcm::to_s16(bus[n * 2 + 1]));
         }
     }
     out
@@ -686,11 +673,11 @@ mod tests {
     #[test]
     fn a_device_named_twice_counts_once() {
         let r = |d: &str, w| (d.to_string(), w);
-        let routes = [r("Casque", 0), r("Enceintes", 1), r("Enceintes", 2), r(DEFAULT_DEVICE, 8)];
+        let routes = [r("Casque", 0), r("Enceintes", 1), r("Enceintes", 2), r(DEFAULT_DEVICE, PHONES)];
         let got = effective_routes(&routes, "Casque");
-        assert_eq!(got, [r("Enceintes", 1), r("Enceintes", 2), r("Casque", 8)]);
-        let got = effective_routes(&[r(DEFAULT_DEVICE, 8)], "");
-        assert_eq!(got, [r(DEFAULT_DEVICE, 8)]);
+        assert_eq!(got, [r("Enceintes", 1), r("Enceintes", 2), r("Casque", PHONES)]);
+        let got = effective_routes(&[r(DEFAULT_DEVICE, PHONES)], "");
+        assert_eq!(got, [r(DEFAULT_DEVICE, PHONES)]);
     }
 
     #[test]
@@ -701,7 +688,7 @@ mod tests {
 
     #[test]
     fn paired_buses_come_out_as_four_channels() {
-        let mut buses = vec![vec![0f32; 4]; 8];
+        let mut buses = vec![vec![0f32; 4]; BUSES + 1];
         buses[1] = vec![0.5; 4];
         buses[2] = vec![-0.5; 4];
         let pick = AudioPick::all().into_iter().find(|(n, _)| n == "AB").unwrap().1;
@@ -837,7 +824,7 @@ mod tests {
         assert_eq!(slowest, -1.0, "the margin was built back, a frame at a time");
         for from in [4, 10, 20] {
             let read = &heard[from * AUDIO_RATE..(from + 4) * AUDIO_RATE];
-            if let Err(e) = crate::clock::judge_heard_tone(read, AUDIO_RATE) {
+            if let Err(e) = crate::tone_check::judge_heard_tone(read, AUDIO_RATE) {
                 panic!("from {from} s: {e}");
             }
         }
@@ -878,7 +865,7 @@ mod tests {
             heard.extend(out.iter().step_by(2));
         }
         let read = &heard[5 * AUDIO_RATE..9 * AUDIO_RATE];
-        if let Err(e) = crate::clock::judge_tone(read, AUDIO_RATE) {
+        if let Err(e) = crate::tone_check::judge_tone(read, AUDIO_RATE) {
             panic!("{e}");
         }
     }
@@ -1049,7 +1036,7 @@ mod tests {
             for ppm in [1000.0, -1000.0] {
                 let s = show(ppm);
                 let why = format!("{name} {ppm} ppm: {} ms least, {} ms most", s.floor_ms, s.peak_ms);
-                if let Err(e) = crate::clock::judge_tone(&s.heard, AUDIO_RATE) {
+                if let Err(e) = crate::tone_check::judge_tone(&s.heard, AUDIO_RATE) {
                     panic!("{why}: {e}");
                 }
                 assert!(

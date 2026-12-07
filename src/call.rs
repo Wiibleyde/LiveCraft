@@ -11,8 +11,9 @@ use crate::browser::{self, PageHook, Socket};
 use crate::engine::Engine;
 use crate::frame::Frame;
 use crate::model::{Kind, Project, ReturnSound};
-use crate::secret::base64;
 use crate::sources::{InputRt, Ring};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -225,7 +226,7 @@ pub fn run_call(rt: &Arc<InputRt>, ice: &str, w: usize, h: usize, fps: u32) {
     let Some(link) = rt.call.clone() else { return };
     let (rw, rh) = return_size(w, h);
     let page = receiver_html(ice, rw, rh);
-    let url = format!("data:text/html;base64,{}", base64(page.as_bytes()));
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(page.as_bytes()));
     let mut hook = CallPage::new(rt.clone(), link.clone(), (rw, rh));
     browser::run_page(rt, &url, false, (w, h), fps, &mut hook);
     link.set_connected(false);
@@ -288,7 +289,7 @@ impl CallPage {
         self.sent_seq = seq;
         self.last_picture = Instant::now();
         if let Some(data) = jpeg(&frame, self.size.0, self.size.1) {
-            Self::evaluate(ws, id, format!("lcFrame('{}')", base64(&data)), false);
+            Self::evaluate(ws, id, format!("lcFrame('{}')", BASE64_STANDARD.encode(&data)), false);
         }
     }
 
@@ -303,16 +304,16 @@ impl CallPage {
         }
         self.pcm.resize(n, 0.0);
         self.link.sound.pull(&mut self.pcm);
-        let bytes: Vec<u8> =
-            self.pcm.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
-        Self::evaluate(ws, id, format!("lcSound('{}')", base64(&bytes)), false);
+        let mut bytes = Vec::with_capacity(n * 2);
+        crate::pcm::write_s16le(&self.pcm, &mut bytes);
+        Self::evaluate(ws, id, format!("lcSound('{}')", BASE64_STANDARD.encode(&bytes)), false);
     }
 
     fn hear(&self, payload: &str) {
         let Some(ring) = &self.rt.audio else { return };
-        let bytes = crate::api::base64_decode(payload);
-        let samples: Vec<f32> =
-            bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0).collect();
+        let Ok(bytes) = BASE64_STANDARD.decode(payload) else { return };
+        let mut samples = Vec::with_capacity(bytes.len() / 2);
+        crate::pcm::read_s16le(&bytes, &mut samples);
         ring.push(&samples);
     }
 

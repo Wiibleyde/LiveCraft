@@ -215,13 +215,9 @@ impl App {
         }
         let running = self.engine.is_srt();
         let label = if running { t!("settings.stop_srt") } else { t!("settings.start_srt") };
-        if ui.button(label).clicked() {
-            if running && self.with(|s| s.padlock) {
-                self.say(t!("settings.locked_unlock_to_stop"));
-            } else {
-                let name = if running { "StopSRTOutput" } else { "StartSRTOutput" };
-                self.call(name, &Args::new());
-            }
+        if ui.button(label).clicked() && !(running && self.padlocked(bars::Guarded::Stop)) {
+            let name = if running { "StopSRTOutput" } else { "StartSRTOutput" };
+            self.call(name, &Args::new());
         }
         ui.separator();
         ui.label(RichText::new(t!("settings.net_title")).strong());
@@ -248,12 +244,12 @@ impl App {
         }
         let on = !running.is_empty();
         if ui.button(if on { t!("settings.net_stop") } else { t!("settings.net_start") }).clicked() {
-            if on && self.with(|s| s.padlock) {
-                self.say(t!("settings.locked_unlock_to_stop"));
-            } else if on {
+            if !on {
+                if let Err(e) = self.engine.start_net() {
+                    self.say(e);
+                }
+            } else if !self.padlocked(bars::Guarded::Stop) {
                 self.engine.stop_net();
-            } else if let Err(e) = self.engine.start_net() {
-                self.say(e);
             }
         }
         if on {

@@ -19,7 +19,7 @@
 use crate::deinterlace::FieldOrder;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -197,25 +197,39 @@ impl Picture {
     }
 }
 
+/// Which of a command's outputs `run_within` keeps; the other is thrown away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Output {
+    Stdout,
+    Stderr,
+}
+
 /// Runs a command and returns what it printed, or `None` when it could not
-/// start, failed, or did not finish within `limit` (its whole tree is then
-/// ended, so a dead share cannot leave probes behind).
-pub(crate) fn run_limited(mut cmd: Command, limit: Duration) -> Option<String> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
+/// start, failed, or did not finish within `limit` (see `run_within`).
+pub(crate) fn run_limited(cmd: Command, limit: Duration) -> Option<String> {
+    let (status, text) = run_within(cmd, Output::Stdout, limit)?;
+    status.success().then_some(text)
+}
+
+/// Runs a command and returns how it ended and what it printed on `keep`, or
+/// `None` when it could not start or did not finish within `limit`: its whole
+/// tree is then ended, so a dead share or a stuck device cannot leave it behind.
+pub(crate) fn run_within(mut cmd: Command, keep: Output, limit: Duration) -> Option<(ExitStatus, String)> {
+    crate::platform::prepare_child(&mut cmd);
+    let (stdout, stderr) = match keep {
+        Output::Stdout => (Stdio::piped(), Stdio::null()),
+        Output::Stderr => (Stdio::null(), Stdio::piped()),
+    };
+    let mut child = cmd.stdin(Stdio::null()).stdout(stdout).stderr(stderr).spawn().ok()?;
+    let mut out: Box<dyn Read + Send> = match keep {
+        Output::Stdout => Box::new(child.stdout.take()?),
+        Output::Stderr => Box::new(child.stderr.take()?),
+    };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut text = String::new();
         let mut bytes = Vec::new();
         if out.read_to_end(&mut bytes).is_ok() {
-            text.push_str(&String::from_utf8_lossy(&bytes));
-            let _ = tx.send(text);
+            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
         }
     });
     let text = rx.recv_timeout(limit).ok();
@@ -223,8 +237,8 @@ pub(crate) fn run_limited(mut cmd: Command, limit: Duration) -> Option<String> {
         crate::platform::end_process_tree(&mut child);
     }
     // Never wait without a limit: a process stuck in a driver call cannot exit.
-    let status = crate::ffmpeg::finish(&mut child, Duration::from_secs(3))?;
-    if status.success() { text } else { None }
+    let status = crate::ffmpeg::finish(&mut child, crate::ffmpeg::GRACE)?;
+    Some((status, text?))
 }
 
 /// `Err` when ffprobe gave no answer, `Ok(None)` when the file has no picture.
@@ -449,7 +463,7 @@ mod tests {
         let make = |name: &str, mbits: u32| {
             let path = dir.join(name).to_string_lossy().into_owned();
             let rate = format!("{mbits}M");
-            let made = crate::sources::ffmpeg()
+            let made = crate::ffmpeg::command()
                 .args(["-y", "-v", "error", "-f", "lavfi"])
                 .args(["-i", "testsrc2=size=1920x1080:rate=25:duration=2,noise=alls=25:allf=t"])
                 .args(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", &rate, "-maxrate", &rate])

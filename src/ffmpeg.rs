@@ -21,7 +21,7 @@ const ASK_LIMIT: Duration = Duration::from_secs(15);
 
 /// How long a child that was told to end, or that closed its output, may take
 /// to be gone before it is given up on: one stuck in a driver call cannot exit.
-const GRACE: Duration = Duration::from_secs(3);
+pub(crate) const GRACE: Duration = Duration::from_secs(3);
 
 /// Encoders that need particular hardware: listed does not mean working.
 const HARDWARE: [&str; 7] =
@@ -146,6 +146,15 @@ pub fn program(tool: &str) -> OsString {
     }
 }
 
+/// An ffmpeg child that prints no banner or progress, started so the platform
+/// can end its whole tree.
+pub fn command() -> std::process::Command {
+    let mut c = std::process::Command::new(program("ffmpeg"));
+    c.args(["-hide_banner", "-nostats"]);
+    crate::platform::prepare_child(&mut c);
+    c
+}
+
 /// What the ffmpeg found says it can do, from questions that cost nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
@@ -215,7 +224,7 @@ pub(crate) fn finish(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
 }
 
 fn ask(args: &[&str]) -> Option<String> {
-    let mut cmd = crate::sources::ffmpeg();
+    let mut cmd = command();
     cmd.args(args);
     crate::decode::run_limited(cmd, ASK_LIMIT)
 }
@@ -325,7 +334,7 @@ fn test_encoder(encoder: &str) -> Test {
 /// Encodes a tenth of a second of a small picture with `encoder_args` (the
 /// `-c:v` and what goes with it) to nowhere, and says how it went.
 pub(crate) fn try_encoder(encoder_args: &[String]) -> Test {
-    let mut cmd = crate::sources::ffmpeg();
+    let mut cmd = command();
     cmd.args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1", "-frames:v", "1"])
         .args(encoder_args)
         .args(["-f", "null", "-"]);
