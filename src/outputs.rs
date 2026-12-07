@@ -4,7 +4,8 @@
 
 use crate::engine::{Compositor, Engine};
 use crate::model::*;
-use crate::netvideo::{Net, NetOut};
+use crate::net_out::NetOut;
+use crate::netvideo::Net;
 use crate::output::{Encoder, Spec, Target};
 use crate::outsize::{self, Format};
 use std::sync::atomic::Ordering;
