@@ -16,6 +16,14 @@ fn older_files_keep_opening() {
     }
     p.remove("ndi_out");
     p.remove("omt_out");
+    // Outputs saved before they had a size and rate of their own.
+    for list in ["records", "streams", "srt"] {
+        for output in p[list].as_array_mut().unwrap() {
+            let o = output.as_object_mut().unwrap();
+            o.remove("size");
+            o.remove("rate_div");
+        }
+    }
     for input in p["inputs"].as_array_mut().unwrap() {
         let i = input.as_object_mut().unwrap();
         i.remove("auto_pause");
@@ -37,6 +45,11 @@ fn older_files_keep_opening() {
         back.inputs.iter().all(|i| i.deinterlace.is_none()),
         "a file saved before the setting chose nothing"
     );
+    // Such outputs are made at the project's size and rate, as they were.
+    let own = |size: &str, div: u32| (size.is_empty(), div);
+    assert!(back.records.iter().all(|r| own(&r.size, r.rate_div) == (true, 1)));
+    assert!(back.streams.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
+    assert!(back.srt.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
 }
 
 /// A camera's pictures carry no flag, so Auto looks at every one of them and

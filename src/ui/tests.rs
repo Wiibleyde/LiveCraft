@@ -502,6 +502,7 @@ fn the_settings_show_and_switch_what_composes_the_picture() {
     }
     h.run_steps(2);
     assert!(h.query_by_label_contains("Sur le processeur : choisi dans les réglages").is_some());
+    assert!(h.query_by_label_contains("restent toujours à la taille du projet").is_some());
     let seq = engine.program_seq.load(Ordering::Acquire);
     click(&mut h, "Coupe");
     let deadline = Instant::now() + LIMIT;
@@ -658,6 +659,113 @@ fn the_automatic_codec_is_offered_and_saved() {
     let saved = serde_json::to_string(&project(&h)).unwrap();
     let reopened: Project = serde_json::from_str(&saved).unwrap();
     assert_eq!(reopened.records[0].codec, "auto");
+    end(h);
+}
+
+/// Each recorder and stream destination picks its own size and rate, within
+/// the project's: its height at the project's shape, and the project's rate
+/// or a division of it.
+#[test]
+fn an_output_picks_its_own_size_and_rate_in_the_settings() {
+    let mut p = small_project();
+    // Sizes are offered up to the project's height, never above.
+    (p.out_w, p.out_h) = (1280, 720);
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 3;
+    h.run_steps(3);
+    assert_eq!(project(&h).records[0].size, "");
+    // The first recorder's combo boxes: profile, encoder, size, rate.
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).nth(2).unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("540p (960x540)").count(), 1);
+    assert_eq!(h.query_all_by_label("1080p (1920x1080)").count(), 0, "no upscaling offered");
+    click(&mut h, "360p (640x360)");
+    assert_eq!(project(&h).records[0].size, "360p");
+    // The project is at 30 pictures a second: half and a third are offered.
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).nth(3).unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("1/3 de la cadence du projet (10 i/s)").count(), 1);
+    click(&mut h, "1/2 de la cadence du projet (15 i/s)");
+    assert_eq!(project(&h).records[0].rate_div, 2);
+    // The other recorder is left as it was.
+    assert_eq!((project(&h).records[1].size.as_str(), project(&h).records[1].rate_div), ("", 1));
+    end(h);
+}
+
+/// A recording with an editing profile is not scaled by the card, so it offers
+/// no size: it stays at the project's.
+#[test]
+fn a_recording_with_an_editing_profile_offers_no_size() {
+    let sizes = |profile: &str| {
+        let mut p = small_project();
+        (p.out_w, p.out_h) = (1280, 720);
+        p.records[0].profile = profile.into();
+        let mut h = desk(p);
+        h.state_mut().settings_open = true;
+        h.state_mut().settings_tab = 3;
+        h.run_steps(3);
+        let n = h.query_all_by_label("Taille").count();
+        end(h);
+        n
+    };
+    let plain = sizes("");
+    assert!(plain > 0);
+    assert!(sizes(crate::model::EDITING_PROFILES[0].id) < plain);
+}
+
+/// The same pickers on the streaming tab: a destination of its own quality
+/// has them, and what it picks is its own.
+#[test]
+fn a_stream_destination_picks_its_own_size_and_rate() {
+    let mut p = small_project();
+    (p.out_w, p.out_h) = (1280, 720);
+    p.streams[1].shared = false;
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 4;
+    h.run_steps(3);
+    // Destination 1: codec, size, rate; then destination 2: codec, size, rate.
+    let boxes = h.get_all_by_role(egui::accesskit::Role::ComboBox).count();
+    assert!(boxes >= 6, "{boxes} combo boxes");
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).nth(4).unwrap().click();
+    h.run_steps(3);
+    click(&mut h, "360p (640x360)");
+    assert_eq!(project(&h).streams[1].size, "360p");
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).nth(5).unwrap().click();
+    h.run_steps(3);
+    click(&mut h, "1/3 de la cadence du projet (10 i/s)");
+    assert_eq!(project(&h).streams[1].rate_div, 3);
+    assert_eq!((project(&h).streams[0].size.as_str(), project(&h).streams[0].rate_div), ("", 1));
+    end(h);
+}
+
+/// The compact row of an SRT output offers only the rate: the card does not
+/// scale it, so it stays at the project's size.
+#[test]
+fn an_srt_output_picks_its_own_rate_but_not_its_size() {
+    let mut p = small_project();
+    (p.out_w, p.out_h) = (1280, 720);
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 2;
+    h.run_steps(3);
+    // Four rows, each with a rate (named when hovered, the words the
+    // interface speaks), in the translated unit, and no size.
+    assert_eq!(h.query_all_by_label("Taille").count(), 0);
+    assert_eq!(h.query_all_by_label("Cadence").count(), 4);
+    let shown = |h: &Harness<'static, App>, name: &str| -> Vec<String> {
+        h.get_all_by_label(name)
+            .map(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).value().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(shown(&h, "Cadence"), ["30 i/s"; 4], "the translated unit, not a fixed English one");
+    h.get_all_by_label("Cadence").next().unwrap().click();
+    h.run_steps(3);
+    click(&mut h, "1/2 de la cadence du projet (15 i/s)");
+    assert_eq!(project(&h).srt[0].rate_div, 2);
+    assert_eq!(shown(&h, "Cadence")[..2], ["15 i/s", "30 i/s"]);
+    assert_eq!((project(&h).srt[1].size.as_str(), project(&h).srt[1].rate_div), ("", 1));
     end(h);
 }
 
