@@ -3,7 +3,7 @@
 
 use super::settings::audio_pick;
 use super::*;
-use crate::extras::{Ptz, ptz_send};
+use crate::ptz::{Ptz, ptz_send};
 use crate::replay;
 use crate::titles::{Stroke as Mark, StrokeShape};
 

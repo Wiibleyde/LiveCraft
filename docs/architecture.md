@@ -75,10 +75,13 @@ Closing the program waits for that, and for every file still being finished. Str
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
 | `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` sends the program |
-| `replay.rs`, `extras.rs` | Instant replay, scripts, data sources, PTZ |
-| `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash |
+| `replay.rs` | Instant replay |
+| `script_lines.rs` | Line scripts (`API.Function(...)`, `Sleep`, loops); a failed call is reported and ends the script |
+| `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash; the stop and sleep both script languages share |
+| `datasource.rs` | Titles linked to a CSV or text file, each file read once a second |
+| `ptz.rs` | PTZ camera control over VISCA |
 | `delay.rs` | Video Delay: the pictures and sound kept to show an input again later; the mixer and the sound loop feed it |
-| `functions.rs`, `api.rs` | Named functions, and HTTP and TCP remote control, also https for guests |
+| `functions.rs`, `api.rs` | Named functions, read once by name into `Function` from one table, with the arguments every caller reads the same way (`Args::from_pairs`); HTTP and TCP remote control, also https for guests |
 | `vmix_import.rs` | Reading `.vmix` projects |
 | `secret.rs` | Sealing secrets in the session file |
 | `update.rs` | Whether a newer version is out: one request to GitHub's releases, at most once a day |
