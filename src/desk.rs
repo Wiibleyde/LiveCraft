@@ -188,6 +188,12 @@ impl State {
         self.project.inputs.iter_mut().find(|i| i.id == id)
     }
 
+    /// The stream keys of the project, trimmed as they are sent, for hiding
+    /// them wherever a text may hold one (`outputs::mask_keys`).
+    pub fn stream_keys(&self) -> Vec<String> {
+        self.project.streams.iter().map(|d| d.key.trim().to_string()).collect()
+    }
+
     /// For sound-only changes: the picture has nothing to redo.
     pub fn audio_mut(&mut self, id: u64) -> Option<&mut AudioCfg> {
         self.project.inputs.iter_mut().find(|i| i.id == id).map(|i| &mut i.audio)

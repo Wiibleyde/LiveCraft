@@ -354,9 +354,7 @@ impl App {
     pub(super) fn status_line(&mut self, ui: &mut egui::Ui) {
         if let Some(err) = self.engine.output_error.lock().unwrap().take() {
             // Stream keys never reach the screen, even inside an error.
-            let keys: Vec<String> =
-                self.with(|s| s.project.streams.iter().map(|d| d.key.trim().to_string()).collect());
-            let shown = crate::outputs::mask_keys(&err, &keys);
+            let shown = crate::outputs::mask_keys(&err, &self.with(|s| s.stream_keys()));
             self.message = Some((shown, Instant::now()));
         }
         if let Some(err) = self.engine.script_error.lock().unwrap().take() {
@@ -409,9 +407,7 @@ impl App {
             } else if let Some(failure) = failure {
                 // An output that stopped by itself stays said until it starts
                 // again: a message gone after 12 s is easy to miss mid-show.
-                let keys: Vec<String> =
-                    self.with(|s| s.project.streams.iter().map(|d| d.key.trim().to_string()).collect());
-                let shown = keys.iter().filter(|k| !k.is_empty()).fold(failure, |e, k| e.replace(k, "••••"));
+                let shown = crate::outputs::mask_keys(&failure, &self.with(|s| s.stream_keys()));
                 ui.add_space(16.0);
                 ui.label(RichText::new(shown).size(11.0).color(RED))
                     .on_hover_text(t!("bars.output_failed_tip"));

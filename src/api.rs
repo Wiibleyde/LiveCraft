@@ -334,8 +334,7 @@ impl Engine {
         x.push_str(&outputs_xml(&outputs));
         // Why an output stopped by itself, until recording or streaming
         // starts again. Stream keys are masked, as on screen.
-        let keys: Vec<String> = s.project.streams.iter().map(|d| d.key.trim().to_string()).collect();
-        let failure = keys.iter().filter(|k| !k.is_empty()).fold(failure, |e, k| e.replace(k, "••••"));
+        let failure = crate::outputs::mask_keys(&failure, &s.stream_keys());
         x.push_str(&format!("<outputError>{}</outputError>", esc(&failure)));
         x.push_str("</vmix>");
         x
