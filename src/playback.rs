@@ -6,7 +6,10 @@ use crate::decode::{self, Hardware};
 use crate::deinterlace::Origin;
 use crate::frame::Frame;
 use crate::model::ListItem;
-use crate::sources::*;
+use crate::sources::{
+    InputRt, Pipe, ReplayClip, ReplayPlay, Slot, audio_out_args, ffmpeg_missing, fit_scale, input_filter,
+    pump_audio, watch_log,
+};
 use std::io::Read;
 use std::process::Stdio;
 use std::sync::Arc;

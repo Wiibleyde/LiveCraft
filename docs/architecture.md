@@ -60,7 +60,8 @@ Closing the program waits for that, and for every file still being finished. Str
 | `gpu.rs`, `gpu.wgsl` | Pixels on the graphics card, with the same arithmetic |
 | `nv12.rs` | Pictures as encoders take them: NV12 planes in BT.709, made on the card or the processor |
 | `sets.rs` | Virtual sets: built-in decors and camera moves; the mixer composes them |
-| `sources.rs`, `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
+| `sources/` | Live inputs. `mod.rs` starts one and picks how it runs; `rt.rs` is what an input shares with the mixer; `ring.rs` its sound queue; `pipe.rs` what ffmpeg pipes and the filters that fit it; `ffmpeg_log.rs` reading ffmpeg's log; `capture.rs` cameras, cards and streams through ffmpeg, restarted when lost; `synth.rs` the generated inputs (tone, clock, photos, ticker, countdown, titles, telestrator, system sound); `audio_in.rs` sound devices |
+| `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
 | `capture_mode.rs` | The video modes a DirectShow camera lists (Windows only): which one to open at the show's size and rate, the picker's list, and the retry with no options |
 | `decode.rs` | Which files and streams the graphics card decodes |
 | `deinterlace.rs` | Deinterlacing cameras, streams and files: off, on, or only the pictures found or said to be interlaced |
