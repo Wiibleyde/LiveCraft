@@ -269,15 +269,11 @@ impl App {
             Color32::WHITE,
         );
         let x = named(x, t!("inputs.close_named", name = input.name));
-        if x.on_hover_text(t!("inputs.close_tip")).clicked() {
-            if self.with(|s| s.padlock) {
-                self.say(t!("inputs.locked_close"));
-            } else {
-                self.engine.close_input(id);
-                self.thumbs.remove(&id);
-                if self.editing == Some(id) {
-                    self.editing = None;
-                }
+        if x.on_hover_text(t!("inputs.close_tip")).clicked() && !self.padlocked(bars::Guarded::CloseInput) {
+            self.engine.close_input(id);
+            self.thumbs.remove(&id);
+            if self.editing == Some(id) {
+                self.editing = None;
             }
         }
         if self.basic {

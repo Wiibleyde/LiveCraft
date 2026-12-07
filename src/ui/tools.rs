@@ -188,10 +188,10 @@ impl App {
                 audio_pick(ui, "multi-son", &mut self.multi_audio);
                 let running = self.engine.is_multi();
                 if ui.button(if running { t!("tools.stop") } else { t!("tools.start_btn") }).clicked() {
-                    if running && self.with(|s| s.padlock) {
-                        self.say(t!("tools.locked_stop"));
-                    } else if running {
-                        self.engine.stop_multi();
+                    if running {
+                        if !self.padlocked(bars::Guarded::Stop) {
+                            self.engine.stop_multi();
+                        }
                     } else {
                         let dir = self.saved.record_dir.clone();
                         let (ids, audio) = (self.multi_ids.clone(), self.multi_audio);
@@ -264,12 +264,8 @@ impl App {
                             self.engine.replay_mark_last(secs);
                         }
                     }
-                    if ui.button(t!("tools.stop")).clicked() {
-                        if self.with(|s| s.padlock) {
-                            self.say(t!("tools.locked_stop"));
-                        } else {
-                            self.engine.replay_stop();
-                        }
+                    if ui.button(t!("tools.stop")).clicked() && !self.padlocked(bars::Guarded::Stop) {
+                        self.engine.replay_stop();
                     }
                 });
                 ui.add(
