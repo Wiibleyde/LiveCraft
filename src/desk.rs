@@ -480,6 +480,48 @@ impl State {
         }
     }
 
+    /// Moves the playlist on by itself once its item is over at `now`: see
+    /// `playlist_step`.
+    pub fn playlist_tick(&mut self, now: Instant, remaining_ms: impl Fn(u64) -> u64) -> Option<PlaylistItem> {
+        let due = self.playlist_on && !self.project.playlist.manual && self.playlist_next.is_none_or(|n| now >= n);
+        if due { self.playlist_step(now, remaining_ms) } else { None }
+    }
+
+    /// Shows the playlist's next item, by its transition or on overlay 1, and
+    /// times the one after: its own duration, else what `remaining_ms` says
+    /// its input has left to play, a second at least. Gives the item shown,
+    /// whose input starts where it says; `None` once the list is empty or,
+    /// unless it loops, ended.
+    pub fn playlist_step(&mut self, now: Instant, remaining_ms: impl Fn(u64) -> u64) -> Option<PlaylistItem> {
+        let list = &self.project.playlist;
+        if list.items.is_empty() {
+            self.playlist_on = false;
+            return None;
+        }
+        if self.playlist_index >= list.items.len() {
+            if !list.looped {
+                self.playlist_on = false;
+                self.playlist_index = 0;
+                return None;
+            }
+            self.playlist_index = 0;
+        }
+        if self.playlist_index == 0 && list.clear_overlays {
+            self.all_overlays_off();
+        }
+        let item = self.project.playlist.items[self.playlist_index].clone();
+        self.playlist_index += 1;
+        if item.overlay {
+            self.set_overlay(0, Some(item.input));
+        } else {
+            self.set_preview(item.input);
+            self.run_transition(item.trans, item.trans_ms);
+        }
+        let wait = if item.duration_ms > 0 { item.duration_ms } else { remaining_ms(item.input).max(1000) };
+        self.playlist_next = Some(now + Duration::from_millis(wait));
+        Some(item)
+    }
+
     pub fn advance(&mut self, now: Instant, dt: f32) {
         if let Some(tr) = self.trans
             && now.saturating_duration_since(tr.started).as_millis() as u32 >= tr.ms
@@ -1353,6 +1395,54 @@ mod tests {
         s.close_input(1);
         assert_eq!(s.playlist_index, 0);
         assert_eq!(s.project.playlist.items[0].input, 2, "next is still the second one");
+    }
+
+    fn playlist_of(s: &mut State, durations: [u64; 2]) {
+        for (n, duration_ms) in durations.into_iter().enumerate() {
+            s.project.playlist.items.push(PlaylistItem {
+                input: n as u64 + 1,
+                start_ms: None,
+                duration_ms,
+                trans: TransKind::Cut,
+                trans_ms: 0,
+                overlay: false,
+            });
+        }
+    }
+
+    /// The playlist moves on by itself only once started, and when its item
+    /// is over: after its own duration, or what its input has left to play,
+    /// a second at least. A list that does not loop stops at its end.
+    #[test]
+    fn the_playlist_moves_on_when_its_item_is_over() {
+        let mut s = state();
+        playlist_of(&mut s, [0, 2000]);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let left = |_: u64| 400;
+        assert!(s.playlist_tick(t0, left).is_none(), "not started");
+        s.playlist_on = true;
+        assert_eq!(s.playlist_tick(t0, left).map(|i| i.input), Some(1));
+        assert_eq!(s.playlist_next, Some(t0 + ms(1000)), "a second at least");
+        assert!(s.playlist_tick(t0 + ms(999), left).is_none(), "not over yet");
+        assert_eq!(s.playlist_tick(t0 + ms(1000), left).map(|i| i.input), Some(2));
+        assert_eq!(s.playlist_next, Some(t0 + ms(3000)), "its own duration");
+        assert!(s.playlist_tick(t0 + ms(3000), left).is_none());
+        assert!(!s.playlist_on && s.playlist_index == 0, "ended");
+    }
+
+    #[test]
+    fn a_looped_playlist_starts_again_and_a_manual_one_waits() {
+        let mut s = state();
+        playlist_of(&mut s, [1000, 1000]);
+        s.project.playlist.looped = true;
+        s.playlist_on = true;
+        s.playlist_index = 2;
+        let t0 = Instant::now();
+        assert_eq!(s.playlist_tick(t0, |_| 0).map(|i| i.input), Some(1), "from the top");
+        s.project.playlist.manual = true;
+        assert!(s.playlist_tick(t0 + Duration::from_secs(5), |_| 0).is_none(), "a manual list waits");
+        assert_eq!(s.playlist_step(t0, |_| 0).map(|i| i.input), Some(2), "and moves when asked");
     }
 
     #[test]
