@@ -60,7 +60,7 @@ Closing the program waits for that, and for every file still being finished. Str
 | `gpu.rs`, `gpu.wgsl` | Pixels on the graphics card, with the same arithmetic |
 | `nv12.rs` | Pictures as encoders take them: NV12 planes in BT.709, made on the card or the processor |
 | `sets.rs` | Virtual sets: built-in decors and camera moves; the mixer composes them |
-| `sources/` | Live inputs. `mod.rs` starts one and picks how it runs; `rt.rs` is what an input shares with the mixer; `ring.rs` its sound queue; `pipe.rs` what ffmpeg pipes and the filters that fit it; `ffmpeg_log.rs` reading ffmpeg's log; `capture.rs` cameras, cards and streams through ffmpeg, restarted when lost; `synth.rs` the generated inputs (tone, clock, photos, ticker, countdown, titles, telestrator, system sound); `audio_in.rs` sound devices |
+| `sources/` | Live inputs. `mod.rs` starts one and picks how it runs, and keeps a source that panics from freezing silently; `rt.rs` is what an input shares with the mixer, and `Transport`, how the desk asks it to play, pause, move or jump; `ring.rs` its sound queue; `pipe.rs` what ffmpeg pipes and the filters that fit it; `decoder.rs` one ffmpeg run of an input and reading its pictures; `ffmpeg_log.rs` reading ffmpeg's log; `capture.rs` cameras, cards and streams through ffmpeg, restarted when lost; `synth.rs` the generated inputs (tone, clock, photos, ticker, countdown, titles, telestrator, system sound) and the item viewer photos and slides share; `audio_in.rs` sound devices |
 | `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
 | `capture_mode.rs` | The video modes a DirectShow camera lists (Windows only): which one to open at the show's size and rate, the picker's list, and the retry with no options |
 | `decode.rs` | Which files and streams the graphics card decodes |
@@ -69,12 +69,12 @@ Closing the program waits for that, and for every file still being finished. Str
 | `slides.rs` | Presentations, turned into one picture per slide by PowerPoint or LibreOffice |
 | `clock.rs` | The shared clock: pacing the loops, placing pictures and sound in encoders |
 | `playout.rs` | Network inputs played by stream time: the play position, its latency, and the picture queue (capped in bytes) |
-| `audio.rs`, `dsp.rs` | The sound loop, buses and per-input processing |
+| `audio.rs`, `dsp.rs`, `pcm.rs` | The sound loop, buses and per-input processing; sound as 16-bit samples through pipes and sockets |
 | `plugins.rs`, `clap.rs` | CLAP plug-ins: finding, running and saving them. Their own thread starts, saves and shows them; the sound thread only runs blocks, without waiting on a lock. Tests build `fixtures/clap-test-gain` |
 | `output.rs`, `outputs.rs` | One encoder, starting and stopping them, and restarting a dropped stream (2 s, 5 s, then every 10 s, with the settings it started with; it gives up on an error that cannot heal, as a refused key or a bad address) |
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
-| `netvideo.rs`, `ndi.rs`, `omt.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped |
+| `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` sends the program |
 | `replay.rs`, `extras.rs` | Instant replay, scripts, data sources, PTZ |
 | `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash |
 | `delay.rs` | Video Delay: the pictures and sound kept to show an input again later; the mixer and the sound loop feed it |

@@ -289,7 +289,7 @@ impl Engine {
                     let Some(rt) = &rt else { continue };
                     let Some(ring) = &rt.audio else { continue };
                     if !rt.is_playing() && !strip.always_on {
-                        rt.peak.store(0, Ordering::Relaxed);
+                        rt.set_peak(0.0);
                         continue;
                     }
                     // Time the loop gave up went by for every input too: a file's
@@ -368,7 +368,7 @@ impl Engine {
                     }
                 }
                 if let Some(rt) = rt {
-                    rt.peak.store(peak.to_bits(), Ordering::Relaxed);
+                    rt.set_peak(peak);
                 }
             }
             // Buses first, because some of them feed Master.
@@ -673,8 +673,8 @@ pub fn interleave(buses: &[Vec<f32>], pick: AudioPick) -> Vec<i16> {
     for n in 0..buses[0].len() / 2 {
         for b in &pick.buses[..count] {
             let bus = &buses[*b as usize];
-            out.push((bus[n * 2] * 32767.0) as i16);
-            out.push((bus[n * 2 + 1] * 32767.0) as i16);
+            out.push(crate::pcm::to_s16(bus[n * 2]));
+            out.push(crate::pcm::to_s16(bus[n * 2 + 1]));
         }
     }
     out

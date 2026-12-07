@@ -8,22 +8,22 @@ use super::*;
 fn inputs_are_told_the_card_composes_only_once_it_does() {
     let rt = InputRt::new(false, true);
     let mut m = Mixer::default();
-    rt.on_card.store(true, Ordering::Relaxed);
+    crate::sources::tell_inputs(true, [rt.clone()]);
     // The card is still opening: wanted, not refused, no painter yet.
     assert!(m.choose_painter(true, || None).is_some_and(|c| matches!(c, Compositor::Starting)));
     assert!(!m.gpu_refused && m.gpu.is_none());
     m.tell_inputs([rt.clone()]);
-    assert!(!rt.on_card.load(Ordering::Relaxed), "starting is not composing");
+    assert!(!rt.on_card(), "starting is not composing");
     // Refused: still not.
-    rt.on_card.store(true, Ordering::Relaxed);
+    crate::sources::tell_inputs(true, [rt.clone()]);
     m.choose_painter(true, || Some(Err("no card".into())));
     m.tell_inputs([rt.clone()]);
-    assert!(!rt.on_card.load(Ordering::Relaxed), "refused is not composing");
+    assert!(!rt.on_card(), "refused is not composing");
     // Switched off, the same.
-    rt.on_card.store(true, Ordering::Relaxed);
+    crate::sources::tell_inputs(true, [rt.clone()]);
     m.choose_painter(false, || None);
     m.tell_inputs([rt.clone()]);
-    assert!(!rt.on_card.load(Ordering::Relaxed));
+    assert!(!rt.on_card());
 }
 
 fn ctx_fixture() -> (Plan, HashMap<u64, Arc<InputRt>>) {

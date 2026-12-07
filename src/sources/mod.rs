@@ -4,6 +4,7 @@
 
 mod audio_in;
 mod capture;
+mod decoder;
 mod ffmpeg_log;
 mod pipe;
 mod ring;
@@ -14,11 +15,13 @@ mod tests;
 
 pub(crate) use audio_in::*;
 pub(crate) use capture::*;
+pub(crate) use decoder::*;
 pub(crate) use ffmpeg_log::*;
 pub(crate) use pipe::*;
 pub(crate) use ring::*;
 pub(crate) use rt::*;
 use synth::*;
+pub(crate) use synth::{PastEnd, Viewer};
 
 use crate::clock::AUDIO_RATE;
 use crate::decode::{self, Hardware};
@@ -82,21 +85,37 @@ pub fn start_seeded(
         InputRt::new(has_audio, !waits)
     };
     rt.set_deinterlace(input.deinterlacing());
-    *rt.frame.lock().unwrap() = seed.map(InputPicture::Rgba);
+    rt.seed(seed);
     if let Some(r) = resume {
         if waits {
             rt.playing.store(r.playing, Ordering::Relaxed);
-            rt.pos_ms.store(r.pos_ms, Ordering::Relaxed);
+            rt.set_position(r.pos_ms);
         }
         // A presentation stays on its slide when its source is started again.
         if waits || matches!(input.kind, Kind::PowerPoint { .. }) {
-            rt.item.store(r.item, Ordering::Relaxed);
+            rt.set_item(r.item);
         }
     }
     let kind = input.kind.clone();
-    let worker = rt.clone();
-    thread::spawn(move || run(worker, kind, w, h, fps, hardware));
+    let (worker, watched) = (rt.clone(), rt.clone());
+    thread::spawn(move || guarded(&watched, || run(worker, kind, w, h, fps, hardware)));
     rt
+}
+
+/// Runs an input's source thread. A source that panics must not leave a
+/// frozen picture nobody can explain: the input says it stopped, and the
+/// processes it started are ended.
+pub(super) fn guarded(rt: &InputRt, run: impl FnOnce()) {
+    if let Err(why) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        let why = why
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| why.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        eprintln!("input source stopped on a panic: {why}");
+        rt.kill_children();
+        rt.set_status(t!("sources.crashed"));
+    }
 }
 
 fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: bool) {
@@ -110,8 +129,16 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
         }
         // These are built by the mixer, which sees all the inputs.
         Kind::Scene | Kind::Mix { .. } | Kind::VirtualSet { .. } | Kind::VideoDelay { .. } => {}
-        Kind::Tone => run_tone(&rt),
-        Kind::SystemAudio => run_system_audio(&rt),
+        Kind::Tone => {
+            if let Some(ring) = &rt.audio {
+                run_tone(&rt, ring);
+            }
+        }
+        Kind::SystemAudio => {
+            if let Some(ring) = &rt.audio {
+                run_system_audio(&rt, ring);
+            }
+        }
         Kind::Motion => run_motion(&rt, w, h, fps),
         Kind::Clock => run_clock(&rt, w, h),
         Kind::Image { path } => match titles::load_image(&path, w, h) {
@@ -146,7 +173,11 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
                 None => rt.set_status(t!("sources.sequence_needs_number")),
             }
         }
-        Kind::AudioFile { path, looped } => playback::run_audio_file(&rt, &path, looped),
+        Kind::AudioFile { path, looped } => {
+            if let Some(ring) = &rt.audio {
+                playback::run_audio_file(&rt, ring, &path, looped);
+            }
+        }
         Kind::Dvd { path, title } => playback::run_dvd(&rt, &path, title, w, h, fps),
         Kind::List { items, auto_next, looped, shuffle, .. } => {
             let enabled: Vec<ListItem> = items.into_iter().filter(|i| i.enabled).collect();
@@ -171,11 +202,16 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
             Ok(args) => run_capture(&rt, args, w, h, fps, None),
             Err(why) => rt.set_status(why),
         },
-        Kind::Microphone { device } => run_audio_capture(
-            &rt,
-            || crate::platform::microphone_input(&device),
-            |why| t!("sources.mic_lost", reason = why),
-        ),
+        Kind::Microphone { device } => {
+            if let Some(ring) = &rt.audio {
+                run_audio_capture(
+                    &rt,
+                    ring,
+                    || crate::platform::microphone_input(&device),
+                    |why| t!("sources.mic_lost", reason = why),
+                );
+            }
+        }
         Kind::Replay => playback::run_replay(&rt, w, h, fps),
         Kind::Browser { url, alpha } => crate::browser::run_browser(&rt, &url, alpha, w, h, fps),
         Kind::Telestrator { .. } => run_telestrator(&rt, w, h),

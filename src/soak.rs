@@ -547,8 +547,7 @@ impl Show {
                 self.engine.replay_mark_last(4.0);
                 let last = self.engine.replay.lock().unwrap().events.len().checked_sub(1);
                 let input = last.and_then(|i| self.engine.replay_play(i)).ok_or("ralenti impossible")?;
-                self.replay_check =
-                    Some(self.engine.rt(input).map_or(0, |r| r.completions.load(Ordering::Relaxed)));
+                self.replay_check = Some(self.engine.rt(input).map_or(0, |r| r.completions()));
                 self.api(&format!("Function=CutDirect&Input={}", self.number(input)?))?;
                 "ralenti à l'antenne".into()
             }
@@ -560,7 +559,7 @@ impl Show {
                 // The clip lasts eight seconds at half speed: it had twelve.
                 let before = self.replay_check.take();
                 let done = self.replay_input().and_then(|id| self.engine.rt(id));
-                let done = done.map_or(0, |r| r.completions.load(Ordering::Relaxed));
+                let done = done.map_or(0, |r| r.completions());
                 if before.is_some_and(|b| done <= b) {
                     return Err("le ralenti n'a pas fini sa lecture".into());
                 }
@@ -661,7 +660,7 @@ impl Watch {
         let mut launches = 0;
         for (id, name) in inputs {
             let Some(rt) = e.rt(id) else { continue };
-            launches += rt.launches.load(Ordering::Relaxed);
+            launches += rt.launches();
             let entry = self.inputs.entry(id).or_insert((rt.seq(), 0, 0));
             entry.2 = if rt.status().is_some() { entry.2 + 1 } else { 0 };
             if entry.2 >= STATUS_SAMPLES {
@@ -878,10 +877,8 @@ struct Run {
 fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut File) -> Result<Run, String> {
     for id in [ids.cam_a, ids.cam_b, ids.list, ids.music] {
         let rt = engine.rt(id).ok_or("entrée absente")?;
-        until(SOURCE_START_S, "première image ou durée des médias", || {
-            rt.seq() >= 1 || rt.dur_ms.load(Ordering::Relaxed) > 0
-        })?;
-        rt.playing.store(true, Ordering::Relaxed);
+        until(SOURCE_START_S, "première image ou durée des médias", || rt.seq() >= 1 || rt.dur_ms() > 0)?;
+        rt.control(crate::sources::Transport::Play);
     }
     let page = engine.rt(ids.page).ok_or("page absente")?;
     // A browser starting on a loaded machine can take most of a minute. A page
@@ -896,7 +893,7 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
 
     let warmup = WARMUP_MIN.min(length / 2).max(length / 10);
     let cam_a = ids.cam_a;
-    let cam_a_launches = || engine.rt(cam_a).map_or(0, |r| r.launches.load(Ordering::Relaxed));
+    let cam_a_launches = || engine.rt(cam_a).map_or(0, |r| r.launches());
     let mut show = Show {
         engine: engine.clone(),
         dir: dir.to_string(),
@@ -984,9 +981,7 @@ fn show(engine: &Arc<Engine>, dir: &str, ids: Ids, length: Duration, csv: &mut F
         engine.state.lock().unwrap().project.inputs.iter().map(|i| (i.id, i.name.clone())).collect();
     let launches = inputs
         .into_iter()
-        .filter_map(|(id, name)| {
-            engine.rt(id).map(|r| (name, r.launches.load(Ordering::Relaxed), r.status()))
-        })
+        .filter_map(|(id, name)| engine.rt(id).map(|r| (name, r.launches(), r.status())))
         .collect();
     let show_s = show.t();
     Ok(Run {

@@ -4,6 +4,7 @@
 
 use crate::engine::{Engine, State};
 use crate::model::*;
+use crate::sources::Transport;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -496,16 +497,25 @@ impl Engine {
         let id = self.target(a)?;
         let rt = self.rt(id).ok_or(t!("functions.input_not_found"))?;
         match name {
-            "Play" => rt.playing.store(true, Ordering::Relaxed),
-            "Pause" => rt.playing.store(false, Ordering::Relaxed),
-            "PlayPause" => rt.playing.store(!rt.is_playing(), Ordering::Relaxed),
-            "Restart" => rt.seek_ms.store(0, Ordering::Relaxed),
-            "SetPosition" => rt.seek_ms.store(a.number()? as i64, Ordering::Relaxed),
-            "SelectIndex" => rt.select.store(a.number()? as i64 - 1, Ordering::Relaxed),
+            "Play" => rt.control(Transport::Play),
+            "Pause" => rt.control(Transport::Pause),
+            "PlayPause" => rt.control(Transport::Toggle),
+            "Restart" => rt.control(Transport::Seek(0)),
+            // A negative position or index asks for nothing.
+            "SetPosition" => {
+                if let Ok(at) = u64::try_from(a.number()? as i64) {
+                    rt.control(Transport::Seek(at));
+                }
+            }
+            "SelectIndex" => {
+                if let Ok(n) = u64::try_from(a.number()? as i64 - 1) {
+                    rt.control(Transport::Select(n));
+                }
+            }
             "NextItem" | "PreviousItem" | "NextPicture" | "PreviousPicture" => {
                 let step = if name.starts_with("Next") { 1 } else { -1 };
-                let count = rt.items.load(Ordering::Relaxed).max(1) as i64;
-                let at = rt.item.load(Ordering::Relaxed) as i64 + step;
+                let count = rt.items().max(1) as i64;
+                let at = rt.item() as i64 + step;
                 // A presentation stops at its ends, as in PowerPoint: one click
                 // too many must not put the title slide back on air.
                 let slides = matches!(
@@ -513,7 +523,7 @@ impl Engine {
                     Some(Kind::PowerPoint { .. })
                 );
                 let to = if slides { at.clamp(0, count - 1) } else { (at + count) % count };
-                rt.select.store(to, Ordering::Relaxed);
+                rt.control(Transport::Select(to as u64));
             }
             _ => {
                 {
@@ -536,17 +546,13 @@ impl Engine {
         let id = self.target(a)?;
         let rt = self.rt(id).ok_or(t!("functions.input_not_found"))?;
         match name {
-            "StartCountdown" => rt.playing.store(true, Ordering::Relaxed),
-            "PauseCountdown" => rt.playing.store(false, Ordering::Relaxed),
-            "StopCountdown" => {
-                rt.playing.store(false, Ordering::Relaxed);
-                rt.seek_ms.store(0, Ordering::Relaxed);
-            }
+            "StartCountdown" => rt.control(Transport::Play),
+            "PauseCountdown" => rt.control(Transport::Pause),
+            "StopCountdown" => rt.control(Transport::Stop),
             _ => {
                 let v = a.value.as_deref().unwrap_or("");
                 let ms = parse_time(v).ok_or_else(|| t!("functions.unreadable_duration", value = v))?;
-                rt.dur_ms.store(ms, Ordering::Relaxed);
-                rt.seek_ms.store(0, Ordering::Relaxed);
+                rt.control(Transport::Length(ms));
             }
         }
         Ok(())

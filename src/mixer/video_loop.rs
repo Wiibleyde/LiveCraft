@@ -31,7 +31,7 @@ impl Engine {
             pace.set_rate(fps);
             let rts: HashMap<u64, Arc<InputRt>> = self.rts.lock().unwrap().clone();
             for (id, rt) in &rts {
-                rt.showing.store(everything || plan.showing.contains(id), Ordering::Relaxed);
+                rt.set_showing(everything || plan.showing.contains(id));
                 // A file is expected to send pictures only while it plays,
                 // and once it has opened: reading it from disk may take a while.
                 let watched = moving.get(id).is_some_and(|&live| live || (rt.is_playing() && rt.seq() > 0));
@@ -121,22 +121,22 @@ impl Engine {
                 Note::Trigger(id, event) => self.fire(id, event),
                 Note::Play(id) => {
                     if let Some(rt) = rts.get(&id) {
-                        rt.playing.store(true, Ordering::Relaxed);
+                        rt.control(crate::sources::Transport::Play);
                     }
                 }
                 Note::Pause(id) => {
                     if let Some(rt) = rts.get(&id) {
-                        rt.playing.store(false, Ordering::Relaxed);
+                        rt.control(crate::sources::Transport::Pause);
                     }
                 }
                 Note::Restart(id) => {
                     if let Some(rt) = rts.get(&id) {
-                        rt.seek_ms.store(0, Ordering::Relaxed);
+                        rt.control(crate::sources::Transport::Seek(0));
                     }
                 }
                 Note::FirstItem(id) => {
                     if let Some(rt) = rts.get(&id) {
-                        rt.select.store(0, Ordering::Relaxed);
+                        rt.control(crate::sources::Transport::Select(0));
                     }
                 }
             }
@@ -169,13 +169,13 @@ impl Engine {
     fn watch_timelines(self: &Arc<Self>, m: &mut Mixer, snap: &Snapshot, rts: &HashMap<u64, Arc<InputRt>>) {
         for input in snap.inputs.values().filter(|i| !i.triggers.is_empty()) {
             let Some(rt) = rts.get(&input.id) else { continue };
-            let done = rt.completions.load(Ordering::Relaxed);
+            let done = rt.completions();
             let seen = m.completions.insert(input.id, done).unwrap_or(done);
             if done > seen {
                 self.fire(input.id, TriggerEvent::OnCompletion);
                 self.fire(input.id, TriggerEvent::OnCountdownCompleted);
             }
-            let pos = rt.pos_ms.load(Ordering::Relaxed);
+            let pos = rt.pos_ms();
             let dur = pos + rt.remaining_ms();
             let was = m.positions.insert(input.id, pos).unwrap_or(pos);
             for t in &input.triggers {
@@ -236,7 +236,7 @@ impl Engine {
         }
         let rt = self.rt(item.input);
         if let (Some(rt), Some(at)) = (&rt, item.start_ms) {
-            rt.seek_ms.store(at as i64, Ordering::Relaxed);
+            rt.control(crate::sources::Transport::Seek(at));
         }
         let own = rt.map_or(0, |r| r.remaining_ms());
         let wait = if item.duration_ms > 0 { item.duration_ms } else { own.max(1000) };

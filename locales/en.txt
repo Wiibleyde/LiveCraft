@@ -788,6 +788,7 @@ import.stream_destinations_skipped = Streaming destinations not imported: enter 
 
 # src/sources.rs
 sources.ffmpeg_missing = ffmpeg not found: install it for this source
+sources.crashed = This source stopped on an internal error
 sources.unreadable_image = Unreadable image: {error}
 sources.sequence_needs_number = The file name must end with a number
 sources.system_audio_unavailable = System audio unavailable

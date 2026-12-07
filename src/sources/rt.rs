@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{MutexGuard, PoisonError};
 
 /// A replay clip to play, set by the engine and read by the Replay input.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,9 +69,29 @@ impl InputPicture {
     }
 }
 
-/// Running state of one input, shared with the mixer and the UI.
+/// What the desk asks of an input with a timeline or items: a file, a list,
+/// a countdown, photos, a presentation or a DVD. Each runner reads it in its
+/// own way (see `InputRt::control`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Transport {
+    Play,
+    Pause,
+    Toggle,
+    /// To a position, in milliseconds. It does not start playing by itself.
+    Seek(u64),
+    /// To an item of a list, a photo, a slide or a chapter, from 0.
+    Select(u64),
+    /// Back to the start, paused: a countdown's reset.
+    Stop,
+    /// A countdown's new length, in milliseconds, counted again from its start.
+    Length(u64),
+}
+
+/// Running state of one input, shared with the mixer and the UI. The source
+/// thread writes it; everyone else reads it, and asks for changes through
+/// `control` and the few setters named for what the mixer or sound loop tells.
 pub struct InputRt {
-    pub frame: Mutex<Option<InputPicture>>,
+    pub(super) frame: Mutex<Option<InputPicture>>,
     /// The matrix the decoder's pictures are in, as one of `MATRIX_*`: read
     /// from ffmpeg's log as it opens the source.
     pub(super) matrix: AtomicU8,
@@ -78,48 +99,49 @@ pub struct InputRt {
     /// halves, 0 until it has.
     pub(super) source_size: AtomicU64,
     /// The mixer composes on the card: what a decoder started now pipes. See `Pipe`.
-    pub(crate) on_card: AtomicBool,
+    pub(super) on_card: AtomicBool,
     /// The input's `Deinterlace` setting, as `deinterlace()` reads it.
     deinterlace: AtomicU8,
     /// The RGBA made of the NV12 picture last asked for, for those who need it.
     converted: Mutex<Option<(Weak<Nv12>, Arc<Frame>)>>,
-    pub seq: AtomicU64,
-    pub stop: AtomicBool,
-    pub status: Mutex<Option<String>>,
+    pub(super) seq: AtomicU64,
+    pub(super) stop: AtomicBool,
+    status: Mutex<Option<String>>,
     /// Something worth knowing about a source that works, such as the mode a
     /// camera was opened in when it is not the show's.
-    pub note: Mutex<Option<String>>,
-    pub playing: AtomicBool,
-    pub pos_ms: AtomicU64,
-    pub dur_ms: AtomicU64,
-    pub seek_ms: AtomicI64,
-    /// Asks a List, Photos or PowerPoint input to jump to an item.
-    pub select: AtomicI64,
-    pub item: AtomicU64,
-    pub items: AtomicU64,
+    note: Mutex<Option<String>>,
+    pub(super) playing: AtomicBool,
+    pub(super) pos_ms: AtomicU64,
+    pub(super) dur_ms: AtomicU64,
+    /// A position asked for, -1 when none: see `take_seek`.
+    pub(super) seek_ms: AtomicI64,
+    /// An item asked for, -1 when none: see `take_select`.
+    pub(super) select: AtomicI64,
+    pub(super) item: AtomicU64,
+    pub(super) items: AtomicU64,
     /// On air, in preview or going to an output. A source nobody is watching
     /// only has its card to feed, and can do far less.
-    pub showing: AtomicBool,
+    showing: AtomicBool,
     /// Where playback stops short of the end of the file; 0 is the end.
-    pub end_ms: AtomicU64,
+    pub(super) end_ms: AtomicU64,
     /// Counts each time playback or a countdown reached its end.
-    pub completions: AtomicU64,
+    completions: AtomicU64,
     pub audio: Option<Arc<Ring>>,
-    pub peak: AtomicU32,
-    pub replay: Mutex<Option<ReplayPlay>>,
-    pub strokes: Mutex<Vec<Stroke>>,
-    pub strokes_gen: AtomicU64,
+    peak: AtomicU32,
+    replay: Mutex<Option<ReplayPlay>>,
+    pub(super) strokes: Mutex<Vec<Stroke>>,
+    pub(super) strokes_gen: AtomicU64,
     /// Processes started for this input. A source that keeps restarting
     /// shows here long before anyone notices a blink on air.
-    pub launches: AtomicU64,
+    pub(super) launches: AtomicU64,
     /// The running decoder was asked to use the graphics card.
-    pub hardware: AtomicBool,
+    pub(super) hardware: AtomicBool,
     /// Only on a video call: what passes between the call and the desk.
     pub call: Option<Arc<crate::call::CallLink>>,
     /// Where each chapter starts, as the decoder announced them.
-    pub chapters: Mutex<Vec<u64>>,
+    pub(super) chapters: Mutex<Vec<u64>>,
     /// What a DVD holds, read from the disc as it opens.
-    pub titles: Mutex<Vec<crate::dvd::Title>>,
+    titles: Mutex<Vec<crate::dvd::Title>>,
     /// When a new picture last arrived, in milliseconds on `clock_ms`.
     pub(super) last_pic_ms: AtomicU64,
     /// The input is one that should be moving right now, as the mixer last
@@ -129,6 +151,13 @@ pub struct InputRt {
     /// Only a live network input: its picture and sound are played by stream
     /// time rather than as they arrive. `latest` and `seq` then follow it.
     pub(crate) playout: Option<Mutex<Playout>>,
+}
+
+/// A lock that a source thread which panicked while holding it does not
+/// make unusable: the input then shows its status, and the mixer and the
+/// window, which read it, carry on.
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How long a watched input may send no new picture before it counts as
@@ -143,9 +172,12 @@ pub(super) fn clock_ms() -> u64 {
     3_600_000 + START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+/// How finely a supervisor's wait looks at whether its input was stopped.
+const REST_SLICE: Duration = Duration::from_millis(50);
+
 impl InputRt {
     pub(crate) fn new(with_audio: bool, playing: bool) -> Arc<Self> {
-        Self::build(with_audio.then(|| Ring::new(1.0)), playing, None)
+        Self::build(with_audio.then(|| Ring::new(1.0)), playing, None, None)
     }
 
     /// A video call's: it always runs, and passes sound both ways.
@@ -153,10 +185,22 @@ impl InputRt {
         // A conversation cannot wait: the sound loop keeps the guest's
         // sound near its margin, and sound that falls further behind than
         // the ring holds is dropped rather than heard late.
-        Self::build(Some(Ring::new(0.3)), true, Some(Arc::default()))
+        Self::build(Some(Ring::new(0.3)), true, Some(Arc::default()), None)
     }
 
-    fn build(audio: Option<Ring>, playing: bool, call: Option<Arc<crate::call::CallLink>>) -> Arc<Self> {
+    /// A live network input, played by stream time. Its ring holds more than
+    /// others', for the latency it may need (`playout`).
+    pub(crate) fn for_network(fps: u32, buffer_ms: u32) -> Arc<Self> {
+        let playout = Playout::new(fps, buffer_ms);
+        Self::build(Some(Ring::new(2.5)), true, None, Some(Mutex::new(playout)))
+    }
+
+    fn build(
+        audio: Option<Ring>,
+        playing: bool,
+        call: Option<Arc<crate::call::CallLink>>,
+        playout: Option<Mutex<Playout>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             frame: Mutex::new(None),
             matrix: AtomicU8::new(MATRIX_UNKNOWN),
@@ -191,16 +235,8 @@ impl InputRt {
             last_pic_ms: AtomicU64::new(clock_ms()),
             signal_watched: AtomicBool::new(false),
             children: Mutex::new(Vec::new()),
-            playout: None,
+            playout,
         })
-    }
-
-    /// A live network input, played by stream time. Its ring holds more than
-    /// others', for the latency it may need (`playout`).
-    pub(crate) fn for_network(fps: u32, buffer_ms: u32) -> Arc<Self> {
-        let mut rt = Self::build(Some(Ring::new(2.5)), true, None);
-        Arc::get_mut(&mut rt).unwrap().playout = Some(Mutex::new(Playout::new(fps, buffer_ms)));
-        rt
     }
 
     /// The latest picture as RGBA, whatever the source made it as. An NV12
@@ -218,15 +254,16 @@ impl InputRt {
             // Before the first picture reaches `P` there is none shown; then
             // `frame` is only what the input was seeded with (a placeholder),
             // as `publish` never writes it for a played-out input.
-            Some(p) => Playout::locked(p, |p| p.shown(playout::clock()))
-                .or_else(|| self.frame.lock().unwrap().clone()),
-            None => self.frame.lock().unwrap().clone(),
+            Some(p) => {
+                Playout::locked(p, |p| p.shown(playout::clock())).or_else(|| lock(&self.frame).clone())
+            }
+            None => lock(&self.frame).clone(),
         }
     }
 
     /// `n` as RGBA on the processor, made once however many ask.
     pub fn rgba_of(&self, n: &Arc<Nv12>) -> Arc<Frame> {
-        let mut slot = self.converted.lock().unwrap();
+        let mut slot = lock(&self.converted);
         if let Some((from, f)) = &*slot
             && std::ptr::eq(from.as_ptr(), Arc::as_ptr(n))
         {
@@ -268,6 +305,11 @@ impl InputRt {
         }
     }
 
+    /// Whether the mixer composes on the card, as it last told this input.
+    pub(crate) fn on_card(&self) -> bool {
+        self.on_card.load(Ordering::Relaxed)
+    }
+
     pub fn seq(&self) -> u64 {
         let own = self.seq.load(Ordering::Acquire);
         own + self.playout.as_ref().map_or(0, |p| Playout::locked(p, |p| p.changes(playout::clock())))
@@ -277,38 +319,232 @@ impl InputRt {
         f32::from_bits(self.peak.load(Ordering::Relaxed))
     }
 
+    /// The sound loop's measure of this input's level.
+    pub fn set_peak(&self, peak: f32) {
+        self.peak.store(peak.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
 
+    /// Where the input stands on its timeline, in milliseconds: a file's
+    /// position, a countdown's time gone.
+    pub fn pos_ms(&self) -> u64 {
+        self.pos_ms.load(Ordering::Relaxed)
+    }
+
+    /// How long its timeline lasts, 0 until known.
+    pub fn dur_ms(&self) -> u64 {
+        self.dur_ms.load(Ordering::Relaxed)
+    }
+
+    /// The item shown of a list, photos, a presentation or a DVD, from 0.
+    pub fn item(&self) -> u64 {
+        self.item.load(Ordering::Relaxed)
+    }
+
+    /// How many items it has, 0 until known.
+    pub fn items(&self) -> u64 {
+        self.items.load(Ordering::Relaxed)
+    }
+
+    /// How many times playback or a countdown has reached its end.
+    pub fn completions(&self) -> u64 {
+        self.completions.load(Ordering::Relaxed)
+    }
+
+    /// Processes started for this input so far.
+    pub fn launches(&self) -> u64 {
+        self.launches.load(Ordering::Relaxed)
+    }
+
+    /// Whether the running decoder was asked to use the graphics card.
+    pub fn hardware(&self) -> bool {
+        self.hardware.load(Ordering::Relaxed)
+    }
+
+    /// Where each chapter starts, as the decoder announced them.
+    pub fn chapters(&self) -> Vec<u64> {
+        lock(&self.chapters).clone()
+    }
+
+    /// What a DVD holds, once read from the disc.
+    pub fn titles(&self) -> Vec<crate::dvd::Title> {
+        lock(&self.titles).clone()
+    }
+
+    pub fn is_showing(&self) -> bool {
+        self.showing.load(Ordering::Relaxed)
+    }
+
+    /// Told by the mixer, each tick, whether anyone watches this input.
+    pub fn set_showing(&self, showing: bool) {
+        self.showing.store(showing, Ordering::Relaxed);
+    }
+
+    /// Asks the input to play, pause, move or jump. The source thread does it
+    /// at its next step; an input without a timeline or items lets it be.
+    pub fn control(&self, t: Transport) {
+        let at = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        match t {
+            Transport::Play => self.playing.store(true, Ordering::Relaxed),
+            Transport::Pause => self.playing.store(false, Ordering::Relaxed),
+            Transport::Toggle => {
+                self.playing.fetch_xor(true, Ordering::Relaxed);
+            }
+            Transport::Seek(ms) => self.seek_ms.store(at(ms), Ordering::Relaxed),
+            Transport::Select(n) => self.select.store(at(n), Ordering::Relaxed),
+            Transport::Stop => {
+                self.playing.store(false, Ordering::Relaxed);
+                self.seek_ms.store(0, Ordering::Relaxed);
+            }
+            Transport::Length(ms) => {
+                self.dur_ms.store(ms, Ordering::Relaxed);
+                self.seek_ms.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The position last asked for, once: asking again gives nothing until
+    /// another is asked for.
+    pub(crate) fn take_seek(&self) -> Option<u64> {
+        u64::try_from(self.seek_ms.swap(-1, Ordering::Relaxed)).ok()
+    }
+
+    /// The item last asked for, once.
+    pub(crate) fn take_select(&self) -> Option<u64> {
+        u64::try_from(self.select.swap(-1, Ordering::Relaxed)).ok()
+    }
+
+    /// Whether an item was asked for and not taken yet.
+    pub(crate) fn select_pending(&self) -> bool {
+        self.select.load(Ordering::Relaxed) >= 0
+    }
+
+    /// The source's own word on where it stands.
+    pub(crate) fn set_position(&self, ms: u64) {
+        self.pos_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_duration(&self, ms: u64) {
+        self.dur_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_item(&self, n: u64) {
+        self.item.store(n, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_items(&self, n: u64) {
+        self.items.store(n, Ordering::Relaxed);
+    }
+
+    /// The timeline reached its end once more.
+    pub(crate) fn completed(&self) {
+        self.completions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_hardware(&self, on: bool) {
+        self.hardware.store(on, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_titles(&self, titles: Vec<crate::dvd::Title>) {
+        *lock(&self.titles) = titles;
+    }
+
+    /// Where chapter `n` (from 0) starts, if the decoder announced it.
+    pub(crate) fn chapter_start(&self, n: u64) -> Option<u64> {
+        let n = usize::try_from(n).ok()?;
+        lock(&self.chapters).get(n).copied()
+    }
+
+    /// Keeps the current item on the chapter that holds the position.
+    pub(crate) fn follow_chapter(&self) {
+        let chapters = lock(&self.chapters);
+        let pos = self.pos_ms();
+        self.set_items(chapters.len() as u64);
+        let at = chapters.iter().rposition(|&start| start <= pos).unwrap_or(0);
+        self.set_item(at as u64);
+    }
+
+    /// Plays a replay clip on the Replay input.
+    pub fn play_replay(&self, play: ReplayPlay) {
+        self.playing.store(true, Ordering::Relaxed);
+        *lock(&self.replay) = Some(play);
+    }
+
+    /// The clip asked for, once.
+    pub(crate) fn take_replay(&self) -> Option<ReplayPlay> {
+        lock(&self.replay).take()
+    }
+
+    /// Whether another clip was asked for meanwhile.
+    pub(crate) fn replay_waiting(&self) -> bool {
+        lock(&self.replay).is_some()
+    }
+
+    /// Adds a mark to a telestrator, which draws it at its next step.
+    pub(crate) fn add_stroke(&self, s: Stroke) {
+        lock(&self.strokes).push(s);
+        self.strokes_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Takes a telestrator's last mark away, or all of them.
+    pub(crate) fn clear_strokes(&self, last_only: bool) {
+        let mut list = lock(&self.strokes);
+        if last_only {
+            list.pop();
+        } else {
+            list.clear();
+        }
+        self.strokes_gen.fetch_add(1, Ordering::Release);
+    }
+
     pub fn status(&self) -> Option<String> {
-        self.status.lock().unwrap().clone()
+        lock(&self.status).clone()
     }
 
     pub fn note(&self) -> Option<String> {
-        self.note.lock().unwrap().clone()
+        lock(&self.note).clone()
     }
 
     pub(crate) fn set_note(&self, note: Option<String>) {
-        *self.note.lock().unwrap() = note;
+        *lock(&self.note) = note;
     }
 
     pub(crate) fn set_status(&self, s: impl Into<String>) {
-        *self.status.lock().unwrap() = Some(s.into());
+        *lock(&self.status) = Some(s.into());
     }
 
     pub(crate) fn clear_status(&self) {
-        *self.status.lock().unwrap() = None;
+        *lock(&self.status) = None;
     }
 
     pub(crate) fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// Waits `d`, looking now and then whether the input was stopped meanwhile.
+    /// Returns false, at once, when it was: a supervisor waiting to try again
+    /// must not outlive its input by the length of its wait.
+    pub(crate) fn rest(&self, d: Duration) -> bool {
+        let until = Instant::now() + d;
+        loop {
+            if self.stopped() {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            thread::sleep(left.min(REST_SLICE));
+        }
+    }
+
     /// Shows a picture made elsewhere, as a Video Delay's: nothing changes,
     /// and nothing is composed again, while it is the same one.
     pub fn show(&self, f: Option<Arc<Frame>>) {
-        let mut slot = self.frame.lock().unwrap();
+        let mut slot = lock(&self.frame);
         let same = match (&*slot, &f) {
             (Some(InputPicture::Rgba(a)), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -319,6 +555,11 @@ impl InputRt {
             self.seq.fetch_add(1, Ordering::Release);
             self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
         }
+    }
+
+    /// What the input shows until its source has its first picture.
+    pub(super) fn seed(&self, f: Option<Arc<Frame>>) {
+        *lock(&self.frame) = f.map(InputPicture::Rgba);
     }
 
     /// Told by the mixer, each tick, whether this input should be sending
@@ -372,55 +613,60 @@ impl InputRt {
 
     /// Returns the buffer it replaced when nobody else still uses it.
     pub fn publish(&self, f: Frame) -> Option<Frame> {
-        if let Some(p) = &self.playout {
-            // A picture arriving is what the no-signal watch counts, shown yet or not.
-            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
-            return Playout::locked(p, |p| p.picture(playout::clock(), f));
-        }
-        let old = self.frame.lock().unwrap().replace(InputPicture::Rgba(Arc::new(f)));
-        self.seq.fetch_add(1, Ordering::Release);
-        self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
-        match old {
-            Some(InputPicture::Rgba(a)) => Arc::try_unwrap(a).ok(),
-            _ => None,
+        match self.publish_slot(Slot::Rgba(f))? {
+            Slot::Rgba(f) => Some(f),
+            Slot::Nv12(_) => None,
         }
     }
 
-    /// `publish` for a picture the decoder piped as NV12, read in the matrix
-    /// its log named.
-    pub(crate) fn publish_nv12(&self, mut n: Nv12) -> Option<Nv12> {
-        n.matrix = self.matrix();
-        let size = self.source_size.load(Ordering::Relaxed);
-        if size != 0 {
-            n.fit = crate::nv12::fitted((size >> 32) as usize, (size & 0xffff_ffff) as usize, n.w, n.h);
+    /// `publish` for a picture made as NV12, as a decoder pipes it.
+    #[cfg(test)]
+    pub(crate) fn publish_nv12(&self, n: Nv12) -> Option<Nv12> {
+        match self.publish_slot(Slot::Nv12(n))? {
+            Slot::Nv12(n) => Some(n),
+            Slot::Rgba(_) => None,
         }
-        if let Some(p) = &self.playout {
-            self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
-            return Playout::locked(p, |p| p.picture_nv12(playout::clock(), n));
-        }
-        let old = self.frame.lock().unwrap().replace(InputPicture::Nv12(Arc::new(n)));
-        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// Shows a picture, RGBA or NV12 (read in the matrix the decoder's log
+    /// named), and returns the buffer it replaced when it is of the same kind
+    /// and nobody else still uses it.
+    pub(crate) fn publish_slot(&self, s: Slot) -> Option<Slot> {
+        let s = match s {
+            Slot::Nv12(mut n) => {
+                n.matrix = self.matrix();
+                let size = self.source_size.load(Ordering::Relaxed);
+                if size != 0 {
+                    n.fit =
+                        crate::nv12::fitted((size >> 32) as usize, (size & 0xffff_ffff) as usize, n.w, n.h);
+                }
+                Slot::Nv12(n)
+            }
+            rgba => rgba,
+        };
+        // A picture arriving is what the no-signal watch counts, shown yet or not.
         self.last_pic_ms.store(clock_ms(), Ordering::Relaxed);
-        match old {
-            Some(InputPicture::Nv12(a)) => Arc::try_unwrap(a).ok(),
-            _ => None,
+        if let Some(p) = &self.playout {
+            return Playout::locked(p, |p| match s {
+                Slot::Rgba(f) => p.picture(playout::clock(), f).map(Slot::Rgba),
+                Slot::Nv12(n) => p.picture_nv12(playout::clock(), n).map(Slot::Nv12),
+            });
         }
+        let old = lock(&self.frame).replace(s.shown());
+        self.seq.fetch_add(1, Ordering::Release);
+        old.and_then(Slot::reclaim)
     }
 
     /// Time left, up to the out point if there is one.
     pub fn remaining_ms(&self) -> u64 {
         let end = self.end_ms.load(Ordering::Relaxed);
-        let end = if end > 0 { end } else { self.dur_ms.load(Ordering::Relaxed) };
-        end.saturating_sub(self.pos_ms.load(Ordering::Relaxed))
+        let end = if end > 0 { end } else { self.dur_ms() };
+        end.saturating_sub(self.pos_ms())
     }
 
     /// Where this input stands, for a replacement source to carry on from.
     pub fn resume(&self) -> Resume {
-        Resume {
-            playing: self.is_playing(),
-            pos_ms: self.pos_ms.load(Ordering::Relaxed),
-            item: self.item.load(Ordering::Relaxed),
-        }
+        Resume { playing: self.is_playing(), pos_ms: self.pos_ms(), item: self.item() }
     }
 
     pub fn shutdown(&self) {
@@ -430,7 +676,7 @@ impl InputRt {
 
     pub(crate) fn adopt(&self, child: Child) {
         self.launches.fetch_add(1, Ordering::Relaxed);
-        self.children.lock().unwrap().push(child);
+        lock(&self.children).push(child);
     }
 
     /// Whether the child with this id stopped with an error. A child that has
@@ -443,7 +689,7 @@ impl InputRt {
     pub(super) fn ended_badly_within(&self, pid: u32, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         loop {
-            if let Some(c) = self.children.lock().unwrap().iter_mut().find(|c| c.id() == pid) {
+            if let Some(c) = lock(&self.children).iter_mut().find(|c| c.id() == pid) {
                 match c.try_wait() {
                     Ok(Some(status)) => return !status.success(),
                     Ok(None) => {}
@@ -461,7 +707,7 @@ impl InputRt {
 
     /// How the decoders stand, for the log: exit status, or "still running".
     pub(crate) fn exit_note(&self) -> String {
-        let mut children = self.children.lock().unwrap();
+        let mut children = lock(&self.children);
         let notes: Vec<String> = children
             .iter_mut()
             .map(|c| match c.try_wait() {
@@ -475,11 +721,11 @@ impl InputRt {
 
     /// Process ids of the running decoders, for `--selftest` to break them.
     pub(crate) fn child_ids(&self) -> Vec<u32> {
-        self.children.lock().unwrap().iter().map(Child::id).collect()
+        lock(&self.children).iter().map(Child::id).collect()
     }
 
     pub(crate) fn kill_children(&self) {
-        for mut c in self.children.lock().unwrap().drain(..) {
+        for mut c in lock(&self.children).drain(..) {
             thread::spawn(move || {
                 crate::platform::end_process_tree(&mut c);
                 let _ = c.wait();

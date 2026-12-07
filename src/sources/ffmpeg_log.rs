@@ -1,16 +1,11 @@
 use super::*;
 
 /// Reads ffmpeg's log on the side: keeps the file length, its chapters and
-/// the last line.
-pub(crate) fn watch_log(rt: &Arc<InputRt>, child: &mut Child) -> Arc<Mutex<String>> {
-    watch_log_noting(rt, child, |_| {}).0
-}
-
-/// Like `watch_log`, also showing every line to `note` as it arrives. The
-/// reader's handle tells when ffmpeg's last line has been seen: the log
-/// closes after the pictures do, so a decision made from a noted line waits
-/// for it with `log_read_to_end`.
-pub(crate) fn watch_log_noting(
+/// the last line, and shows every line to `note` as it arrives. The reader's
+/// handle tells when ffmpeg's last line has been seen: the log closes after
+/// the pictures do, so a decision made from a noted line waits for it with
+/// `join_within`.
+pub(crate) fn watch_log(
     rt: &Arc<InputRt>,
     child: &mut Child,
     note: impl Fn(&str) + Send + 'static,
@@ -42,7 +37,7 @@ pub(crate) fn watch_log_noting(
                     }
                 }
                 if let (false, Some((n, ms))) = (in_output, parse_chapter(&line)) {
-                    let mut chapters = rt.chapters.lock().unwrap();
+                    let mut chapters = lock(&rt.chapters);
                     if n == 0 {
                         chapters.clear();
                     }
@@ -50,21 +45,11 @@ pub(crate) fn watch_log_noting(
                         chapters.push(ms);
                     }
                 }
-                *sink.lock().unwrap() = line;
+                *lock(&sink) = line;
             }
         }));
     }
     (last, reader)
-}
-
-/// Waits until a log reader has seen ffmpeg's last line, at most `limit`: the
-/// process is being ended, so its log closes soon after.
-pub(crate) fn log_read_to_end(reader: Option<thread::JoinHandle<()>>, limit: Duration) {
-    let Some(reader) = reader else { return };
-    let deadline = Instant::now() + limit;
-    while !reader.is_finished() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// ffmpeg's answer when the sound output was given a map that matched nothing:

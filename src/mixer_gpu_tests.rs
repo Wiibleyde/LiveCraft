@@ -744,7 +744,7 @@ fn engine_cost() {
         p.overlays[0] = Some(3);
         let engine = Engine::start(p);
         for id in [1, 2] {
-            engine.rt(id).unwrap().playing.store(true, Ordering::Relaxed);
+            engine.rt(id).unwrap().control(crate::sources::Transport::Play);
         }
         for on_gpu in [false, true] {
             engine.use_gpu.store(on_gpu, Ordering::Relaxed);
@@ -965,7 +965,7 @@ fn eight_inputs_cut_through_keep_the_loop_on_time() {
     p.preview = Some(2);
     let engine = Engine::start(p);
     for n in 1..=8u64 {
-        engine.rt(n).unwrap().playing.store(true, Ordering::Relaxed);
+        engine.rt(n).unwrap().control(crate::sources::Transport::Play);
     }
     let late = || engine.stats.late_ticks.load(Ordering::Relaxed);
     thread::sleep(Duration::from_secs(5));

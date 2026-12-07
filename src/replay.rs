@@ -14,7 +14,6 @@ use crate::sources::{ReplayClip, ReplayPlay};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -360,8 +359,7 @@ impl Engine {
             (r.clip_of(index)?, r.input?)
         };
         let rt = self.rt(input)?;
-        rt.playing.store(true, Ordering::Relaxed);
-        *rt.replay.lock().unwrap() = Some(play);
+        rt.play_replay(play);
         Some(input)
     }
 }

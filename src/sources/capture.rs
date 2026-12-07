@@ -208,8 +208,7 @@ pub(super) fn run_capture_with(
     // stays so until then.
     let mut no_audio = false;
     while !rt.stopped() {
-        let pipe = Pipe::live(rt.on_card.load(Ordering::Relaxed), w, h);
-        let size = pipe.bytes(w, h);
+        let pipe = Pipe::live(rt.on_card(), w, h);
         let session_card = card.filter(|_| state.on_card);
         let plain = tries.plain();
         let input_args = match (&fallback, plain) {
@@ -219,7 +218,7 @@ pub(super) fn run_capture_with(
         rt.set_note(if plain { Some(t!("sources.camera_mode_default").to_string()) } else { note.clone() });
         let mut cmd = crate::ffmpeg::command();
         cmd.args(session_card.unwrap_or_default());
-        rt.hardware.store(session_card.is_some(), Ordering::Relaxed);
+        rt.set_hardware(session_card.is_some());
         cmd.args(input_args);
         // A network input played by stream time (`playout`) has its pictures
         // and sound laid on one clock from zero, gaps filled: picture n is
@@ -240,38 +239,31 @@ pub(super) fn run_capture_with(
         }
         cmd.args(["-f", "rawvideo", "-pix_fmt", pipe.pix_fmt(), "pipe:1"]);
         // Sound leaves over a local socket: stdout already carries pictures.
-        let audio_port =
-            if rt.audio.is_some() && !no_audio { TcpListener::bind("127.0.0.1:0").ok() } else { None };
+        let audio_port = match &rt.audio {
+            Some(ring) if !no_audio => TcpListener::bind("127.0.0.1:0").ok().map(|l| (l, ring.clone())),
+            _ => None,
+        };
         let sends_audio = audio_port.is_some();
-        if let Some(port) = audio_port.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()) {
+        if let Some(port) = audio_port.as_ref().and_then(|(l, _)| l.local_addr().ok()).map(|a| a.port()) {
             cmd.args(["-map", "0:a:0?"]);
             if timed {
                 cmd.args(["-af", "aresample=async=1:first_pts=0"]);
             }
-            cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2"]);
+            cmd.args(crate::pcm::s16_args());
             cmd.arg(format!("tcp://127.0.0.1:{port}"));
         }
-        let spawned = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(_) => {
-                rt.set_status(ffmpeg_missing());
-                return;
-            }
-        };
         let no_audio_seen = Arc::new(AtomicBool::new(false));
         let seen = no_audio_seen.clone();
-        let (log, reader) = watch_log_noting(rt, &mut child, move |line| {
+        let noting = Log::Noting(Box::new(move |line| {
             if lacks_audio_stream(line) {
                 seen.store(true, Ordering::Relaxed);
             }
-        });
-        let mut out = child.stdout.take().unwrap();
-        rt.adopt(child);
+        }));
+        let Some(mut session) = Session::start(rt, cmd, noting) else { return };
         let over = Arc::new(AtomicBool::new(false));
         let stalled = session_card.map(|_| stall_guard(rt, over.clone()));
         let began = Instant::now();
-        if let Some(listener) = audio_port {
+        if let Some((listener, ring)) = audio_port {
             let worker = rt.clone();
             thread::spawn(move || {
                 let _ = listener.set_nonblocking(true);
@@ -280,7 +272,7 @@ pub(super) fn run_capture_with(
                     match listener.accept() {
                         Ok((sock, _)) => {
                             let _ = sock.set_nonblocking(false);
-                            pump_audio(&worker, sock, None);
+                            pump_audio(&worker, &ring, sock, None);
                             return;
                         }
                         Err(_) => thread::sleep(Duration::from_millis(50)),
@@ -288,27 +280,17 @@ pub(super) fn run_capture_with(
                 }
             });
         }
-        let mut buf = Slot::new(pipe, w, h);
-        let (mut got_any, mut switched) = (false, false);
+        let mut pictures = Pictures::new(pipe, Follow::Live, w, h);
+        let mut switched = false;
         let mut tail = QuietTail::new();
-        while !rt.stopped() {
-            if out.read_exact(&mut buf.bytes()[..size]).is_err() {
-                break;
-            }
-            if !got_any {
-                got_any = true;
-                rt.clear_status();
-            }
+        while !rt.stopped() && pictures.next(rt, &mut session.out) {
             tail.picture(clock_ms());
-            buf = buf.publish(rt, w, h);
-            // The mixer found the card after this started on RGBA, or lost it
-            // after it started on NV12: start again to pipe what the
-            // compositor now works on. The source itself loses a moment only.
-            if pipe != Pipe::live(rt.on_card.load(Ordering::Relaxed), w, h) {
+            if pictures.stale(rt) {
                 switched = true;
                 break;
             }
         }
+        let got_any = pictures.got_any();
         over.store(true, Ordering::Relaxed);
         let exit = rt.exit_note();
         rt.kill_children();
@@ -324,7 +306,7 @@ pub(super) fn run_capture_with(
         // The refusal is a line of the log, read on its own thread: the
         // pictures can end before that thread has seen it.
         if sends_audio {
-            log_read_to_end(reader, Duration::from_secs(3));
+            join_within(session.reader.take(), Duration::from_secs(3));
         }
         if sends_audio && no_audio_seen.load(Ordering::Relaxed) {
             // The sound output was refused, so this session never sent a
@@ -339,22 +321,21 @@ pub(super) fn run_capture_with(
         }
         let stalled = stalled.is_some_and(|s| s.load(Ordering::Relaxed));
         let next = state.after(session_card.is_some(), got_any, stalled);
+        let last_line = plain_line(&session.last_line());
         eprintln!(
             "input restart (start #{}): {} (on card: {}, ran {:.1} s, next: {:?}); last ffmpeg line: {}",
-            rt.launches.load(Ordering::Relaxed),
+            rt.launches(),
             restart_reason(stalled, got_any, &exit),
             session_card.is_some(),
             began.elapsed().as_secs_f32(),
             next,
-            plain_line(&log.lock().unwrap()),
+            last_line,
         );
-        if next == Next::Now {
-            continue;
-        }
-        let why = plain_line(&log.lock().unwrap());
-        rt.set_status(t!("sources.source_lost", reason = why));
         if let Next::After(wait) = next {
-            thread::sleep(wait);
+            rt.set_status(t!("sources.source_lost", reason = last_line));
+            if !rt.rest(wait) {
+                return;
+            }
         }
     }
 }

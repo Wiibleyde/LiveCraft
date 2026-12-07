@@ -43,10 +43,11 @@ impl App {
         for (rect, id, salt) in [(l, project.preview, "ctl-apercu"), (r, project.program, "ctl-direct")] {
             let timed =
                 id.and_then(|i| project.inputs.iter().find(|x| x.id == i)).filter(|i| i.kind.has_timeline());
-            if let Some(rt) = timed.and_then(|i| self.engine.rt(i.id)) {
+            if let Some((input, rt)) = timed.and_then(|i| Some((i.key_id(), self.engine.rt(i.id)?))) {
                 let bar = Rect::from_min_size(rect.left_bottom() + vec2(0.0, 2.0), vec2(rect.width(), 20.0));
                 let mut c = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(bar));
-                video_controls(&mut c, &rt, bar.width());
+                let click = video_controls(&mut c, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), bar.width());
+                self.video_click(&input, click);
             }
         }
 
@@ -213,8 +214,8 @@ impl App {
                     .program
                     .filter(|id| project.inputs.iter().any(|i| i.id == *id && i.kind.has_timeline()));
                 let left = video.and_then(|id| self.engine.rt(id)).map_or(0.0, |rt| {
-                    let dur = rt.dur_ms.load(Ordering::Relaxed) as f64;
-                    let pos = rt.pos_ms.load(Ordering::Relaxed) as f64;
+                    let dur = rt.dur_ms() as f64;
+                    let pos = rt.pos_ms() as f64;
                     (dur - pos).max(0.0) / 1000.0
                 });
                 (format!("{left:04.1}"), white)

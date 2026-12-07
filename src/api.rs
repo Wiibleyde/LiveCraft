@@ -283,13 +283,10 @@ impl Engine {
         for (n, i) in p.inputs.iter().enumerate() {
             let rt = self.rt(i.id);
             let state = if rt.as_ref().is_some_and(|r| r.is_playing()) { "Running" } else { "Paused" };
-            let pos = rt.as_ref().map_or(0, |r| r.pos_ms.load(Ordering::Relaxed));
-            let dur = rt.as_ref().map_or(0, |r| r.dur_ms.load(Ordering::Relaxed));
+            let pos = rt.as_ref().map_or(0, |r| r.pos_ms());
+            let dur = rt.as_ref().map_or(0, |r| r.dur_ms());
             // Lists, photos and slides count from 1 here, as SelectIndex does.
-            let index = rt
-                .as_ref()
-                .filter(|r| r.items.load(Ordering::Relaxed) > 0)
-                .map_or(0, |r| r.item.load(Ordering::Relaxed) + 1);
+            let index = rt.as_ref().filter(|r| r.items() > 0).map_or(0, |r| r.item() + 1);
             let looped = matches!(i.kind, Kind::Video { looped: true, .. });
             let title = esc(&i.name);
             let cap = |b: bool| if b { "True" } else { "False" };
@@ -386,7 +383,6 @@ impl Engine {
 
     /// Adds a stroke from the browser page to a Telestrator input.
     fn telestrator_stroke(&self, id: u64, spec: &str) {
-        let Some(rt) = self.rt(id) else { return };
         let mut fields = spec.split('|');
         let shape = match fields.next() {
             Some("rect") => StrokeShape::Rect,
@@ -405,19 +401,20 @@ impl Engine {
                 Some((a.parse().ok()?, b.parse().ok()?))
             })
             .collect();
-        rt.strokes.lock().unwrap().push(Stroke { shape, points, color: [c(0), c(2), c(4)], size });
-        rt.strokes_gen.fetch_add(1, Ordering::Release);
+        self.telestrator_add(id, Stroke { shape, points, color: [c(0), c(2), c(4)], size });
+    }
+
+    /// Draws a mark on a telestrator input.
+    pub fn telestrator_add(&self, id: u64, mark: Stroke) {
+        if let Some(rt) = self.rt(id) {
+            rt.add_stroke(mark);
+        }
     }
 
     pub fn telestrator_clear(&self, id: u64, last_only: bool) {
-        let Some(rt) = self.rt(id) else { return };
-        let mut list = rt.strokes.lock().unwrap();
-        if last_only {
-            list.pop();
-        } else {
-            list.clear();
+        if let Some(rt) = self.rt(id) {
+            rt.clear_strokes(last_only);
         }
-        rt.strokes_gen.fetch_add(1, Ordering::Release);
     }
 
     fn handle_function(self: &Arc<Self>, name: &str, q: &HashMap<String, String>) -> Result<(), String> {

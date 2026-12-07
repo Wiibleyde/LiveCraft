@@ -5,7 +5,7 @@
 pub use crate::desk::*;
 use crate::frame::Frame;
 use crate::model::*;
-use crate::netvideo::NetOut;
+use crate::net_out::NetOut;
 use crate::output::Encoder;
 use crate::outputs::Endings;
 use crate::plugins::PluginHost;
@@ -416,7 +416,7 @@ impl Engine {
             let mut stopped = Vec::new();
             for id in timed {
                 if let Some(rt) = self.rt(id).filter(|r| r.is_playing()) {
-                    rt.playing.store(false, Ordering::Relaxed);
+                    rt.control(crate::sources::Transport::Pause);
                     stopped.push(id);
                 }
             }
@@ -424,7 +424,7 @@ impl Engine {
         } else {
             for id in std::mem::take(&mut s.paused_by_desk) {
                 if let Some(rt) = self.rt(id) {
-                    rt.playing.store(true, Ordering::Relaxed);
+                    rt.control(crate::sources::Transport::Play);
                 }
             }
         }

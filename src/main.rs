@@ -37,12 +37,14 @@ mod model;
 #[cfg(test)]
 mod model_tests;
 mod ndi;
+mod net_out;
 mod netvideo;
 mod nv12;
 mod omt;
 mod output;
 mod outputs;
 mod outsize;
+mod pcm;
 mod platform;
 mod playback;
 mod playout;

@@ -303,16 +303,16 @@ impl CallPage {
         }
         self.pcm.resize(n, 0.0);
         self.link.sound.pull(&mut self.pcm);
-        let bytes: Vec<u8> =
-            self.pcm.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+        let mut bytes = Vec::with_capacity(n * 2);
+        crate::pcm::write_s16le(&self.pcm, &mut bytes);
         Self::evaluate(ws, id, format!("lcSound('{}')", base64(&bytes)), false);
     }
 
     fn hear(&self, payload: &str) {
         let Some(ring) = &self.rt.audio else { return };
         let bytes = crate::api::base64_decode(payload);
-        let samples: Vec<f32> =
-            bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0).collect();
+        let mut samples = Vec::with_capacity(bytes.len() / 2);
+        crate::pcm::read_s16le(&bytes, &mut samples);
         ring.push(&samples);
     }
 

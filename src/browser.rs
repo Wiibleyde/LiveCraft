@@ -11,7 +11,6 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -225,7 +224,9 @@ pub(crate) fn run_page(
         if rt.status().is_none() {
             rt.set_status(t!("browser.page_lost_retrying"));
         }
-        thread::sleep(Duration::from_secs(2));
+        if !rt.rest(Duration::from_secs(2)) {
+            return;
+        }
     }
 }
 
@@ -299,7 +300,7 @@ fn clear_profile_later(profile: std::path::PathBuf) {
 /// waits for that before sending more. So a page off air, which only feeds its
 /// card, makes both the browser and this program do a fraction of the work.
 fn next_picture_in(rt: &InputRt, fps: u32) -> Duration {
-    if rt.showing.load(Ordering::Relaxed) {
+    if rt.is_showing() {
         Duration::from_secs_f32(1.0 / fps.max(1) as f32)
     } else {
         Duration::from_millis(500)

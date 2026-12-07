@@ -788,6 +788,7 @@ import.stream_destinations_skipped = Destinations de diffusion non reprises : à
 
 # src/sources.rs
 sources.ffmpeg_missing = ffmpeg est introuvable : installez-le pour cette source
+sources.crashed = Cette source s'est arrêtée sur une erreur interne
 sources.unreadable_image = Image illisible : {error}
 sources.sequence_needs_number = Le nom du fichier doit finir par un numéro
 sources.system_audio_unavailable = Audio système indisponible

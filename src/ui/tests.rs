@@ -1352,7 +1352,7 @@ fn turning_off_the_card_moves_running_streams_to_software_only() {
     p.inputs.push(Input::new(40, "Flux", Kind::Network { url, buffer_ms: 0 }));
     let mut h = desk(p);
     let engine = h.state().engine.clone();
-    let on_card = |e: &Engine| e.rt(40).unwrap().hardware.load(Ordering::Relaxed);
+    let on_card = |e: &Engine| e.rt(40).unwrap().hardware();
     let deadline = Instant::now() + LIMIT;
     while !on_card(&engine) {
         assert!(Instant::now() < deadline, "a stream starts on the card");
@@ -1529,11 +1529,11 @@ fn a_presentation_is_added_and_its_card_buttons_turn_the_slides() {
         let f = rt.latest()?;
         let at = (f.h / 2 * f.w + f.w / 2) * 4;
         let near = f.data[at..at + 3].iter().zip(COLOURS[want]).all(|(a, b)| a.abs_diff(b) < 12);
-        Some(near && rt.item.load(Ordering::Relaxed) as usize == want)
+        Some(near && rt.item() as usize == want)
     };
     let until = |h: &mut Harness<'static, App>, what: &str, secs: u64, want: usize| {
         let deadline = Instant::now() + Duration::from_secs(secs);
-        while on_screen(want) != Some(true) || rt.items.load(Ordering::Relaxed) != 3 {
+        while on_screen(want) != Some(true) || rt.items() != 3 {
             let failed = rt.status().filter(|s| s.contains("illisible") || s.contains("arrêté"));
             assert!(failed.is_none(), "{what} : {failed:?}");
             assert!(Instant::now() < deadline, "{what} : {:?}", rt.status());
@@ -1636,12 +1636,8 @@ fn a_dropped_dvd_folder_plays_and_steps_through_chapters() {
     assert_eq!(input.kind, Kind::Dvd { path: disc.clone(), title: 1 }, "the disc, not the VIDEO_TS folder");
     assert_eq!(input.name, "disque");
     let rt = h.state().engine.rt(input.id).unwrap();
-    until(&mut h, "trois chapitres en rouge", || {
-        rt.items.load(Ordering::Relaxed) == 3 && near(centre(&rt), RED)
-    });
-    let on = |rt: &crate::sources::InputRt, n: u64, colour| {
-        rt.item.load(Ordering::Relaxed) == n && near(centre(rt), colour)
-    };
+    until(&mut h, "trois chapitres en rouge", || rt.items() == 3 && near(centre(&rt), RED));
+    let on = |rt: &crate::sources::InputRt, n: u64, colour| rt.item() == n && near(centre(rt), colour);
     click(&mut h, "Chapitre suivant disque");
     until(&mut h, "chapitre 2 en vert", || on(&rt, 1, GREEN));
     click(&mut h, "Chapitre précédent disque");

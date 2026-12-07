@@ -482,9 +482,8 @@ fn a_file_is_piped_as_nv12_only_without_alpha() {
     for f in [&plain, &boxed, &alpha] {
         warm_look(f);
     }
-    let pipe = |file: &str| {
-        playback::Spec::file(file.to_string(), false, 0, 0, 1.0, false).pipe_for_test(true, 640, 360)
-    };
+    let pipe =
+        |file: &str| playback::Spec::file(file.to_string(), false, 0, 0, 1.0, false).pipe(true, 640, 360);
     assert_eq!(pipe(&plain), Pipe::Nv12);
     assert_eq!(pipe(&boxed), Pipe::Nv12, "its bars are clear, see `Nv12::fit`");
     assert_eq!(pipe(&alpha), Pipe::Rgba, "it has alpha");
@@ -735,14 +734,14 @@ fn the_log_is_read_to_its_end_before_it_is_judged() {
         .expect("ffmpeg on the path");
     let seen = Arc::new(AtomicBool::new(false));
     let mark = seen.clone();
-    let (_, reader) = watch_log_noting(&rt, &mut child, move |line| {
+    let (_, reader) = watch_log(&rt, &mut child, move |line| {
         if lacks_audio_stream(line) {
             thread::sleep(Duration::from_millis(300));
             mark.store(true, Ordering::Relaxed);
         }
     });
     let _ = child.wait();
-    log_read_to_end(reader, Duration::from_secs(3));
+    join_within(reader, Duration::from_secs(3));
     let _ = std::fs::remove_file(&path);
     assert!(seen.load(Ordering::Relaxed), "the refusal was judged before it was read");
 }
@@ -791,4 +790,48 @@ fn a_network_input_pipes_nv12_while_the_card_composes() {
     );
     rt.shutdown();
     let _ = std::fs::remove_file(&path);
+}
+
+/// A file piping NV12 leaves it only when the card is lost. What is known of
+/// the file on disk does not come into it, so a file still being written, or
+/// on a share slow to answer, is not started again for that.
+#[test]
+fn a_file_changes_its_pipe_only_when_the_card_is_lost() {
+    assert!(!Follow::File.stale(Pipe::Nv12, true, 640, 360));
+    assert!(Follow::File.stale(Pipe::Nv12, false, 640, 360));
+    assert!(!Follow::File.stale(Pipe::Rgba, true, 640, 360), "alpha, or cued before the card: it stays");
+    assert!(Follow::Live.stale(Pipe::Rgba, true, 640, 360), "a live source follows both ways");
+    assert!(Follow::Live.stale(Pipe::Nv12, false, 640, 360));
+    assert!(!Follow::Live.stale(Pipe::Nv12, true, 640, 360));
+}
+
+/// A source that panics, even holding its picture's lock, leaves a status
+/// saying so, and the picture can still be read by the mixer.
+#[test]
+fn a_source_that_panics_says_so() {
+    let rt = InputRt::new(false, true);
+    guarded(&rt, || {
+        let _held = rt.frame.lock().unwrap();
+        panic!("a source failing on purpose");
+    });
+    assert_eq!(rt.status().as_deref(), Some(t!("sources.crashed")));
+    assert!(rt.latest().is_none(), "the picture is still readable");
+    rt.publish(Frame::solid(2, 2, [1, 2, 3]));
+    assert!(rt.latest().is_some(), "and can be shown again");
+}
+
+/// A supervisor waiting to try again stops waiting once its input is stopped.
+#[test]
+fn a_wait_ends_as_soon_as_the_input_stops() {
+    let rt = InputRt::new(false, true);
+    assert!(rt.rest(Duration::from_millis(1)), "a wait that ran its course");
+    let stopper = rt.clone();
+    let stop = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        stopper.shutdown();
+    });
+    let began = Instant::now();
+    assert!(!rt.rest(Duration::from_secs(32)));
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    stop.join().unwrap();
 }

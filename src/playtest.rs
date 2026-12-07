@@ -132,15 +132,15 @@ pub(crate) fn until(seconds: f32, what: &str, mut done: impl FnMut() -> bool) ->
 }
 
 fn pos(rt: &InputRt) -> u64 {
-    rt.pos_ms.load(Ordering::Relaxed)
+    rt.pos_ms()
 }
 
 fn done(rt: &InputRt) -> u64 {
-    rt.completions.load(Ordering::Relaxed)
+    rt.completions()
 }
 
 fn on_card(rt: &InputRt) -> bool {
-    rt.hardware.load(Ordering::Relaxed)
+    rt.hardware()
 }
 
 /// Like a driver crash taking the decoder down with it.
@@ -264,10 +264,10 @@ impl Desk {
     fn looping(&self, path: &str) -> Result<(), String> {
         let kind = Kind::Video { path: path.into(), looped: true, mark_in: 0, mark_out: 0, rate: 1.0 };
         let (_, rt) = self.add("Boucle", kind)?;
-        until(5.0, "durée connue", || rt.dur_ms.load(Ordering::Relaxed) > 0)?;
+        until(5.0, "durée connue", || rt.dur_ms() > 0)?;
         self.call("Play", "Boucle", "")?;
         sleep(Duration::from_millis(2500));
-        let dur = rt.dur_ms.load(Ordering::Relaxed);
+        let dur = rt.dur_ms();
         if !rt.is_playing() || done(&rt) != 0 || pos(&rt) > dur {
             return Err(format!("boucle : position {} sur {dur}", pos(&rt)));
         }
@@ -286,7 +286,7 @@ impl Desk {
             return Err("la liste doit s'arrêter à sa fin".into());
         }
         self.call("SelectIndex", "Liste", "3")?;
-        until(3.0, "choix d'un élément après la fin", || rt.item.load(Ordering::Relaxed) == 2)
+        until(3.0, "choix d'un élément après la fin", || rt.item() == 2)
     }
 
     fn audio(&self, dir: &str) -> Result<(), String> {
@@ -491,18 +491,16 @@ impl Desk {
             return Ok("DVD ignoré (dvdauthor ou le démultiplexeur dvdvideo de ffmpeg manque)");
         };
         let (_, rt) = self.add("DVD", Kind::Dvd { path: disc, title: 1 })?;
-        until(10.0, "titres du DVD", || rt.titles.lock().unwrap().len() == 2)?;
+        until(10.0, "titres du DVD", || rt.titles().len() == 2)?;
         until(10.0, "première image rouge", || near(centre(&rt), RED))?;
-        until(3.0, "trois chapitres", || rt.items.load(Ordering::Relaxed) == 3)?;
+        until(3.0, "trois chapitres", || rt.items() == 3)?;
         if rt.is_playing() {
             return Err("un DVD attend qu'on lance la lecture".into());
         }
         self.call("Play", "DVD", "")?;
         until(3.0, "son du DVD", || rt.peak() > 0.0)?;
         let shown: &InputRt = &rt;
-        let chapter = |n: u64, colour: [u8; 3]| {
-            move || shown.item.load(Ordering::Relaxed) == n && near(centre(shown), colour)
-        };
+        let chapter = |n: u64, colour: [u8; 3]| move || shown.item() == n && near(centre(shown), colour);
         self.call("NextItem", "DVD", "")?;
         until(5.0, "chapitre 2 en vert", chapter(1, GREEN))?;
         if !self.engine.xml_state().contains("selectedIndex=\"2\"") {
@@ -603,8 +601,7 @@ fn watch(player: &InputRt, r: &ReplayState, index: usize) -> Result<Vec<u32>, St
     let play = r.clip_of(index).ok_or("moment de ralenti absent")?;
     let (before, mut seq) = (done(player), player.seq());
     let mut seen = Vec::new();
-    *player.replay.lock().unwrap() = Some(play);
-    player.playing.store(true, Ordering::Relaxed);
+    player.play_replay(play);
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let finished = done(player) != before;

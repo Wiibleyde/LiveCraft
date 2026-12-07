@@ -1,8 +1,7 @@
 use super::*;
 
 /// A steady 1 kHz tone at -20 dB, for checking levels.
-pub(super) fn run_tone(rt: &InputRt) {
-    let ring = rt.audio.as_ref().unwrap();
+pub(super) fn run_tone(rt: &InputRt, ring: &Ring) {
     let step = 1000.0 * std::f32::consts::TAU / AUDIO_RATE as f32;
     let mut phase = 0f32;
     let mut block = [0f32; 1920];
@@ -23,15 +22,20 @@ pub(super) fn run_tone(rt: &InputRt) {
 
 /// Everything the computer plays: from the default output's monitor where
 /// the system offers one, else from the default output device.
-pub(super) fn run_system_audio(rt: &Arc<InputRt>) {
+pub(super) fn run_system_audio(rt: &Arc<InputRt>, ring: &Arc<Ring>) {
     if let Some(args) = crate::platform::system_audio_input() {
-        return run_audio_capture(rt, || args.clone(), |why| t!("sources.system_audio_lost", reason = why));
+        return run_audio_capture(
+            rt,
+            ring,
+            || args.clone(),
+            |why| t!("sources.system_audio_lost", reason = why),
+        );
     }
     let opened = cpal::default_host().default_output_device().and_then(|device| {
         let config: cpal::StreamConfig = device.default_output_config().ok()?.into();
         let channels = config.channels as usize;
         let step = config.sample_rate as f64 / AUDIO_RATE as f64;
-        let ring = rt.audio.clone()?;
+        let ring = ring.clone();
         let mut phase = 0f64;
         let stream = device
             .build_input_stream(
@@ -156,31 +160,77 @@ pub(super) fn run_photos(rt: &InputRt, folder: &str, seconds: f32, w: usize, h: 
         rt.set_status(t!("sources.no_photos"));
         return;
     }
-    rt.items.store(files.len() as u64, Ordering::Relaxed);
-    let mut index = 0usize;
-    let mut shown = usize::MAX;
-    let mut since = Instant::now();
-    while !rt.stopped() {
-        let jump = rt.select.swap(-1, Ordering::Relaxed);
-        if jump >= 0 {
-            index = jump as usize % files.len();
-            since = Instant::now();
+    let viewer = Viewer {
+        count: files.len(),
+        past_end: PastEnd::Wrap,
+        every: (seconds > 0.0).then(|| Duration::from_secs_f32(seconds)),
+        tick: Duration::from_millis(50),
+    };
+    viewer.run(rt, 0, |index| match titles::load_image(&files[index].to_string_lossy(), w, h) {
+        Ok(f) => {
+            rt.publish(f);
         }
-        if seconds > 0.0 && since.elapsed().as_secs_f32() >= seconds {
-            index = (index + 1) % files.len();
-            since = Instant::now();
+        Err(e) => rt.set_status(t!("sources.unreadable_photo", error = e)),
+    });
+}
+
+/// Where a jump past the last item lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PastEnd {
+    /// Round to the start again, as photos go.
+    Wrap,
+    /// On the last item, as a presentation stays on its last slide when a
+    /// clicker is held too long.
+    Clamp,
+}
+
+impl PastEnd {
+    fn place(self, n: u64, count: usize) -> usize {
+        let count = count.max(1) as u64;
+        match self {
+            PastEnd::Wrap => (n % count) as usize,
+            PastEnd::Clamp => n.min(count - 1) as usize,
         }
-        if index != shown {
-            shown = index;
-            rt.item.store(index as u64, Ordering::Relaxed);
-            match titles::load_image(&files[index].to_string_lossy(), w, h) {
-                Ok(f) => {
-                    rt.publish(f);
-                }
-                Err(e) => rt.set_status(t!("sources.unreadable_photo", error = e)),
+    }
+}
+
+/// Photos and slides: one of `count` items shown at a time, moved by
+/// `Transport::Select` and, when it says `every`, on to the next by itself.
+pub(crate) struct Viewer {
+    pub(crate) count: usize,
+    pub(crate) past_end: PastEnd,
+    pub(crate) every: Option<Duration>,
+    /// How often a jump asked for is looked for.
+    pub(crate) tick: Duration,
+}
+
+impl Viewer {
+    /// Shows item `first` (kept inside the list), then each item moved to,
+    /// through `show`, until the input stops.
+    pub(crate) fn run(&self, rt: &InputRt, first: usize, mut show: impl FnMut(usize)) {
+        if self.count == 0 {
+            return;
+        }
+        rt.set_items(self.count as u64);
+        let mut index = first.min(self.count - 1);
+        let mut shown = None;
+        let mut since = Instant::now();
+        while !rt.stopped() {
+            if let Some(n) = rt.take_select() {
+                index = self.past_end.place(n, self.count);
+                since = Instant::now();
             }
+            if self.every.is_some_and(|every| since.elapsed() >= every) {
+                index = (index + 1) % self.count;
+                since = Instant::now();
+            }
+            if shown != Some(index) {
+                shown = Some(index);
+                rt.set_item(index as u64);
+                show(index);
+            }
+            thread::sleep(self.tick);
         }
-        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -224,7 +274,7 @@ pub(super) fn run_ticker(
 /// Counts down while `playing`. `pos_ms` holds the elapsed time, `dur_ms` the
 /// total, so remote control and triggers read it like a timeline.
 pub(super) fn run_countdown(rt: &InputRt, total_ms: u64, color: [u8; 3], w: usize, h: usize) {
-    rt.dur_ms.store(total_ms, Ordering::Relaxed);
+    rt.set_duration(total_ms);
     let mut last = Instant::now();
     let mut shown = u64::MAX;
     let mut was_playing = false;
@@ -232,12 +282,11 @@ pub(super) fn run_countdown(rt: &InputRt, total_ms: u64, color: [u8; 3], w: usiz
         let now = Instant::now();
         let dt = now.duration_since(last).as_millis() as u64;
         last = now;
-        let dur = rt.dur_ms.load(Ordering::Relaxed);
-        let seek = rt.seek_ms.swap(-1, Ordering::Relaxed);
-        if seek >= 0 {
-            rt.pos_ms.store((seek as u64).min(dur), Ordering::Relaxed);
+        let dur = rt.dur_ms();
+        if let Some(seek) = rt.take_seek() {
+            rt.set_position(seek.min(dur));
         }
-        let mut pos = rt.pos_ms.load(Ordering::Relaxed).min(dur);
+        let mut pos = rt.pos_ms().min(dur);
         let playing = rt.is_playing();
         // Start on a finished countdown runs it again.
         if playing && !was_playing && pos >= dur {
@@ -247,12 +296,12 @@ pub(super) fn run_countdown(rt: &InputRt, total_ms: u64, color: [u8; 3], w: usiz
         if playing {
             pos = (pos + dt).min(dur);
             if pos >= dur {
-                rt.playing.store(false, Ordering::Relaxed);
+                rt.control(Transport::Pause);
                 was_playing = false;
-                rt.completions.fetch_add(1, Ordering::Relaxed);
+                rt.completed();
             }
         }
-        rt.pos_ms.store(pos, Ordering::Relaxed);
+        rt.set_position(pos);
         let left = dur.saturating_sub(pos);
         let left_s = left.div_ceil(1000);
         if left_s != shown {
@@ -273,7 +322,7 @@ pub(super) fn run_telestrator(rt: &InputRt, w: usize, h: usize) {
         let gen_now = rt.strokes_gen.load(Ordering::Acquire);
         if gen_now != drawn {
             drawn = gen_now;
-            let strokes = rt.strokes.lock().unwrap().clone();
+            let strokes = lock(&rt.strokes).clone();
             rt.publish(titles::draw_strokes(&strokes, w, h));
         }
         thread::sleep(Duration::from_millis(16));

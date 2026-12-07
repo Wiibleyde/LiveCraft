@@ -408,10 +408,10 @@ impl App {
 
     pub(super) fn telestrator_window(&mut self, ctx: &egui::Context, project: &Project) {
         let Some(id) = self.telestrator_for else { return };
-        let Some(rt) = self.engine.rt(id) else {
+        if self.engine.rt(id).is_none() {
             self.telestrator_for = None;
             return;
-        };
+        }
         let aspect = project.out_w as f32 / project.out_h.max(1) as f32;
         let mut open = true;
         // Drawn over its chosen picture, or over the output when it has none.
@@ -468,8 +468,7 @@ impl App {
                         _ => StrokeShape::Line,
                     };
                     let mark = Mark { shape, points, color: self.tele_color, size: self.tele_size };
-                    rt.strokes.lock().unwrap().push(mark);
-                    rt.strokes_gen.fetch_add(1, Ordering::Release);
+                    self.engine.telestrator_add(id, mark);
                 }
                 ui.label(RichText::new(t!("tools.telestrator_hint")).small().color(DIM));
             });

@@ -50,7 +50,7 @@ pub(crate) fn composing_on_card(on: bool, rts: impl IntoIterator<Item = Arc<Inpu
 }
 
 /// `composing_on_card` for the inputs alone, leaving what later ones start with.
-pub(super) fn tell_inputs(on: bool, rts: impl IntoIterator<Item = Arc<InputRt>>) {
+pub(crate) fn tell_inputs(on: bool, rts: impl IntoIterator<Item = Arc<InputRt>>) {
     for rt in rts {
         rt.on_card.store(on, Ordering::Relaxed);
     }
@@ -113,9 +113,33 @@ impl Slot {
 
     /// Shows the picture, and returns what is free to be read into next.
     pub fn publish(self, rt: &InputRt, w: usize, h: usize) -> Slot {
+        let kind = self.pipe();
+        match rt.publish_slot(self) {
+            Some(s) if s.pipe() == kind => s,
+            _ => Slot::new(kind, w, h),
+        }
+    }
+
+    fn pipe(&self) -> Pipe {
         match self {
-            Slot::Rgba(f) => Slot::Rgba(rt.publish(f).unwrap_or_else(|| Frame::new(w, h))),
-            Slot::Nv12(n) => Slot::Nv12(rt.publish_nv12(n).unwrap_or_else(|| Nv12::for_overwrite(w, h))),
+            Slot::Rgba(_) => Pipe::Rgba,
+            Slot::Nv12(_) => Pipe::Nv12,
+        }
+    }
+
+    /// The picture as the input shares it.
+    pub(super) fn shown(self) -> InputPicture {
+        match self {
+            Slot::Rgba(f) => InputPicture::Rgba(Arc::new(f)),
+            Slot::Nv12(n) => InputPicture::Nv12(Arc::new(n)),
+        }
+    }
+
+    /// A picture's buffer back, when nobody else holds it any more.
+    pub(super) fn reclaim(p: InputPicture) -> Option<Slot> {
+        match p {
+            InputPicture::Rgba(a) => Arc::try_unwrap(a).ok().map(Slot::Rgba),
+            InputPicture::Nv12(a) => Arc::try_unwrap(a).ok().map(Slot::Nv12),
         }
     }
 }
