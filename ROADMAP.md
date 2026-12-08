@@ -25,6 +25,10 @@ Nothing here has a date. Open an issue before starting something large; the
 - [x] Video Delay input (#29)
 - [x] One encoder shared by stream destinations with identical settings
 - [x] Recording profiles for editing: ProRes, DNxHR, MagicYUV (#31)
+- [x] The graphics card's H.264 encoder by default (#69)
+- [x] Recordings set by quality instead of bitrate (#73)
+- [x] Each recording and stream at its own size and frame rate (#74)
+- [x] Deinterlacing of cameras, streams and files (#72)
 - [ ] Encode straight from the graphics card, without a trip through memory
 
 ## Desk
@@ -33,11 +37,12 @@ Nothing here has a date. Open an issue before starting something large; the
 - [x] Production clock with pause, resume and reset (#30)
 - [x] Open a second project in the running instance (#25, follow-ups in #53)
 - [x] Find FFmpeg more robustly and say what it can do (#32)
+- [x] Rhai as a second script language (#59)
 
 ## Platforms
 
 - [x] Linux and macOS from source, experimental (#1)
-- [ ] Packaged builds for Linux and macOS
+- [ ] Packaged builds for Linux and macOS (#56)
 - [x] Windows installer and release workflow (#10)
 - [ ] Signed Windows releases (the workflow signs once a certificate is set up)
 - [x] Say when a newer version is out (#34)
