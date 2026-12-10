@@ -84,6 +84,8 @@ pub struct Drift {
     smooth: Smooth,
     /// The most frames more or less than a block `adjust` may take.
     most: f64,
+    /// Windows decided since the input started, up to `START_WINDOWS`.
+    windows: u32,
 }
 
 impl Default for Drift {
@@ -102,6 +104,7 @@ impl Default for Drift {
             speed: 1.0,
             smooth: Smooth::default(),
             most: MOST_ADJUST,
+            windows: 0,
         }
     }
 }
@@ -184,6 +187,15 @@ const MOST_WAITING: i64 = AUDIO_RATE as i64 / 4; // 250 ms
 /// back, and during which late sound is still looked for: a delivery or two,
 /// or a backlog trickling in.
 const SETTLING: u32 = 10;
+/// Windows after an input starts during which what waits beyond `START_CUT`
+/// is cut back at once. An NDI or OMT receiver hands over a backlog as it
+/// connects, tens of ms of it: eased away it is taken for the sender's speed,
+/// played as far off as the clamp lets (about 1000 ppm, a pitch a tone shows)
+/// for a minute or two, and the speed learnt from it then swings the other way.
+const START_WINDOWS: u32 = 5;
+/// What may wait beyond a block at the start before it is cut: the margin and
+/// as much again, as a delivery's jitter can leave.
+const START_CUT: i64 = 2 * SPARE_TARGET;
 
 /// What `Drift` also watches of sound sent beside pictures that are shown as
 /// they arrive, as an NDI or OMT sender's or a video call guest's are. When
@@ -444,6 +456,8 @@ impl Drift {
             let (low, held) = (self.low, self.held);
             (self.low, self.seen, self.held) = (i64::MAX, 0, false);
             let passing = self.beside.as_mut().and_then(|b| b.window_done(low));
+            let starting = self.beside.is_some() && self.windows < START_WINDOWS;
+            self.windows = (self.windows + 1).min(START_WINDOWS);
             if held {
                 self.adjust = 0.0;
                 self.lows.clear();
@@ -454,7 +468,7 @@ impl Drift {
                     take.discard += (after - SPARE_TARGET) as usize;
                     self.restart_window(SPARE_TARGET);
                 }
-            } else if low > SPARE_CUT {
+            } else if low > SPARE_CUT || (starting && low > START_CUT) {
                 take.discard += (low - SPARE_TARGET) as usize;
                 self.restart_window(SPARE_TARGET);
             } else if low < 0 {
@@ -1059,6 +1073,44 @@ mod tests {
         let dry: Vec<Take> = (0..WINDOW).map(|_| d.take(900, 960, false)).collect();
         let margin = SPARE_TARGET as usize;
         assert_eq!(dry[WINDOW as usize - 1], Take { discard: 0, frames: 960 - margin, silence: margin });
+    }
+
+    /// The speed an NDI sender on time is played at, in ppm, over each 10 s of
+    /// its first three minutes, when its ring held `backlog` frames beyond what
+    /// a delivery brings as it connected.
+    fn start_speeds(backlog: usize) -> Vec<f64> {
+        let mut d = Drift::beside_pictures();
+        let (mut queued, mut sent) = (backlog, 0usize);
+        let (mut played, mut speeds) = (0f64, Vec::new());
+        for n in 1..=50 * 180 {
+            // 1600 frames, a picture's sound at 30 a second, every 1/30 s.
+            let due = n * 3 / 5;
+            queued += (due - sent) * 1600;
+            sent = due;
+            let take = d.take(queued, BLOCK, false);
+            queued -= (take.discard + take.frames).min(queued);
+            played += BLOCK as f64 * d.speed() - BLOCK as f64;
+            if n % 500 == 0 {
+                speeds.push(played / (500 * BLOCK) as f64 * 1e6);
+                played = 0.0;
+            }
+        }
+        speeds
+    }
+
+    /// An NDI or OMT sender's ring holds a backlog when it connects. Learnt as
+    /// the sender's speed, it was played about 1000 ppm fast for a minute or
+    /// two, as far off as the clamp lets it, which a tone's pitch shows. Cut
+    /// back at once at the start instead, before anyone hears it, the sound is
+    /// played at the sender's speed from the first seconds.
+    #[test]
+    fn a_backlog_beside_pictures_at_connect_is_cut_not_played_fast() {
+        for backlog_ms in [0, 30, 60, 90] {
+            let speeds = start_speeds(backlog_ms * AUDIO_RATE / 1000);
+            println!("{backlog_ms} ms backlog: {:?}", speeds.iter().map(|s| s.round()).collect::<Vec<_>>());
+            let worst = speeds[1..].iter().fold(0f64, |w, &s| w.max(s));
+            assert!(worst < 100.0, "{backlog_ms} ms backlog: played up to {worst:.0} ppm fast after 10 s");
+        }
     }
 
     /// A stereo tone of `hz` as the source frames `0..frames`.
