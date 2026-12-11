@@ -65,6 +65,8 @@ pub struct Drift {
     low: i64,
     seen: u32,
     held: bool,
+    /// Some sound was waiting in this window.
+    heard: bool,
     lows: Vec<i64>,
     /// The input's speed against our clock as learnt, in frames per block.
     rate: f64,
@@ -84,7 +86,8 @@ pub struct Drift {
     smooth: Smooth,
     /// The most frames more or less than a block `adjust` may take.
     most: f64,
-    /// Windows decided since the input started, up to `START_WINDOWS`.
+    /// Windows decided since the sound started, up to `START_WINDOWS`. A
+    /// window with no sound at all starts the count again.
     windows: u32,
 }
 
@@ -94,6 +97,7 @@ impl Default for Drift {
             low: i64::MAX,
             seen: 0,
             held: false,
+            heard: false,
             lows: Vec::new(),
             rate: 0.0,
             adjust: 0.0,
@@ -187,8 +191,11 @@ const MOST_WAITING: i64 = AUDIO_RATE as i64 / 4; // 250 ms
 /// back, and during which late sound is still looked for: a delivery or two,
 /// or a backlog trickling in.
 const SETTLING: u32 = 10;
-/// Windows after an input starts during which what waits beyond `START_CUT`
-/// is cut back at once. An NDI or OMT receiver hands over a backlog as it
+/// Windows after the sound starts during which what waits beyond `START_CUT`
+/// is cut back at once. It starts again after a whole window with no sound,
+/// as while the sender is searched for or lost: a backlog arrives with it when
+/// it is found or comes back. A short gap on air, with sound in the window
+/// either side of it, does not start it again, as a cut there would be heard. An NDI or OMT receiver hands over a backlog as it
 /// connects, tens of ms of it: eased away it is taken for the sender's speed,
 /// played as far off as the clamp lets (about 1000 ppm, a pitch a tone shows)
 /// for a minute or two, and the speed learnt from it then swings the other way.
@@ -451,13 +458,14 @@ impl Drift {
         }
         self.low = self.low.min(spare);
         self.held |= held;
+        self.heard |= queued > 0;
         self.seen += 1;
         if self.seen == WINDOW {
-            let (low, held) = (self.low, self.held);
-            (self.low, self.seen, self.held) = (i64::MAX, 0, false);
+            let (low, held, heard) = (self.low, self.held, self.heard);
+            (self.low, self.seen, self.held, self.heard) = (i64::MAX, 0, false, false);
             let passing = self.beside.as_mut().and_then(|b| b.window_done(low));
             let starting = self.beside.is_some() && self.windows < START_WINDOWS;
-            self.windows = (self.windows + 1).min(START_WINDOWS);
+            self.windows = if heard { (self.windows + 1).min(START_WINDOWS) } else { 0 };
             if held {
                 self.adjust = 0.0;
                 self.lows.clear();
@@ -505,7 +513,7 @@ impl Drift {
     }
 
     fn restart_window(&mut self, margin: i64) {
-        (self.low, self.seen, self.held) = (i64::MAX, 0, false);
+        (self.low, self.seen, self.held, self.heard) = (i64::MAX, 0, false, false);
         self.lows = vec![margin];
     }
 }
@@ -1075,20 +1083,20 @@ mod tests {
         assert_eq!(dry[WINDOW as usize - 1], Take { discard: 0, frames: 960 - margin, silence: margin });
     }
 
-    /// The speed an NDI sender on time is played at, in ppm, over each 10 s of
-    /// its first three minutes, when its ring held `backlog` frames beyond what
-    /// a delivery brings as it connected.
-    fn start_speeds(backlog: usize) -> Vec<f64> {
-        let mut d = Drift::beside_pictures();
-        let (mut queued, mut sent) = (backlog, 0usize);
-        let (mut played, mut speeds) = (0f64, Vec::new());
-        for n in 1..=50 * 180 {
-            // 1600 frames, a picture's sound at 30 a second, every 1/30 s.
-            let due = n * 3 / 5;
-            queued += (due - sent) * 1600;
-            sent = due;
-            let take = d.take(queued, BLOCK, false);
-            queued -= (take.discard + take.frames).min(queued);
+    /// Plays `secs` s of an NDI sender on time, 1600 frames (a picture's sound
+    /// at 30 a second) every 1/30 s, or of none when `sending` is false, as
+    /// while it is searched for or lost. Returns the speed it was played at,
+    /// in ppm, over each 10 s.
+    fn play_sender(d: &mut Drift, queued: &mut usize, secs: usize, sending: bool) -> Vec<f64> {
+        let (mut sent, mut played, mut speeds) = (0usize, 0f64, Vec::new());
+        for n in 1..=50 * secs {
+            if sending {
+                let due = n * 3 / 5;
+                *queued += (due - sent) * 1600;
+                sent = due;
+            }
+            let take = d.take(*queued, BLOCK, false);
+            *queued -= (take.discard + take.frames).min(*queued);
             played += BLOCK as f64 * d.speed() - BLOCK as f64;
             if n % 500 == 0 {
                 speeds.push(played / (500 * BLOCK) as f64 * 1e6);
@@ -1098,19 +1106,66 @@ mod tests {
         speeds
     }
 
+    /// The speed an NDI sender on time is played at, in ppm, over each 10 s of
+    /// the first three minutes after it connects with `backlog` frames in its
+    /// ring beyond what a delivery brings. Before that the input played
+    /// `lead_s` s of the sender, then `silent_s` s of none.
+    fn start_speeds(lead_s: usize, silent_s: usize, backlog: usize) -> Vec<f64> {
+        let (mut d, mut queued) = (Drift::beside_pictures(), 0);
+        play_sender(&mut d, &mut queued, lead_s, true);
+        play_sender(&mut d, &mut queued, silent_s, false);
+        queued += backlog;
+        play_sender(&mut d, &mut queued, 180, true)
+    }
+
     /// An NDI or OMT sender's ring holds a backlog when it connects. Learnt as
     /// the sender's speed, it was played about 1000 ppm fast for a minute or
     /// two, as far off as the clamp lets it, which a tone's pitch shows. Cut
     /// back at once at the start instead, before anyone hears it, the sound is
-    /// played at the sender's speed from the first seconds.
+    /// played at the sender's speed from the first seconds. That holds when
+    /// the sender is found only after a while (a show opened before it runs,
+    /// slow discovery) and when it comes back after being lost mid-show.
     #[test]
     fn a_backlog_beside_pictures_at_connect_is_cut_not_played_fast() {
-        for backlog_ms in [0, 30, 60, 90] {
-            let speeds = start_speeds(backlog_ms * AUDIO_RATE / 1000);
-            println!("{backlog_ms} ms backlog: {:?}", speeds.iter().map(|s| s.round()).collect::<Vec<_>>());
-            let worst = speeds[1..].iter().fold(0f64, |w, &s| w.max(s));
-            assert!(worst < 100.0, "{backlog_ms} ms backlog: played up to {worst:.0} ppm fast after 10 s");
+        let cases = [
+            ("at start", 0, 0),
+            ("after 3 s", 0, 3),
+            ("after 10 s", 0, 10),
+            ("back after 10 s lost (60 s in)", 60, 10),
+            ("back after 10 s lost (6 s in)", 6, 10),
+        ];
+        let mut fast = Vec::new();
+        for (name, lead_s, silent_s) in cases {
+            for backlog_ms in [0, 30, 60, 90] {
+                let speeds = start_speeds(lead_s, silent_s, backlog_ms * AUDIO_RATE / 1000);
+                let shown: Vec<_> = speeds.iter().map(|s| s.round()).collect();
+                println!("connect {name}, {backlog_ms} ms backlog: {shown:?}");
+                let worst = speeds[1..].iter().fold(0f64, |w, &s| w.max(s));
+                if worst >= 100.0 {
+                    fast.push(format!("connect {name}, {backlog_ms} ms: up to {worst:.0} ppm"));
+                }
+            }
         }
+        assert!(fast.is_empty(), "played fast after the first 10 s: {fast:?}");
+    }
+
+    /// The start cut is armed again only by a whole window with no sound, as
+    /// while a sender is searched for or lost, not by a short gap on air, where
+    /// a 20 ms cut would be heard.
+    #[test]
+    fn only_a_window_with_no_sound_arms_the_start_cut_again() {
+        let (mut d, mut queued) = (Drift::beside_pictures(), 0);
+        play_sender(&mut d, &mut queued, 30, true);
+        assert_eq!(d.windows, START_WINDOWS);
+        // 300 ms with nothing delivered, then on time again.
+        for _ in 0..15 {
+            let take = d.take(queued, BLOCK, false);
+            queued -= (take.discard + take.frames).min(queued);
+        }
+        play_sender(&mut d, &mut queued, 10, true);
+        assert_eq!(d.windows, START_WINDOWS, "a short gap on air armed the start cut again");
+        play_sender(&mut d, &mut queued, 3, false);
+        assert_eq!(d.windows, 0, "seconds with no sound left the start cut off");
     }
 
     /// A stereo tone of `hz` as the source frames `0..frames`.
