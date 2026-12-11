@@ -192,13 +192,14 @@ const MOST_WAITING: i64 = AUDIO_RATE as i64 / 4; // 250 ms
 /// or a backlog trickling in.
 const SETTLING: u32 = 10;
 /// Windows after the sound starts during which what waits beyond `START_CUT`
-/// is cut back at once. It starts again after a whole window with no sound,
-/// as while the sender is searched for or lost: a backlog arrives with it when
-/// it is found or comes back. A short gap on air, with sound in the window
-/// either side of it, does not start it again, as a cut there would be heard. An NDI or OMT receiver hands over a backlog as it
+/// is cut back at once. An NDI or OMT receiver hands over a backlog as it
 /// connects, tens of ms of it: eased away it is taken for the sender's speed,
 /// played as far off as the clamp lets (about 1000 ppm, a pitch a tone shows)
 /// for a minute or two, and the speed learnt from it then swings the other way.
+/// The count starts again after a whole window with no sound, as while the
+/// sender is searched for or lost: a backlog arrives with it when it is found
+/// or comes back. A short gap on air, with sound in the window either side of
+/// it, does not start it again, as a cut there would be heard.
 const START_WINDOWS: u32 = 5;
 /// What may wait beyond a block at the start before it is cut: the margin and
 /// as much again, as a delivery's jitter can leave.
