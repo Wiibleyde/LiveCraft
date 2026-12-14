@@ -1135,3 +1135,47 @@ update.up_to_date = Vérifié le {when} : LiveCraft est à jour.
 update.found = Vérifié le {when} : LiveCraft {version} est disponible.
 update.check_now = Vérifier maintenant
 update.what_is_sent = Une seule demande à l'API publique de GitHub, quelques secondes après le démarrage et au plus une fois par jour. Elle ne porte que le nom et la version du programme, rien sur vos projets. GitHub voit votre adresse IP, comme pour toute page web ; Windows peut aussi vérifier le certificat de GitHub auprès de son émetteur.
+update.install = Installer…
+update.window_title = Mettre à jour LiveCraft
+update.window_found = LiveCraft {version} est disponible ; vous utilisez la version {current}.
+update.install_now = Installer maintenant
+update.install_next_start = Au prochain démarrage
+update.skip_version = Pas cette version
+update.later = Plus tard
+update.outputs_running = Arrêtez d'abord l'enregistrement, le stream et les autres sorties : l'installation ferme LiveCraft.
+update.restarts = LiveCraft se fermera, s'installera puis se relancera. Le téléchargement est vérifié avec SHA256SUMS.txt et la signature de l'éditeur.
+update.downloading = Téléchargement de LiveCraft {version}…
+update.progress = {done} / {total} Mo
+update.progress_unknown = {done} Mo
+update.cancel = Annuler
+update.ready = LiveCraft {version} est téléchargé et vérifié.
+update.install_failed = L'installation n'a pas pu se faire : {error}
+update.close = Fermer
+update.next_start = LiveCraft {version} s'installera au prochain démarrage.
+update.pending = LiveCraft {version} s'installera au prochain démarrage.
+update.pending_cancel = Ne pas l'installer
+update.installing = Installation de LiveCraft {version}…
+update.install_unavailable = Installation depuis LiveCraft indisponible : {reason}
+
+# src/install.rs
+install.not_installed = cette copie n'a pas été installée pour cet utilisateur par l'installeur de LiveCraft (version portable, ou installée pour tous les utilisateurs)
+install.not_signed = cette copie de LiveCraft n'est pas signée ({error})
+install.windows_only = possible sous Windows seulement
+install.unsigned = cette version a été publiée sans signature : installez-la depuis sa page
+install.missing = l'installeur de cette version est introuvable
+install.corrupt = le fichier téléchargé ne correspond pas à SHA256SUMS.txt
+install.cancelled = téléchargement annulé
+install.bad_signature = signature de l'installeur refusée : {error}
+install.other_publisher = l'installeur est signé par un autre éditeur ({publisher})
+install.start_failed = l'installeur n'a pas pu démarrer : {error}
+install.stopped = l'installation s'est arrêtée de façon inattendue
+
+# src/platform/signature.rs
+signature.no_certificate = signature sans certificat
+signature.none = pas de signature
+signature.changed = le fichier a été modifié depuis sa signature
+signature.unknown_root = certificat d'une autorité non reconnue
+signature.revoked = certificat révoqué
+signature.revocation_unknown = révocation impossible à vérifier
+signature.expired = certificat expiré
+signature.refused = signature refusée

@@ -2160,6 +2160,7 @@ dependencies = [
  "rcgen",
  "rfd",
  "rhai",
+ "ring",
  "roxmltree",
  "rustls",
  "secret-service",

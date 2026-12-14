@@ -39,6 +39,32 @@ workflow installs a pinned version and checks its SHA-256 first.
 - Unattended: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=<folder>`, and
   `unins000.exe /VERYSILENT` in that folder to remove it.
 
+## Updating from LiveCraft
+
+LiveCraft checks for a newer release at start (`src/update.rs`) and can install it itself
+(`src/install.rs`, `src/ui/installing.rs`): now, at the next start, or not this version. It only does
+so when everything below holds, and otherwise just links to the release page:
+
+- the running copy was installed for the current user by the installer (the uninstall entry of the
+  `AppId` names its folder), not unzipped nor installed with `/ALLUSERS`;
+- the running copy carries a valid Authenticode signature;
+- the release lists `LiveCraft-<version>-windows-x64-setup.exe` in its `SHA256SUMS.txt`: an unsigned
+  release (`-unsigned` in its names) is never installed from LiveCraft;
+- the download matches that checksum, and Windows accepts its signature (chain to a trusted root,
+  revocation of every certificate checked) with **the same subject** as the running copy's. A new
+  certificate with another subject therefore needs one manual install;
+- nothing goes out: no recording, stream, SRT, multi-recording, network output, replay or output
+  window, as installing closes LiveCraft.
+
+Downloads go to `%LOCALAPPDATA%\LiveCraft\updates`, are checked again before an install at start,
+and are removed once installed (and by the uninstaller). LiveCraft starts the installer outside the
+job that otherwise ends its children with it, as
+`setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1 /RELAUNCH=1 /LOG=...`, then closes.
+`/UPDATE=1` makes Setup wait up to two minutes for every LiveCraft of the person to close (before its
+`AppMutex` check, which would otherwise give up while the session is being saved); `/RELAUNCH=1`
+starts LiveCraft again once installed. `install-check.ps1 -Previous <older setup.exe>` checks that
+path: it installs the older one, then updates it as LiveCraft would, while a stand-in holds the mutex.
+
 ## FFmpeg is not included
 
 LiveCraft needs FFmpeg, but releases do not ship it. The usual Windows builds (gyan.dev, BtbN) are
