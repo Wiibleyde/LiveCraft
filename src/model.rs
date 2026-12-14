@@ -1593,6 +1593,8 @@ pub struct Project {
     pub master_plugins: Vec<PluginSlot>,
     pub headphones_device: String,
     pub headphones_level: f32,
+    /// Headphones hear Master before its fader and mute, after its plug-ins.
+    pub headphones_before_master: bool,
     pub ftb_audio: bool,
     pub fullscreen_route: [Route; 2],
     pub fullscreen_monitor: [usize; 2],
@@ -1680,6 +1682,7 @@ impl Project {
             master_plugins: Vec::new(),
             headphones_device: String::new(),
             headphones_level: 1.0,
+            headphones_before_master: false,
             ftb_audio: true,
             fullscreen_route: [Route::Output, Route::Output],
             fullscreen_monitor: [2, 3],

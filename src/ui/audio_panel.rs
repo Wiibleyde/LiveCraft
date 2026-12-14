@@ -53,6 +53,7 @@ impl App {
         let mut level = project.master_level;
         let mut muted = project.master_muted;
         let mut phones = project.headphones_level;
+        let mut phones_before = project.headphones_before_master;
         let peak = f32::from_bits(self.engine.bus_peaks[0].load(Ordering::Relaxed));
         let mut open_settings = false;
         let mut open_fx = false;
@@ -76,9 +77,17 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, fader_h), Sense::hover());
                 draw_meter(ui, r, peak, muted);
             });
-            ui.spacing_mut().slider_width = STRIP - 18.0;
-            let knob = ui.add(egui::Slider::new(&mut phones, 0.0..=1.2).show_value(false));
-            knob.on_hover_text(t!("audio_panel.headphones"));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().slider_width = STRIP - 46.0;
+                let knob = ui.add(egui::Slider::new(&mut phones, 0.0..=1.2).show_value(false));
+                knob.on_hover_text(t!("audio_panel.headphones"));
+                let pre = tiny(ui, t!("audio_panel.phones_pre"), phones_before.then_some(BLUE));
+                let tip = t!("audio_panel.phones_before_master");
+                if named(pre, tip).on_hover_text(tip).clicked() {
+                    phones_before = !phones_before;
+                }
+            });
             let fill = if muted { RED } else { GREEN };
             let m = egui::Button::new(RichText::new("M").size(11.0).color(Color32::WHITE))
                 .fill(fill)
@@ -96,6 +105,7 @@ impl App {
         if level != project.master_level
             || muted != project.master_muted
             || phones != project.headphones_level
+            || phones_before != project.headphones_before_master
         {
             self.with(|s| {
                 let d = &mut s.project;
@@ -107,6 +117,9 @@ impl App {
                 }
                 if phones != project.headphones_level {
                     d.headphones_level = phones;
+                }
+                if phones_before != project.headphones_before_master {
+                    d.headphones_before_master = phones_before;
                 }
             });
         }
