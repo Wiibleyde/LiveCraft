@@ -6,8 +6,26 @@ use crate::model::*;
 #[test]
 fn a_title_data_binding_keeps_its_saved_shape() {
     let link: DataLink = serde_json::from_str("[2, 0, 3]").unwrap();
-    assert_eq!(link, DataLink { source: 2, text: 0, sub: 3 });
+    assert_eq!(link, DataLink { source: 2, text: 0, sub: 3, ..Default::default() });
     assert_eq!(serde_json::to_string(&link).unwrap(), "[2,0,3]");
+}
+
+/// Formats and a colour column are saved beside the columns, and read back.
+#[test]
+fn a_title_data_binding_with_formats_comes_back_whole() {
+    let link = DataLink {
+        source: 1,
+        text: 2,
+        sub: 3,
+        text_format: CellFormat::Duration { seconds: true, hours: false, tenths: true },
+        sub_format: CellFormat::Text { case: TextCase::Upper, trim: true, max: 12 },
+        colour: Some(4),
+    };
+    let saved = serde_json::to_string(&link).unwrap();
+    assert!(saved.starts_with('{'), "{saved}");
+    assert_eq!(serde_json::from_str::<DataLink>(&saved).unwrap(), link);
+    let partial: DataLink = serde_json::from_str(r#"{"source":1,"text":2,"sub":3,"colour":4}"#).unwrap();
+    assert_eq!((partial.text_format, partial.colour), (CellFormat::AsIs, Some(4)));
 }
 
 /// A file saved by an earlier version has fewer fields, and must still open.
