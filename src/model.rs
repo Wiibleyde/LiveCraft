@@ -202,28 +202,125 @@ pub enum Kind {
     },
 }
 
-/// A title's text and sub read from a data source row. Saved as the
-/// `[source, text, sub]` triple it always was.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-#[serde(from = "(usize, usize, usize)", into = "(usize, usize, usize)")]
+/// A title's text and sub read from a data source row, each shaped by its
+/// format, and its text colour from a column. Saved as the `[source, text,
+/// sub]` triple it always was while nothing more is set, so older versions
+/// still read it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(from = "SavedLink", into = "SavedLink")]
 pub struct DataLink {
     pub source: usize,
     /// Column for the text.
     pub text: usize,
     /// Column for the sub.
     pub sub: usize,
+    pub text_format: CellFormat,
+    pub sub_format: CellFormat,
+    /// Column holding the text colour as `#RRGGBB`.
+    pub colour: Option<usize>,
 }
 
-impl From<(usize, usize, usize)> for DataLink {
-    fn from((source, text, sub): (usize, usize, usize)) -> Self {
-        Self { source, text, sub }
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedLink {
+    Triple(usize, usize, usize),
+    Full(FullLink),
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct FullLink {
+    source: usize,
+    text: usize,
+    sub: usize,
+    text_format: CellFormat,
+    sub_format: CellFormat,
+    colour: Option<usize>,
+}
+
+impl From<SavedLink> for DataLink {
+    fn from(saved: SavedLink) -> Self {
+        match saved {
+            SavedLink::Triple(source, text, sub) => Self { source, text, sub, ..Default::default() },
+            SavedLink::Full(l) => Self {
+                source: l.source,
+                text: l.text,
+                sub: l.sub,
+                text_format: l.text_format,
+                sub_format: l.sub_format,
+                colour: l.colour,
+            },
+        }
     }
 }
 
-impl From<DataLink> for (usize, usize, usize) {
+impl From<DataLink> for SavedLink {
     fn from(l: DataLink) -> Self {
-        (l.source, l.text, l.sub)
+        if l.text_format == CellFormat::AsIs && l.sub_format == CellFormat::AsIs && l.colour.is_none() {
+            return SavedLink::Triple(l.source, l.text, l.sub);
+        }
+        SavedLink::Full(FullLink {
+            source: l.source,
+            text: l.text,
+            sub: l.sub,
+            text_format: l.text_format,
+            sub_format: l.sub_format,
+            colour: l.colour,
+        })
     }
+}
+
+/// How a data source cell is shaped before a title shows it. A cell that
+/// does not fit its format is shown as it is.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub enum CellFormat {
+    #[default]
+    AsIs,
+    Number {
+        #[serde(default)]
+        decimals: u8,
+        /// Put between groups of three digits; empty for none.
+        #[serde(default)]
+        thousands: String,
+        #[serde(default)]
+        decimal_comma: bool,
+        #[serde(default)]
+        prefix: String,
+        #[serde(default)]
+        suffix: String,
+    },
+    /// A length in milliseconds, or seconds, shown as `mm:ss` or `hh:mm:ss`.
+    Duration {
+        #[serde(default)]
+        seconds: bool,
+        #[serde(default)]
+        hours: bool,
+        #[serde(default)]
+        tenths: bool,
+    },
+    /// An ISO 8601 date and time, or a Unix time, shown in local time with a
+    /// `strftime` pattern.
+    DateTime {
+        #[serde(default)]
+        pattern: String,
+    },
+    Text {
+        #[serde(default)]
+        case: TextCase,
+        #[serde(default)]
+        trim: bool,
+        /// Characters kept at most; 0 keeps them all.
+        #[serde(default)]
+        max: usize,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum TextCase {
+    #[default]
+    AsIs,
+    Upper,
+    Lower,
 }
 
 /// Sound buses besides Master, A to G.

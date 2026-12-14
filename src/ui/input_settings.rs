@@ -273,9 +273,11 @@ impl App {
                 if !project.data_sources.is_empty() {
                     let mut linked = data.is_some();
                     if ui.checkbox(&mut linked, t!("input_settings.data_linked")).changed() {
-                        *data = linked.then_some(DataLink { source: 0, text: 0, sub: 1 });
+                        *data = linked.then(|| DataLink { source: 0, text: 0, sub: 1, ..Default::default() });
                     }
-                    if let Some(DataLink { source: src, text: a, sub: b }) = data {
+                    if let Some(DataLink { source: src, text: a, sub: b, text_format, sub_format, colour }) =
+                        data
+                    {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(src)
@@ -290,6 +292,23 @@ impl App {
                                 egui::DragValue::new(b)
                                     .prefix(format!("{} ", t!("input_settings.sub_column_prefix"))),
                             );
+                        });
+                        format_editor(ui, "format-titre", t!("input_settings.title_format"), text_format);
+                        format_editor(ui, "format-sous-titre", t!("input_settings.sub_format"), sub_format);
+                        ui.horizontal(|ui| {
+                            let mut from_column = colour.is_some();
+                            if ui
+                                .checkbox(&mut from_column, t!("input_settings.colour_from_column"))
+                                .changed()
+                            {
+                                *colour = from_column.then_some(2);
+                            }
+                            if let Some(c) = colour {
+                                ui.add(
+                                    egui::DragValue::new(c)
+                                        .prefix(format!("{} ", t!("input_settings.column_prefix"))),
+                                );
+                            }
                         });
                     }
                 }
@@ -773,6 +792,89 @@ impl App {
                 ui.add(egui::Slider::new(&mut l.crop[n], 0.0..=0.9).text(name));
             }
             border_editor(ui, &mut l.border);
+        }
+    }
+}
+
+/// How a data source column is shaped before the title shows it.
+fn format_editor(ui: &mut egui::Ui, salt: &str, label: &str, format: &mut CellFormat) {
+    let kinds = [
+        (CellFormat::AsIs, t!("input_settings.format.as_is")),
+        (
+            CellFormat::Number {
+                decimals: 0,
+                thousands: String::new(),
+                decimal_comma: false,
+                prefix: String::new(),
+                suffix: String::new(),
+            },
+            t!("input_settings.format.number"),
+        ),
+        (
+            CellFormat::Duration { seconds: false, hours: false, tenths: false },
+            t!("input_settings.format.duration"),
+        ),
+        (CellFormat::DateTime { pattern: String::new() }, t!("input_settings.format.date_time")),
+        (CellFormat::Text { case: TextCase::AsIs, trim: true, max: 0 }, t!("input_settings.format.text")),
+    ];
+    let same = |a: &CellFormat, b: &CellFormat| std::mem::discriminant(a) == std::mem::discriminant(b);
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let shown = kinds.iter().find(|(k, _)| same(k, format)).map_or("", |(_, name)| *name);
+        egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
+            for (kind, name) in &kinds {
+                if ui.selectable_label(same(kind, format), *name).clicked() && !same(kind, format) {
+                    *format = kind.clone();
+                }
+            }
+        });
+    });
+    fn short(text: &mut String, width: f32) -> egui::TextEdit<'_> {
+        egui::TextEdit::singleline(text).desired_width(width)
+    }
+    match format {
+        CellFormat::AsIs => {}
+        CellFormat::Number { decimals, thousands, decimal_comma, prefix, suffix } => {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(decimals)
+                        .range(0..=6)
+                        .prefix(format!("{} ", t!("input_settings.format.decimals"))),
+                );
+                ui.label(t!("input_settings.format.thousands"));
+                ui.add(short(thousands, 24.0));
+                ui.checkbox(decimal_comma, t!("input_settings.format.decimal_comma"));
+            });
+            ui.horizontal(|ui| {
+                ui.label(t!("input_settings.format.prefix"));
+                ui.add(short(prefix, 60.0));
+                ui.label(t!("input_settings.format.suffix"));
+                ui.add(short(suffix, 60.0));
+            });
+        }
+        CellFormat::Duration { seconds, hours, tenths } => {
+            ui.horizontal(|ui| {
+                ui.checkbox(seconds, t!("input_settings.format.in_seconds"));
+                ui.checkbox(hours, t!("input_settings.format.hours"));
+                ui.checkbox(tenths, t!("input_settings.format.tenths"));
+            });
+        }
+        CellFormat::DateTime { pattern } => {
+            ui.horizontal(|ui| {
+                ui.label(t!("input_settings.format.pattern"));
+                ui.add(short(pattern, 160.0).hint_text(crate::datasource::DEFAULT_DATE_PATTERN));
+            })
+            .response
+            .on_hover_text(t!("input_settings.format.pattern_tip"));
+        }
+        CellFormat::Text { case, trim, max } => {
+            ui.horizontal(|ui| {
+                ui.selectable_value(case, TextCase::AsIs, t!("input_settings.format.case_as_is"));
+                ui.selectable_value(case, TextCase::Upper, t!("input_settings.format.upper"));
+                ui.selectable_value(case, TextCase::Lower, t!("input_settings.format.lower"));
+                ui.checkbox(trim, t!("input_settings.format.trim"));
+                ui.add(egui::DragValue::new(max).prefix(format!("{} ", t!("input_settings.format.max"))));
+            });
         }
     }
 }
