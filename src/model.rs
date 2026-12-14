@@ -407,6 +407,14 @@ impl Kind {
             // Nothing runs for a delay: the picture and sound loops follow its
             // settings, and what it already holds keeps playing.
             (Kind::VideoDelay { .. }, Kind::VideoDelay { .. }) => false,
+            // Presets are only offered on the card: the title shows the same.
+            (Kind::Title { presets, .. }, Kind::Title { presets: p, .. }) if presets != p => {
+                let mut kept = self.clone();
+                if let Kind::Title { presets, .. } = &mut kept {
+                    presets.clone_from(p);
+                }
+                kept != *before
+            }
             _ => self != before,
         }
     }

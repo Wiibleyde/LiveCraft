@@ -176,6 +176,8 @@ pub struct App {
     peak_holds: HashMap<Meter, PeakHold>,
     editing: Option<u64>,
     edit_tab: usize,
+    /// The title whose presets are being picked, and which of them are.
+    picked_presets: (u64, Vec<bool>),
     selected_layer: usize,
     picking_colour: bool,
     settings_open: bool,
@@ -620,6 +622,7 @@ impl App {
             peak_holds: HashMap::new(),
             editing,
             edit_tab,
+            picked_presets: (0, Vec::new()),
             selected_layer: 0,
             picking_colour: false,
             settings_open: open == "reglages"

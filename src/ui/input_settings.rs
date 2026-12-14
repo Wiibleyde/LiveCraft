@@ -270,6 +270,10 @@ impl App {
                             .color(DIM),
                     );
                 });
+                if self.picked_presets.0 != id {
+                    self.picked_presets = (id, Vec::new());
+                }
+                preset_list(ui, presets, &mut self.picked_presets.1);
                 if !project.data_sources.is_empty() {
                     let mut linked = data.is_some();
                     if ui.checkbox(&mut linked, t!("input_settings.data_linked")).changed() {
@@ -784,6 +788,47 @@ fn path_row(ui: &mut egui::Ui, path: &str) {
 /// A Video Delay's source and time. Only inputs that would not bring the
 /// delay back into its own picture are offered, and the time stops at what
 /// memory allows at the project's size and frame rate.
+/// A title's presets, renamed, moved and deleted one at a time or the picked ones at once.
+fn preset_list(ui: &mut egui::Ui, presets: &mut Vec<TitlePreset>, picked: &mut Vec<bool>) {
+    picked.resize(presets.len(), false);
+    let (mut swap, mut remove) = (None, None);
+    let last = presets.len().saturating_sub(1);
+    for (n, preset) in presets.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let name = preset.name.clone();
+            named(ui.checkbox(&mut picked[n], ""), t!("input_settings.preset_pick", name = &name));
+            let field = ui.add(egui::TextEdit::singleline(&mut preset.name).desired_width(200.0));
+            named(field, t!("input_settings.preset_name", n = n + 1));
+            let up = ui.add_enabled(n > 0, egui::Button::new(t!("input_settings.move_up")).small());
+            if named(up, t!("input_settings.preset_up", name = &name)).clicked() {
+                swap = Some(n - 1);
+            }
+            let down = ui.add_enabled(n < last, egui::Button::new(t!("input_settings.move_down")).small());
+            if named(down, t!("input_settings.preset_down", name = &name)).clicked() {
+                swap = Some(n);
+            }
+            let delete = ui.small_button(t!("input_settings.remove"));
+            if named(delete, t!("input_settings.preset_remove", name = &name)).clicked() {
+                remove = Some(n);
+            }
+        });
+    }
+    if let Some(n) = swap {
+        presets.swap(n, n + 1);
+        picked.swap(n, n + 1);
+    }
+    if let Some(n) = remove {
+        presets.remove(n);
+        picked.remove(n);
+    }
+    let count = picked.iter().filter(|p| **p).count();
+    if count > 0 && ui.button(t!("input_settings.remove_picked_presets", count = count)).clicked() {
+        let mut keep = picked.iter().map(|p| !p);
+        presets.retain(|_| keep.next().unwrap_or(true));
+        picked.clear();
+    }
+}
+
 fn delay_editor(ui: &mut egui::Ui, id: u64, source: &mut Option<u64>, ms: &mut u32, project: &Project) {
     let find = |i: u64| project.inputs.iter().find(|x| x.id == i);
     ui.horizontal(|ui| {

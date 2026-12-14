@@ -192,6 +192,21 @@ fn changing_what_a_guest_hears_keeps_them_connected() {
     assert!(Kind::Clock.restarts_source(&Kind::Bars));
 }
 
+/// Renaming, moving or deleting a title's presets leaves what it shows alone.
+#[test]
+fn editing_a_titles_presets_does_not_restart_it() {
+    let before = Project::sample().inputs.into_iter().find(|i| i.id == 11).unwrap().kind;
+    let mut after = before.clone();
+    if let Kind::Title { presets, .. } = &mut after {
+        presets.push(TitlePreset { name: "Un".into(), ..Default::default() });
+    }
+    assert!(!after.restarts_source(&before));
+    if let Kind::Title { text, .. } = &mut after {
+        text.push('!');
+    }
+    assert!(after.restarts_source(&before), "a new text is shown");
+}
+
 /// Later versions will add to sets too: what is missing takes its default.
 #[test]
 fn a_virtual_set_with_missing_fields_still_opens() {
