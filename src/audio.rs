@@ -155,6 +155,7 @@ struct Mix {
     master: f32,
     buses: Vec<(f32, bool)>,
     headphones: f32,
+    phones_before_master: bool,
     /// Which device carries what: 0 Master, 1 to 7 buses, 8 headphones.
     routes: Vec<(String, u8)>,
     any_solo: bool,
@@ -216,6 +217,7 @@ impl Engine {
             master,
             buses,
             headphones: p.headphones_level * p.headphones_level,
+            phones_before_master: p.headphones_before_master,
             routes,
             any_solo: !s.solo.is_empty(),
         }
@@ -248,6 +250,7 @@ impl Engine {
         let mut tmp = vec![0f32; BLOCK];
         let mut buses = vec![vec![0f32; BLOCK]; BUSES + 1];
         let mut solo = vec![0f32; BLOCK];
+        let mut before_master = vec![0f32; BLOCK];
         // What each video call guest adds to Master, to take back out of
         // what they hear. It is taken out of `dry`, Master as the inputs
         // send it, before the plug-ins of buses and Master: those change the
@@ -387,12 +390,14 @@ impl Engine {
                 self.bus_peaks[b].store(peak.to_bits(), Ordering::Relaxed);
             }
             rack.run(Owner::Bus(0), &mut buses[0]);
-            buses[0].iter_mut().for_each(|v| *v = (*v * mix.master).clamp(-1.0, 1.0));
+            let keep = mix.phones_before_master.then_some(&mut before_master[..]);
+            master_fader(&mut buses[0], mix.master, keep);
             let peak = buses[0].iter().fold(0f32, |m, v| m.max(v.abs()));
             self.bus_peaks[0].store(peak.to_bits(), Ordering::Relaxed);
 
             let default = default_name.lock().unwrap().clone();
-            play_routes(&mix, &buses, &solo, &mut devices, &default);
+            let phones = phones_source(&mix, &buses[0], &before_master, &solo);
+            play_routes(&mix, &buses, phones, &mut devices, &default);
             self.feed_encoders(&buses, pace.stamp());
             self.finish_ended();
             self.feed_calls(&mix, &buses, (&dry, &own), &mut back);
@@ -478,11 +483,31 @@ fn default_output_name() -> String {
     cpal::default_host().default_output_device().as_ref().and_then(device_name).unwrap_or_default()
 }
 
+/// Applies Master's level, its mute and the fade to black to `master`,
+/// keeping what came before in `before` for headphones that want it.
+fn master_fader(master: &mut [f32], level: f32, before: Option<&mut [f32]>) {
+    if let Some(before) = before {
+        before.copy_from_slice(master);
+    }
+    master.iter_mut().for_each(|v| *v = (*v * level).clamp(-1.0, 1.0));
+}
+
+/// What the headphones hear before their own level.
+fn phones_source<'a>(mix: &Mix, master: &'a [f32], before_master: &'a [f32], solo: &'a [f32]) -> &'a [f32] {
+    if mix.any_solo {
+        solo
+    } else if mix.phones_before_master {
+        before_master
+    } else {
+        master
+    }
+}
+
 /// One block per device per turn: two pushes would play at double speed.
 fn play_routes(
     mix: &Mix,
     buses: &[Vec<f32>],
-    solo: &[f32],
+    phones: &[f32],
     devices: &mut HashMap<String, Slot>,
     default_name: &str,
 ) {
@@ -493,8 +518,7 @@ fn play_routes(
     for (name, what) in &routes {
         let block = blocks.entry(name).or_insert_with(|| vec![0.0; BLOCK]);
         if *what == PHONES {
-            let src = if mix.any_solo { solo } else { &buses[0][..] };
-            block.iter_mut().zip(src).for_each(|(o, v)| *o += *v * mix.headphones);
+            block.iter_mut().zip(phones).for_each(|(o, v)| *o += *v * mix.headphones);
         } else {
             block.iter_mut().zip(&buses[*what as usize]).for_each(|(o, v)| *o += *v);
         }
@@ -678,6 +702,30 @@ mod tests {
         assert_eq!(got, [r("Enceintes", 1), r("Enceintes", 2), r("Casque", PHONES)]);
         let got = effective_routes(&[r(DEFAULT_DEVICE, PHONES)], "");
         assert_eq!(got, [r(DEFAULT_DEVICE, PHONES)]);
+    }
+
+    /// With Master pulled down or muted, headphones set before its fader
+    /// still carry the sound, and those after it are silent.
+    #[test]
+    fn headphones_before_master_hear_it_down_or_muted() {
+        let sound = vec![0.5f32; BLOCK];
+        for before in [false, true] {
+            let mix = Mix {
+                strips: Vec::new(),
+                master: 0.0,
+                buses: Vec::new(),
+                headphones: 1.0,
+                phones_before_master: before,
+                routes: Vec::new(),
+                any_solo: false,
+            };
+            let (mut master, mut kept, solo) = (sound.clone(), vec![0f32; BLOCK], vec![0f32; BLOCK]);
+            master_fader(&mut master, mix.master, before.then_some(&mut kept[..]));
+            assert!(master.iter().all(|v| *v == 0.0));
+            let phones = phones_source(&mix, &master, &kept, &solo);
+            let want = if before { 0.5 } else { 0.0 };
+            assert!(phones.iter().all(|v| *v == want), "before the fader: {before}");
+        }
     }
 
     #[test]

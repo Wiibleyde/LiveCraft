@@ -294,6 +294,18 @@ fn audio_strip_buttons_change_only_sound() {
 }
 
 #[test]
+fn headphones_switch_before_and_after_the_master_fader() {
+    let mut h = desk(small_project());
+    let tip = "Le casque entend le Master avant son fader et sa coupure (après ses plug-ins)";
+    assert!(!project(&h).headphones_before_master);
+    click(&mut h, tip);
+    assert!(project(&h).headphones_before_master);
+    click(&mut h, tip);
+    assert!(!project(&h).headphones_before_master);
+    end(h);
+}
+
+#[test]
 fn new_project_asks_first_and_can_be_cancelled() {
     let mut h = desk(small_project());
     let count = project(&h).inputs.len();
