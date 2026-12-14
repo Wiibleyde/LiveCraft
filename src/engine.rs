@@ -167,7 +167,15 @@ impl Engine {
         });
         engine.start_all_inputs(false);
         engine.state.lock().unwrap().note_project_on_air();
-        for job in [Self::video_loop, Self::audio_loop, Self::cpu_loop, Self::data_loop, Self::plugin_loop] {
+        let jobs = [
+            Self::video_loop,
+            Self::audio_loop,
+            Self::cpu_loop,
+            Self::data_loop,
+            Self::plugin_loop,
+            Self::list_length_loop,
+        ];
+        for job in jobs {
             let e = engine.clone();
             thread::spawn(move || job(e));
         }

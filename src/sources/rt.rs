@@ -140,6 +140,8 @@ pub struct InputRt {
     pub call: Option<Arc<crate::call::CallLink>>,
     /// Where each chapter starts, as the decoder announced them.
     pub(super) chapters: Mutex<Vec<u64>>,
+    /// A running list's files in the order it plays them.
+    play_order: Mutex<Vec<String>>,
     /// What a DVD holds, read from the disc as it opens.
     titles: Mutex<Vec<crate::dvd::Title>>,
     /// When a new picture last arrived, in milliseconds on `clock_ms`.
@@ -231,6 +233,7 @@ impl InputRt {
             hardware: AtomicBool::new(false),
             call,
             chapters: Mutex::new(Vec::new()),
+            play_order: Mutex::new(Vec::new()),
             titles: Mutex::new(Vec::new()),
             last_pic_ms: AtomicU64::new(clock_ms()),
             signal_watched: AtomicBool::new(false),
@@ -362,6 +365,15 @@ impl InputRt {
     /// Whether the running decoder was asked to use the graphics card.
     pub fn hardware(&self) -> bool {
         self.hardware.load(Ordering::Relaxed)
+    }
+
+    /// A running list's files in the order it plays them, shuffled or not.
+    pub fn play_order(&self) -> Vec<String> {
+        lock(&self.play_order).clone()
+    }
+
+    pub fn set_play_order(&self, paths: Vec<String>) {
+        *lock(&self.play_order) = paths;
     }
 
     /// Where each chapter starts, as the decoder announced them.

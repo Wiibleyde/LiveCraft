@@ -275,7 +275,7 @@ impl Desk {
     }
 
     fn list(&self, short: &str) -> Result<(), String> {
-        let item = |path: &str| ListItem { path: path.into(), enabled: true };
+        let item = ListItem::new;
         let items = vec![item(short), item("C:/introuvable/absent.mp4"), item(short)];
         let kind = Kind::List { items, auto_next: true, auto_first: false, looped: false, shuffle: false };
         let (_, rt) = self.add("Liste", kind)?;

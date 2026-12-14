@@ -463,6 +463,9 @@ impl App {
                         }
                         let name = std::path::Path::new(&it.path).file_name();
                         ui.label(name.map_or(it.path.clone(), |s| s.to_string_lossy().into_owned()));
+                        if it.ms > 0 {
+                            ui.label(RichText::new(clock(it.ms)).small().color(DIM));
+                        }
                     });
                 }
                 if let Some(n) = swap {
@@ -473,12 +476,28 @@ impl App {
                 }
                 if ui.button(t!("input_settings.add_files")).clicked() {
                     for p in FileDialog::new().pick_files().unwrap_or_default() {
-                        items.push(ListItem { path: p.to_string_lossy().into_owned(), enabled: true });
+                        items.push(ListItem::new(p.to_string_lossy()));
                     }
                 }
                 if let Some(rt) = &rt {
                     let click = video_controls(ui, rt.is_playing(), rt.pos_ms(), rt.dur_ms(), 440.0);
                     self.video_click(&key, click);
+                    let lengths = crate::lists::played_lengths(items, &rt.play_order());
+                    let at = crate::lists::list_times(
+                        &lengths,
+                        rt.item() as usize,
+                        rt.pos_ms(),
+                        rt.dur_ms(),
+                        *auto_next,
+                    );
+                    let text = t!(
+                        "input_settings.list_times",
+                        pos = clock(at.pos),
+                        left = clock(at.left),
+                        total = clock(at.total)
+                    );
+                    ui.label(RichText::new(text).color(DIM))
+                        .on_hover_text(t!("input_settings.list_times_tip"));
                 }
             }
             Kind::Photos { folder, seconds } => {

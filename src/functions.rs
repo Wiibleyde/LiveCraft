@@ -162,6 +162,9 @@ named_functions! {
     LayerOff,
     LayerOn,
     LayerOnOff,
+    ListItemOff,
+    ListItemOn,
+    ListItemOnOff,
     Loop,
     LoopOff,
     LoopOn,
@@ -412,6 +415,7 @@ impl Engine {
                 self.close_input(id);
             }
             F::LayerOn | F::LayerOff | F::LayerOnOff => return self.layer_function(function, a),
+            F::ListItemOn | F::ListItemOff | F::ListItemOnOff => return self.list_item_function(function, a),
             F::VirtualSet => return self.virtual_set_function(a),
             // Milliseconds, held to what memory allows at the project's size.
             F::SetVideoDelay => {
@@ -713,6 +717,35 @@ impl Engine {
         })
     }
 
+    /// Switches a list's item on or off, by its number in the list from 1,
+    /// counting the items switched off.
+    fn list_item_function(&self, function: Function, a: &Args) -> Result<(), String> {
+        let n = a.number()? as i64;
+        let id = {
+            let mut s = self.state.lock().unwrap();
+            let id = a.target(&s)?;
+            let Some(Kind::List { items, .. }) = s.input_mut(id).map(|i| &mut i.kind) else {
+                return Err(t!("functions.not_a_list").into());
+            };
+            let item = usize::try_from(n - 1)
+                .ok()
+                .and_then(|n| items.get_mut(n))
+                .ok_or_else(|| t!("functions.no_such_item", n = n))?;
+            let enabled = match function {
+                Function::ListItemOn => true,
+                Function::ListItemOff => false,
+                _ => !item.enabled,
+            };
+            if enabled == item.enabled {
+                return Ok(());
+            }
+            item.enabled = enabled;
+            id
+        };
+        self.restart_input(id, true);
+        Ok(())
+    }
+
     /// Moves a virtual set's camera to a preset, by number from 1 or by name.
     /// A Duration replaces the set's own move time; 0 cuts straight there.
     fn virtual_set_function(&self, a: &Args) -> Result<(), String> {
@@ -787,6 +820,31 @@ mod tests {
         for wrong in ["", "Stinger9", "Transition5", "OverlayInput9", "OverlayInput1Up", "PasUneFonction"] {
             assert!(wrong.parse::<Function>().is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn list_items_are_switched_on_and_off_by_number() {
+        let mut p = Project::blank();
+        let items = ["a.mp4", "b.mp4", "c.mp4"].map(ListItem::new).to_vec();
+        let kind = Kind::List { items, auto_next: true, auto_first: false, looped: false, shuffle: false };
+        p.inputs = vec![Input::new(1, "Liste", kind), Input::new(2, "Caméra", Kind::Bars)];
+        let engine = Engine::start(p);
+        let enabled = || match &engine.state.lock().unwrap().input(1).unwrap().kind {
+            Kind::List { items, .. } => items.iter().map(|i| i.enabled).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        };
+        let at = |n: &str| Args::new().input("Liste").value(n);
+        engine.call("ListItemOff", &at("2")).unwrap();
+        assert_eq!(enabled(), [true, false, true]);
+        engine.call("ListItemOnOff", &at("1")).unwrap();
+        assert_eq!(enabled(), [false, false, true]);
+        engine.call("ListItemOn", &at("2")).unwrap();
+        engine.call("listitemonoff", &at("1")).unwrap();
+        assert_eq!(enabled(), [true, true, true]);
+        assert!(engine.call("ListItemOff", &at("4")).is_err(), "there is no fourth item");
+        assert!(engine.call("ListItemOff", &at("0")).is_err());
+        assert!(engine.call("ListItemOff", &Args::new().input("Caméra").value("1")).is_err());
+        engine.shutdown();
     }
 
     #[test]
