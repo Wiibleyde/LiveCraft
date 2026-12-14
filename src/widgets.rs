@@ -338,12 +338,59 @@ pub fn vertical_tag(ui: &mut egui::Ui, height: f32, label: &str) {
 }
 
 /// Level in five bands, green up to red; blue when the channel is muted.
-pub fn draw_meter(ui: &egui::Ui, rect: Rect, peak: f32, muted: bool) {
+/// A meter's highest level lately: held, then falling back slowly, so a short
+/// peak stays long enough to be seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PeakHold {
+    level: f32,
+    at: f64,
+}
+
+/// Where a meter's hold mark is drawn, and whether it touched 0 dBFS.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub level: f32,
+    pub clipped: bool,
+}
+
+/// Which meter a hold belongs to: Master and the buses by number, inputs by id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Meter {
+    Bus(usize),
+    Input(u64),
+}
+
+impl PeakHold {
+    const HOLD_S: f64 = 1.5;
+    /// A peak that reached 0 dBFS stays longer, as it is the one to notice.
+    const CLIPPED_HOLD_S: f64 = 4.0;
+    const FALL_DB_PER_S: f32 = 20.0;
+
+    /// Takes the latest level at `now`, in seconds, and gives the mark to draw.
+    pub fn update(&mut self, level: f32, now: f64) -> Mark {
+        if level >= self.shown(now) {
+            *self = PeakHold { level, at: now };
+        }
+        Mark { level: self.shown(now), clipped: self.level >= 1.0 }
+    }
+
+    fn shown(&self, now: f64) -> f32 {
+        let hold = if self.level >= 1.0 { Self::CLIPPED_HOLD_S } else { Self::HOLD_S };
+        let falling = (now - self.at - hold).max(0.0) as f32;
+        self.level * 10f32.powf(-Self::FALL_DB_PER_S * falling / 20.0)
+    }
+}
+
+fn meter_height(peak: f32) -> f32 {
+    let db = 20.0 * peak.max(1e-5).log10();
+    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+pub fn draw_meter(ui: &egui::Ui, rect: Rect, peak: f32, mark: Mark, muted: bool) {
     let p = ui.painter();
     p.rect_filled(rect, 1.0, Color32::from_rgb(8, 8, 10));
     let db = 20.0 * peak.max(1e-5).log10();
-    let level = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    let top = rect.bottom() - rect.height() * level;
+    let top = rect.bottom() - rect.height() * meter_height(peak);
     let color = if muted {
         Color32::from_rgb(60, 110, 220)
     } else if db > -3.0 {
@@ -356,6 +403,12 @@ pub fn draw_meter(ui: &egui::Ui, rect: Rect, peak: f32, muted: bool) {
         Color32::from_rgb(40, 190, 70)
     };
     p.rect_filled(Rect::from_min_max(pos2(rect.left(), top), rect.max), 1.0, color);
+    let held = meter_height(mark.level);
+    if held > 0.0 {
+        let y = (rect.bottom() - rect.height() * held).max(rect.top() + 1.0);
+        let color = if mark.clipped { RED } else { Color32::from_gray(225) };
+        p.hline(rect.x_range(), y, Stroke::new(2.0, color));
+    }
 }
 
 pub fn placement_editor(ui: &mut egui::Ui, p: &mut Placement) {
@@ -576,4 +629,32 @@ pub fn scope_image(f: &Frame, mode: u8) -> egui::ColorImage {
         }
     }
     egui::ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels: px }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peak_is_held_then_falls_and_a_higher_one_replaces_it() {
+        let mut hold = PeakHold::default();
+        assert_eq!(hold.update(0.5, 0.0), Mark { level: 0.5, clipped: false });
+        assert_eq!(hold.update(0.1, 1.4).level, 0.5, "held for 1.5 s");
+        let falling = hold.update(0.1, 2.0).level;
+        assert!(falling < 0.5 && falling > 0.1, "falls slowly after the hold: {falling}");
+        assert!(hold.update(0.0, 2.5).level < falling);
+        assert_eq!(hold.update(0.8, 2.6).level, 0.8, "a new higher peak replaces it");
+        assert!(hold.update(0.0, 30.0).level < 1e-5, "gone in the end");
+    }
+
+    #[test]
+    fn a_peak_at_full_scale_is_marked_and_held_longer() {
+        let mut hold = PeakHold::default();
+        assert!(hold.update(1.0, 0.0).clipped);
+        let mark = hold.update(0.2, 3.0);
+        assert_eq!(mark, Mark { level: 1.0, clipped: true }, "still held after 3 s");
+        assert!(hold.update(0.0, 5.0).level < 1.0);
+        let mut quiet = PeakHold::default();
+        assert!(!quiet.update(0.9, 0.0).clipped);
+    }
 }
