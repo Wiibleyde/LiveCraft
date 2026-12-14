@@ -228,7 +228,8 @@ impl App {
         if let (true, Some(rt)) = (input.kind.has_audio(), &rt) {
             let meter =
                 Rect::from_min_max(pic.right_top() + vec2(-6.0, 2.0), pic.right_bottom() - vec2(1.0, 2.0));
-            draw_meter(ui, meter, rt.peak(), input.audio.muted);
+            let mark = self.peak_mark(ui, Meter::Input(id), rt.peak());
+            draw_meter(ui, meter, rt.peak(), mark, input.audio.muted);
         }
         let resp = named(resp, t!("inputs.input_named", name = input.name));
         let resp = match rt.as_ref().and_then(|r| r.note()) {

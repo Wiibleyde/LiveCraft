@@ -24,6 +24,12 @@ fn fx_button(ui: &mut egui::Ui, used: bool, label: &str) -> bool {
 }
 
 impl App {
+    /// The hold mark of a meter, kept here so the sound thread never waits on the window.
+    pub(super) fn peak_mark(&mut self, ui: &egui::Ui, meter: Meter, peak: f32) -> Mark {
+        let now = ui.input(|i| i.time);
+        self.peak_holds.entry(meter).or_default().update(peak, now)
+    }
+
     pub(super) fn audio_panel(&mut self, ui: &mut egui::Ui, project: &Project) {
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
@@ -54,6 +60,7 @@ impl App {
         let mut muted = project.master_muted;
         let mut phones = project.headphones_level;
         let peak = f32::from_bits(self.engine.bus_peaks[0].load(Ordering::Relaxed));
+        let mark = self.peak_mark(ui, Meter::Bus(0), peak);
         let mut open_settings = false;
         let mut open_fx = false;
         ui.allocate_ui_with_layout(vec2(STRIP, height), egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -74,7 +81,7 @@ impl App {
                 ui.spacing_mut().slider_width = fader_h;
                 ui.add(egui::Slider::new(&mut level, 0.0..=1.2).vertical().show_value(false));
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, fader_h), Sense::hover());
-                draw_meter(ui, r, peak, muted);
+                draw_meter(ui, r, peak, mark, muted);
             });
             ui.spacing_mut().slider_width = STRIP - 18.0;
             let knob = ui.add(egui::Slider::new(&mut phones, 0.0..=1.2).show_value(false));
@@ -116,6 +123,7 @@ impl App {
         let cfg = &project.buses[b];
         let (mut level, mut muted, mut to_master) = (cfg.level, cfg.muted, cfg.send_to_master);
         let peak = f32::from_bits(self.engine.bus_peaks[b + 1].load(Ordering::Relaxed));
+        let mark = self.peak_mark(ui, Meter::Bus(b + 1), peak);
         let name = format!("Bus {}", BUS_LETTERS[b + 1]);
         let mut open_fx = false;
         ui.allocate_ui_with_layout(vec2(STRIP, height), egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -127,7 +135,7 @@ impl App {
                 ui.spacing_mut().slider_width = fader_h;
                 ui.add(egui::Slider::new(&mut level, 0.0..=1.2).vertical().show_value(false));
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, fader_h), Sense::hover());
-                draw_meter(ui, r, peak, muted);
+                draw_meter(ui, r, peak, mark, muted);
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -170,6 +178,7 @@ impl App {
         let mut solo = self.with(|s| s.solo.contains(&id));
         let was_solo = solo;
         let peak = self.engine.rt(id).map_or(0.0, |r| r.peak());
+        let mark = self.peak_mark(ui, Meter::Input(id), peak);
         let on_air = project.program == Some(id);
         let mut open = false;
         ui.allocate_ui_with_layout(vec2(STRIP, height), egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -202,7 +211,7 @@ impl App {
                 ui.spacing_mut().slider_width = fader_h;
                 ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.2).vertical().show_value(false));
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, fader_h), Sense::hover());
-                draw_meter(ui, r, peak, a.muted);
+                draw_meter(ui, r, peak, mark, a.muted);
             });
             for row in 0..2 {
                 ui.horizontal(|ui| {
