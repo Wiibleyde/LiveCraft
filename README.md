@@ -44,6 +44,9 @@ administrator rights.
 3. Alpha builds are not signed yet, so Windows SmartScreen may warn: click **More info**, then
    **Run anyway**. Checksums are in `SHA256SUMS.txt` next to the files.
 
+**[Code signing policy](CODE_SIGNING.md)**: free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
 Released builds are for Windows. Linux and macOS run from source for now (experimental, see
 [Platforms](#platforms)); packaged builds for them will follow.
 

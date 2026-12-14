@@ -127,6 +127,8 @@ jobs:
             '- `SHA256SUMS.txt`: check with `sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` in PowerShell.'
             ''
             'Built for any x86-64 processor; see docs/releasing.md.'
+            ''
+            '[Code signing policy](https://github.com/Wiibleyde/LiveCraft/blob/main/CODE_SIGNING.md): free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).'
           )
           $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
           $notes -join "`n" | Set-Content -Encoding utf8 $notesFile
