@@ -43,6 +43,117 @@ const MOST_ADJUST: f64 = 1.0;
 /// about 3100 ppm.
 const MOST_ADJUST_SMOOTH: f64 = 3.0;
 
+/// Which least of a window's levels, less what came early, the speed is learnt
+/// from. After a hold-up, its late lumps land at once and all count as early
+/// for a moment, though only the last is: the least would take that for a
+/// margin run thin. It lasts a few blocks, and the usual jitter is seen in
+/// many more.
+const EVEN_RANK: usize = 6;
+
+/// What of the sound waiting in a ring came early, in a lump, for
+/// `Drift::lumped`. What has come less what has played at our rate, just
+/// before each lump lands, is where the ring would be had the sound come as
+/// it plays; above that, sound is early. That reference is the usual of the
+/// last `EARLY_SPAN_S` seconds, not the least: a hold-up's late lumps land at
+/// once and say nothing of it. How that usual level moves, minute by minute,
+/// is the sender's speed against our clock, measured where whole blocks taken
+/// from whole lumps hide it.
+#[derive(Default)]
+pub struct Early {
+    /// What has come less what played at our rate, when the last lump came.
+    level: f64,
+    at: Option<f64>,
+    /// The level just before each lump, and when.
+    troughs: std::collections::VecDeque<(f64, f64)>,
+    /// How fast the sender's sound comes beyond our rate, in frames a second,
+    /// as measured when the last stretch ended, and which stretch that was.
+    speed: Option<f64>,
+    stretch: i64,
+    /// The reference, at the sender's speed from its usual trough, at 0 s.
+    usual: f64,
+}
+
+/// Seconds of lumps the reference is the usual of.
+const EARLY_SPAN_S: f64 = 10.0;
+/// Seconds of lumps kept to measure the sender's speed by, in stretches of
+/// `EARLY_STRETCH_S`: the usual of each, against the one before.
+const EARLY_KEEP_S: f64 = 60.0;
+const EARLY_STRETCH_S: f64 = 5.0;
+/// Pushes this close are one lump, split.
+const EARLY_SAME_LUMP_S: f64 = 0.002;
+/// Which of the troughs, lowest first, as a share: a few late ones (hold-ups)
+/// are left out, the usual jitter is kept in.
+const EARLY_RANK: f64 = 0.1;
+
+impl Early {
+    /// `frames` landed at `t` seconds.
+    pub fn push(&mut self, t: f64, frames: usize) {
+        let before = self.level_at(t);
+        if self.at.is_none_or(|at| t - at > EARLY_SAME_LUMP_S) {
+            self.troughs.push_back((t, before));
+            while self.troughs.front().is_some_and(|&(when, _)| t - when > EARLY_KEEP_S) {
+                self.troughs.pop_front();
+            }
+            let stretch = (t / EARLY_STRETCH_S).floor() as i64;
+            if stretch != self.stretch {
+                (self.stretch, self.speed) = (stretch, self.measure(stretch));
+            }
+            // A fast sender's oldest troughs are its least: each is moved on
+            // at its speed.
+            let speed = self.speed.unwrap_or(0.0);
+            let lows = self.troughs.iter().rev().take_while(|&&(when, _)| t - when <= EARLY_SPAN_S);
+            self.usual = usual(lows.map(|&(when, l)| l - speed * when).collect()).unwrap_or(0.0);
+        }
+        (self.level, self.at) = (before + frames as f64, Some(t));
+    }
+
+    fn level_at(&self, t: f64) -> f64 {
+        self.at.map_or(0.0, |at| self.level - (t - at) * AUDIO_RATE as f64)
+    }
+
+    /// Frames of what waits at `t` that came early, and how fast the sender's
+    /// sound comes beyond our rate, in frames a second, once measured.
+    pub fn ahead(&self, t: f64) -> (usize, Option<f64>) {
+        if self.troughs.is_empty() {
+            return (0, None);
+        }
+        let usual = self.usual + self.speed.unwrap_or(0.0) * t;
+        ((self.level_at(t) - usual).max(0.0) as usize, self.speed)
+    }
+
+    /// The usual trough of each whole stretch before `stretch` against the
+    /// one before it: a lost lump lowers every trough after it for good, a
+    /// step one stretch shows and the middle of them all leaves out.
+    fn measure(&self, stretch: i64) -> Option<f64> {
+        let first = self.troughs.front()?.0;
+        let mut ends = Vec::new();
+        for k in (0..stretch).rev() {
+            let from = k as f64 * EARLY_STRETCH_S;
+            if first > from {
+                break;
+            }
+            let span =
+                self.troughs.iter().filter(|&&(when, _)| when >= from && when < from + EARLY_STRETCH_S);
+            ends.extend(usual(span.map(|&(_, l)| l).collect()));
+        }
+        if ends.len() < 3 {
+            return None;
+        }
+        let mut steps: Vec<f64> = ends.windows(2).map(|w| (w[0] - w[1]) / EARLY_STRETCH_S).collect();
+        let mid = steps.len() / 2;
+        Some(*steps.select_nth_unstable_by(mid, f64::total_cmp).1)
+    }
+}
+
+/// The `EARLY_RANK` share of `lows`, lowest first.
+fn usual(mut lows: Vec<f64>) -> Option<f64> {
+    if lows.is_empty() {
+        return None;
+    }
+    let k = ((lows.len() as f64 * EARLY_RANK) as usize).min(lows.len() - 1);
+    Some(*lows.select_nth_unstable_by(k, f64::total_cmp).1)
+}
+
 /// What to take from a live input's ring for one block.
 #[derive(Debug, PartialEq)]
 pub struct Take {
@@ -63,6 +174,17 @@ pub struct Take {
 /// second behind the picture, and a slow one runs dry and clicks.
 pub struct Drift {
     low: i64,
+    /// The least that waited in this window less what had come early in a
+    /// lump (`lumped`), what the speed is learnt from: the `EVEN_RANK`th
+    /// least, lowest first.
+    evens: [i64; EVEN_RANK],
+    /// What of the input's latest lumps is not due yet, for the next block,
+    /// when it comes in lumps; and whether it does.
+    ahead: Option<i64>,
+    lumpy: bool,
+    /// The sender's speed beyond ours, measured from when its lumps land, in
+    /// frames a second, once it is.
+    measured: Option<f64>,
     seen: u32,
     held: bool,
     /// Some sound was waiting in this window.
@@ -95,6 +217,10 @@ impl Default for Drift {
     fn default() -> Self {
         Self {
             low: i64::MAX,
+            evens: [i64::MAX; EVEN_RANK],
+            ahead: None,
+            lumpy: false,
+            measured: None,
             seen: 0,
             held: false,
             heard: false,
@@ -436,12 +562,29 @@ impl Drift {
         self.take_at(queued, block, held)
     }
 
+    /// For the next block: `ahead` frames of what waits came early, in a
+    /// lump, and would not be there yet had the sound come as it plays
+    /// (`Ring::ahead`). Sound sent with each picture, as an NDI sender's, lands
+    /// a picture's worth at a time, and the sound loop takes it a block at a
+    /// time: what waits at each block then says only whether the latest lump
+    /// came before that block or after it. A sender a few dozen ppm off went
+    /// unseen for minutes, until a lump came after a block it used to beat:
+    /// the ring ran short, the next lump was cut, and the margin was rebuilt a
+    /// few hundred ppm off. Less what came early, what waits shows the margin
+    /// at any phase; `speed`, measured from when the lumps land (`Early`), is
+    /// followed as it is rather than learnt from the margin.
+    pub fn lumped(&mut self, (ahead, speed): (usize, Option<f64>)) {
+        (self.ahead, self.lumpy) = (Some(ahead as i64), true);
+        self.measured = speed;
+    }
+
     /// `take` with the clamp as it is: `take_timed` has widened it.
     fn take_at(&mut self, queued: usize, block: usize, held: bool) -> Take {
         let mut spare = queued as i64 - block as i64;
         let mut take = Take { discard: 0, frames: block, silence: 0 };
         self.speed = 1.0;
         let hurried = std::mem::take(&mut self.hurried);
+        let ahead = std::mem::take(&mut self.ahead);
         if std::mem::take(&mut self.resync) && !held {
             // The device's clock did not change: its speed is kept.
             self.restart_window(SPARE_TARGET);
@@ -458,12 +601,26 @@ impl Drift {
             spare -= skip;
         }
         self.low = self.low.min(spare);
+        // Less what came early, what waits is the level a source sending as
+        // it plays would leave, at the moment of the block. The loop takes
+        // whole blocks of it, so that reads from a block below what waits at
+        // its least to none, by where the blocks fall between the lumps: a
+        // quarter of a block is put back. Half, the average, left the ring a
+        // few ms from running short where they fall worst.
+        let even = ahead.map_or(spare, |a| spare - a + block as i64 / 4);
+        if even < self.evens[EVEN_RANK - 1] {
+            let at = self.evens.partition_point(|&e| e <= even);
+            self.evens.copy_within(at..EVEN_RANK - 1, at + 1);
+            self.evens[at] = even;
+        }
         self.held |= held;
         self.heard |= queued > 0;
         self.seen += 1;
         if self.seen == WINDOW {
             let (low, held, heard) = (self.low, self.held, self.heard);
-            (self.low, self.seen, self.held, self.heard) = (i64::MAX, 0, false, false);
+            let low_even = if self.lumpy { self.evens[EVEN_RANK - 1] } else { low };
+            (self.low, self.evens, self.seen, self.held, self.heard) =
+                (i64::MAX, [i64::MAX; EVEN_RANK], 0, false, false);
             let passing = self.beside.as_mut().and_then(|b| b.window_done(low));
             let starting = self.beside.is_some() && self.windows < START_WINDOWS;
             self.windows = if heard { (self.windows + 1).min(START_WINDOWS) } else { 0 };
@@ -484,17 +641,28 @@ impl Drift {
                 // It ran dry, at the start or after a late delivery: that gap
                 // is there already, and taking the margin with it spares the
                 // seconds a frame per block would take to build it up.
-                take.silence = (SPARE_TARGET as usize).min(block);
+                // Sound in lumps is kept where its usual least is: a whole
+                // margin on top would be trimmed back as late sound.
+                let usual = self.beside.as_ref().filter(|_| self.lumpy).map(|b| b.usual_low);
+                let rebuild = usual.map_or(SPARE_TARGET, |u| u.clamp(0, SPARE_TARGET));
+                take.silence = (rebuild as usize).min(block);
                 take.frames = block - take.silence;
                 self.restart_window(SPARE_TARGET);
             } else {
+                // Whether it ran dry or piled up is what waited; for sound in
+                // lumps, what waited less what came early. Its speed is
+                // measured as it comes, where known.
+                let low = low_even;
                 self.lows.push(low);
                 if self.lows.len() > MEMORY {
                     self.lows.remove(0);
                 }
                 let off = (self.lows.iter().min().copied().unwrap_or(low) - SPARE_TARGET) as f64;
                 let most = self.most;
-                self.rate = (self.rate + GAIN_I * off).clamp(-most, most);
+                self.rate = match self.measured {
+                    Some(speed) => (speed * block as f64 / AUDIO_RATE as f64).clamp(-most, most),
+                    None => (self.rate + GAIN_I * off).clamp(-most, most),
+                };
                 self.adjust = (self.rate + GAIN_P * off).clamp(-most, most);
             }
         }
@@ -514,7 +682,8 @@ impl Drift {
     }
 
     fn restart_window(&mut self, margin: i64) {
-        (self.low, self.seen, self.held, self.heard) = (i64::MAX, 0, false, false);
+        (self.low, self.evens, self.seen, self.held, self.heard) =
+            (i64::MAX, [i64::MAX; EVEN_RANK], 0, false, false);
         self.lows = vec![margin];
     }
 }
@@ -560,6 +729,9 @@ mod tests {
         silences: f64,
         late_s: f64,
         noticed_s: f64,
+        /// After the first half hour: the most the speed played, over 10 s,
+        /// was off the source's own, in ppm.
+        swing_ppm: f64,
     }
 
     /// A pipe that stops reading for a moment now and then, as an encoder
@@ -616,6 +788,9 @@ mod tests {
         pictures: bool,
         /// Kept in step as sound beside pictures shown as they arrive.
         beside: bool,
+        /// Its sound comes in whole lumps, a picture's worth at a time, as an
+        /// NDI or OMT sender's does, and Drift is told what came early.
+        lumps: bool,
     }
 
     impl Feed {
@@ -631,6 +806,7 @@ mod tests {
                 ring: AUDIO_RATE as u64,
                 pictures: false,
                 beside: false,
+                lumps: false,
             }
         }
 
@@ -645,8 +821,16 @@ mod tests {
                 ring,
                 pictures: true,
                 beside: true,
+                lumps: true,
                 ..Self::microphone(ppm)
             }
+        }
+
+        /// An NDI sender at 25 pictures a second on a LAN, as measured live:
+        /// the sound of each picture with it (1920 frames), a few ms of
+        /// jitter, never held up.
+        fn ndi(ppm: f64) -> Self {
+            Self { chunk: 1920, holds: false, ..Self::network_video(ppm) }
         }
 
         /// A video call guest, as the browser receiving the call hands their
@@ -679,7 +863,7 @@ mod tests {
 
         /// The same, kept as a microphone is.
         fn as_before(self) -> Self {
-            Self { beside: false, ..self }
+            Self { beside: false, lumps: false, ..self }
         }
     }
 
@@ -698,14 +882,26 @@ mod tests {
         hitch_at: u64,
         /// When the latest picture delivered was taken.
         picture: Option<i64>,
+        /// What of the lumps landed came early (`Ring::ahead`).
+        early: Early,
     }
 
     impl Source {
         fn new(feed: Feed) -> Self {
             let rate = AUDIO_RATE as f64 * (1.0 + feed.ppm * 1e-6);
             let (dice, hitch_at, runs) = (Dice(7), 60 * NS, VecDeque::new());
-            let mut source =
-                Self { feed, rate, dice, delivered: 0, runs, queued: 0, due: 0, hitch_at, picture: None };
+            let mut source = Self {
+                feed,
+                rate,
+                dice,
+                delivered: 0,
+                runs,
+                queued: 0,
+                due: 0,
+                hitch_at,
+                picture: None,
+                early: Early::default(),
+            };
             source.due = source.captured(feed.chunk) as u64;
             source
         }
@@ -713,6 +909,11 @@ mod tests {
         /// When the source took `frame`, on our clock.
         fn captured(&self, frame: u64) -> i64 {
             (frame as f64 / self.rate * NS as f64) as i64
+        }
+
+        /// What of the lumps landed is not due yet at `t`, as `Ring::ahead`.
+        fn ahead(&self, t: u64) -> (usize, Option<f64>) {
+            self.early.ahead(t as f64 / NS as f64)
         }
 
         /// Everything that has landed by `t`, in order.
@@ -732,6 +933,7 @@ mod tests {
                 if hitch && feed.losses {
                     self.delivered += feed.chunk;
                 } else {
+                    self.early.push(self.due as f64 / NS as f64, feed.chunk as usize);
                     self.give(feed.chunk);
                 }
                 self.picture = Some(self.captured(self.delivered));
@@ -801,6 +1003,8 @@ mod tests {
         let (mut gaps, mut cuts, mut silences) = (0u64, 0u64, 0u64);
         let mut offsets: Vec<f32> = Vec::new();
         let (mut was_short, mut was_cut) = (false, false);
+        let (mut speed_sum, mut speed_blocks, mut swing, mut stalled, mut quiet_from) =
+            (0f64, 0u64, 0f64, false, 0u64);
 
         while sound_at.min(picture_at) < end {
             if sound_at <= picture_at {
@@ -808,6 +1012,9 @@ mod tests {
                 source.deliver_until(t);
                 if hurried {
                     drift.hurry();
+                }
+                if feed.lumps {
+                    drift.lumped(source.ahead(t));
                 }
                 let take = drift.take(source.queued as usize, BLOCK, false);
                 let short = take.frames as u64 > source.queued.saturating_sub(take.discard as u64);
@@ -819,7 +1026,23 @@ mod tests {
                     cuts += (cut && !was_cut) as u64;
                     silences += (take.silence > 0) as u64;
                 }
+                // A step (cut, silence) is a 10 s cycle off by its own length;
+                // a cycle the sound loop stalled or caught up in says nothing.
+                // Nor the minutes after, while the margin is rebuilt.
+                if hurried || resynced {
+                    quiet_from = t + 180 * NS;
+                }
+                stalled |= t < quiet_from;
                 (was_short, was_cut, resynced) = (short, cut, false);
+                let took = take.discard as f64 + take.frames as f64 - take.silence as f64;
+                speed_sum += took / BLOCK as f64 - 1.0;
+                speed_blocks += 1;
+                if speed_blocks == 500 {
+                    if t >= settled && !stalled {
+                        swing = swing.max((speed_sum / 500.0 * 1e6 - feed.ppm).abs());
+                    }
+                    (speed_sum, speed_blocks, stalled) = (0.0, 0, false);
+                }
                 let first = source.take(&take);
 
                 let mut done = t + 200_000;
@@ -900,6 +1123,7 @@ mod tests {
             silences: per_hour(silences),
             late_s: blocks_s(offsets.iter().filter(|&&o| o > usual + 50.0).count()),
             noticed_s: blocks_s(offsets.iter().filter(|&&o| o > 125.0).count()),
+            swing_ppm: swing,
         }
     }
 
@@ -967,6 +1191,71 @@ mod tests {
                 assert!(r.noticed_s < 10.0 && r.silences < 10.0, "{what}");
             }
         }
+    }
+
+    /// What came early is what waits above where the ring usually is just
+    /// before a lump: a whole lump as it lands, none just before the next, a
+    /// lump split into pushes counted once, and a hold-up's late lumps not
+    /// taken for early once they have landed.
+    #[test]
+    fn what_came_early_is_measured_from_where_the_ring_usually_is_before_a_lump() {
+        let mut e = Early::default();
+        let lump = |n: u32| n as f64 * 0.04;
+        for n in 0..250 {
+            e.push(lump(n), 960);
+            e.push(lump(n) + 0.0005, 960);
+        }
+        let last = lump(249) + 0.0005;
+        assert!((1880..=1900).contains(&e.ahead(last).0), "{}", e.ahead(last).0);
+        assert!((920..=940).contains(&e.ahead(last + 0.02).0), "{}", e.ahead(last + 0.02).0);
+        assert!(e.ahead(last + 0.0399).0 < 20, "{}", e.ahead(last + 0.0399).0);
+        // Held up 80 ms: the next two lumps and this one land at once.
+        let t = lump(252);
+        e.push(t, 1920 * 3);
+        assert!(e.ahead(t).0 <= 1920, "a hold-up's burst counted as early: {}", e.ahead(t).0);
+        assert_eq!(Early::default().ahead(1.0).0, 0);
+    }
+
+    /// The sender's speed, from when its lumps land: 50 ppm fast is 2.4
+    /// frames a second, through 4 ms of jitter, a lump lost for good and a
+    /// hold-up. Not before three stretches have been seen.
+    #[test]
+    fn a_senders_speed_is_measured_from_when_its_lumps_land() {
+        let mut e = Early::default();
+        let mut dice = Dice(3);
+        let period = 0.04 / (1.0 + 50e-6);
+        for n in 0..1500u32 {
+            let late = dice.below(4000) as f64 * 1e-6 + if n == 900 { 0.08 } else { 0.0 };
+            let t = n as f64 * period + late;
+            if n != 600 {
+                e.push(t, 1920);
+            }
+            if n == 300 {
+                assert_eq!(e.ahead(t).1, None, "measured after 12 s");
+            }
+        }
+        let speed = e.ahead(60.0).1.expect("measured after a minute");
+        assert!((speed - 2.4).abs() < 0.5, "{speed} frames a second, not 2.4");
+    }
+
+    /// An NDI sender a few dozen ppm off our clock, as real ones are, its
+    /// sound in a lump per picture. Taking whole blocks from whole lumps, what
+    /// waits at each block says only whether the last lump came before it or
+    /// after, so the sender's speed went unseen for minutes, until a lump came
+    /// after a block it used to beat: then the ring ran short, the next lump
+    /// was cut, and the margin was rebuilt about 500 ppm off for ~12 s. Live
+    /// that came back again and again: a slide, then a 10 ms snap. Its speed
+    /// is now measured from when its lumps land (`Early`), and followed.
+    #[test]
+    fn ndi_a_few_dozen_ppm_off_is_followed_without_steps() {
+        let mut bad = Vec::new();
+        for ppm in [-60.0, -50.0, -20.0, 20.0, 50.0] {
+            let r = simulate(2, Feed::ndi(ppm));
+            if r.swing_ppm > 100.0 || r.cuts + r.silences > 0.0 {
+                bad.push((ppm, r.swing_ppm.round(), r.cuts, r.silences));
+            }
+        }
+        assert!(bad.is_empty(), "(ppm, swing ppm, cuts/h, silences/h): {bad:?}");
     }
 
     /// The same hold-ups on our clock: each costs the silence it played and

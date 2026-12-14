@@ -139,6 +139,9 @@ struct Strip {
     /// Its pictures are shown as they arrive, and its sound is kept with
     /// them through hold-ups (`Drift::beside_pictures`).
     beside: bool,
+    /// Its sound comes a picture's worth at a time, as an NDI or OMT sender
+    /// sends it, and Drift is told what came early (`Drift::lumped`).
+    lumps: bool,
     /// A stream fetched as fast as its sound is taken, which can run ahead
     /// and wait for room.
     may_wait: bool,
@@ -179,6 +182,7 @@ impl Engine {
                 always_on: is_always_on(&i.kind),
                 live: is_live(&i.kind),
                 beside: beside_pictures(&i.kind),
+                lumps: matches!(&i.kind, Kind::Ndi { .. } | Kind::Omt { .. }),
                 may_wait: matches!(&i.kind, Kind::Network { url, .. } if may_run_ahead(url)),
                 call: match i.kind {
                     Kind::VideoCall { return_sound, .. } => Some(return_sound),
@@ -310,6 +314,10 @@ impl Engine {
                                 }
                                 if hurried {
                                     drift.hurry();
+                                }
+                                // Sound sent with each picture lands in lumps.
+                                if strip.lumps {
+                                    drift.lumped(ring.ahead());
                                 }
                                 let take = drift.take(ring.queued(), FRAMES, held(ring, strip.may_wait));
                                 ring.discard(take.discard);
