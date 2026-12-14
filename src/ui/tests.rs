@@ -2060,3 +2060,39 @@ fn an_unreadable_session_that_cannot_be_set_aside_is_not_saved_over() {
     end(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn title_presets_are_renamed_moved_and_deleted() {
+    let mut p = small_project();
+    let names = ["Un", "Deux", "Trois", "Quatre"];
+    if let Some(Kind::Title { presets, .. }) = p.inputs.iter_mut().find(|i| i.id == 11).map(|i| &mut i.kind) {
+        *presets = names.iter().map(|n| TitlePreset { name: n.to_string(), ..Default::default() }).collect();
+    }
+    let mut h = desk(p);
+    h.state_mut().editing = Some(11);
+    h.state_mut().edit_tab = 0;
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, App>| match &project(h).inputs.iter().find(|i| i.id == 11).unwrap().kind
+    {
+        Kind::Title { presets, .. } => presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+    let field = h.get_by_label("Nom du préréglage 2");
+    field.focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Nom du préréglage 2").type_text("Deuxième");
+    h.run_steps(3);
+    assert_eq!(shown(&h), ["Un", "Deuxième", "Trois", "Quatre"]);
+    click(&mut h, "Descendre Un");
+    assert_eq!(shown(&h), ["Deuxième", "Un", "Trois", "Quatre"]);
+    click(&mut h, "Monter Quatre");
+    assert_eq!(shown(&h), ["Deuxième", "Un", "Quatre", "Trois"]);
+    click(&mut h, "Retirer Trois");
+    assert_eq!(shown(&h), ["Deuxième", "Un", "Quatre"]);
+    click(&mut h, "Choisir Deuxième");
+    click(&mut h, "Choisir Quatre");
+    click(&mut h, "Retirer les 2 choisis");
+    assert_eq!(shown(&h), ["Un"]);
+    end(h);
+}
