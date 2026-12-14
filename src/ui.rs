@@ -7,6 +7,7 @@ mod audio_panel;
 mod bars;
 mod input_settings;
 mod inputs;
+mod installing;
 mod plugin_chain;
 mod settings;
 mod switcher;
@@ -259,6 +260,8 @@ pub struct App {
     open_in_browser: fn(&str),
     /// Asks for the newest release; the tests never reach the network.
     update_fetch: fn(&str) -> Result<Option<crate::update::Release>, String>,
+    /// Installing a newer version from here.
+    installer: installing::Installer,
     /// Whether ffmpeg is asked what it can do: a real run, or a look at the About tab.
     asks_ffmpeg: bool,
     /// Requests from later starts, while this is the first window open.
@@ -513,6 +516,7 @@ impl App {
     ) -> Self {
         let (mut imported, mut import_report, mut current_file, mut failed) = (None, None, None, None);
         let mut backed_up = false;
+        let opens_project = project_file.is_some();
         if let Some(path) = project_file {
             let read = if path.to_lowercase().ends_with(".vmix") {
                 crate::vmix_import::load(&path).map(|(p, r)| {
@@ -537,6 +541,8 @@ impl App {
             }
         }
         let mut app = Self::assemble(cc, saved, shot_path, open, imported, import_report, remote);
+        // A double-clicked project is what the person wants now, not an update.
+        app.installer.at_start &= !opens_project;
         app.current_file = current_file;
         // Built once the language is set: the file is named, the reason given, and
         // the desk shows the last session, which the notice says.
@@ -700,6 +706,10 @@ impl App {
             update_checking: updates::Checking::Idle,
             open_in_browser: if remote { crate::platform::open_in_browser } else { |_| {} },
             update_fetch: if remote { crate::update::fetch } else { |_| Ok(None) },
+            installer: installing::Installer::new(
+                if remote { installing::Hooks::real() } else { installing::Hooks::none() },
+                remote,
+            ),
             asks_ffmpeg,
             first: None,
             second: None,
@@ -1042,6 +1052,8 @@ impl eframe::App for App {
         self.screen_windows(&ctx, &project);
         self.run_pending_restart();
         self.follow_update_check();
+        self.follow_install(&ctx);
+        self.installer_window(&ctx);
         self.autosave(&project);
         if secret::take_dropped() {
             self.say(t!("secret.not_saved"));

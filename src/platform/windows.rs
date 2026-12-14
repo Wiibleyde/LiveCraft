@@ -58,7 +58,10 @@ fn kill_on_close_job() -> Option<HANDLE> {
             return None;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // Breaking away takes a flag no child gets by accident: only
+        // `start_apart` asks for it.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
@@ -83,6 +86,21 @@ pub fn tie_children_to_this_process() {
             }
         }
     });
+}
+
+/// Starts a program that must outlive this one, such as an installer that
+/// replaces it: out of the job that otherwise ends every child with LiveCraft.
+pub fn start_apart(program: &std::path::Path, args: &[String]) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .map(drop)
 }
 
 /// A browser runs as dozens of processes. A Windows job holds them together,
@@ -821,6 +839,36 @@ pub mod registry {
         unsafe {
             RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr());
             RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr());
+        }
+    }
+
+    /// A text value of the current user's key, if there is one.
+    pub fn get(key: &str, name: &str) -> Option<String> {
+        let (key, name) = (wide(key), wide(name));
+        let mut size = 0u32;
+        // SAFETY: the names are NUL-terminated; the first call only asks the
+        // size, the second writes at most `size` bytes into a buffer that large.
+        unsafe {
+            let ask = |buf: *mut u16, size: &mut u32| {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buf.cast(),
+                    size,
+                )
+            };
+            if ask(std::ptr::null_mut(), &mut size) != 0 {
+                return None;
+            }
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+            if ask(buf.as_mut_ptr(), &mut size) != 0 {
+                return None;
+            }
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(&buf[..end]))
         }
     }
 }

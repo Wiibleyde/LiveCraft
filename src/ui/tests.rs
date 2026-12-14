@@ -1793,6 +1793,144 @@ fn an_older_session_checks_for_updates() {
     assert_eq!(saved.updates.checked_at, None);
 }
 
+/// A desk that found 99.0.0 and can install it, with stand-ins for the
+/// download (always checked) and for starting the installer.
+fn installing_desk(launch: fn(&std::path::Path) -> Result<(), String>) -> Harness<'static, App> {
+    let mut h = desk(small_project());
+    let hooks = installing::Hooks {
+        able: || Ok("CN=LiveCraft test".into()),
+        download: |v, _| Ok(std::path::PathBuf::from(format!("setup-{v}.exe"))),
+        check_again: |v| Ok(std::path::PathBuf::from(format!("kept-{v}.exe"))),
+        launch,
+        forget_older: |_| {},
+    };
+    h.state_mut().installer = installing::Installer::new(hooks, false);
+    let u = &mut h.state_mut().saved.updates;
+    u.found = Some("99.0.0".into());
+    u.checked_by = crate::update::CURRENT.into();
+    settle(&mut h, "it knows it can install", |h| h.state().can_install());
+    h.run_steps(3);
+    h
+}
+
+/// Install now: downloaded and checked, then the installer starts and LiveCraft closes.
+#[test]
+fn a_newer_release_installs_now() {
+    static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut h = installing_desk(|p| {
+        LAUNCHED.lock().unwrap().push(p.display().to_string());
+        Ok(())
+    });
+    click(&mut h, "Installer…");
+    h.get_by_label_contains("LiveCraft 99.0.0 est disponible ; vous utilisez la version");
+    click(&mut h, "Installer maintenant");
+    settle(&mut h, "the installer starts", |_| !LAUNCHED.lock().unwrap().is_empty());
+    assert_eq!(*LAUNCHED.lock().unwrap(), ["setup-99.0.0.exe"]);
+    assert_eq!(h.state().saved.updates.pending, None);
+    end(h);
+}
+
+/// At next start: kept in the session, then checked again and installed by the next real start.
+#[test]
+fn a_newer_release_installs_at_next_start() {
+    static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut h = installing_desk(|p| {
+        LAUNCHED.lock().unwrap().push(p.display().to_string());
+        Ok(())
+    });
+    click(&mut h, "Installer…");
+    click(&mut h, "Au prochain démarrage");
+    settle(&mut h, "kept for the next start", |h| h.state().saved.updates.pending.is_some());
+    assert_eq!(h.state().saved.updates.pending.as_deref(), Some("99.0.0"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Installer maintenant").is_none(), "the window closed");
+    assert!(LAUNCHED.lock().unwrap().is_empty(), "nothing installs yet");
+
+    // The next start, as a real one would begin.
+    let hooks = h.state().installer.hooks;
+    h.state_mut().installer = installing::Installer::new(hooks, true);
+    settle(&mut h, "the kept installer starts", |_| !LAUNCHED.lock().unwrap().is_empty());
+    assert_eq!(*LAUNCHED.lock().unwrap(), ["kept-99.0.0.exe"]);
+    assert_eq!(h.state().saved.updates.pending, None);
+    end(h);
+}
+
+/// Installing closes LiveCraft, so not while something goes out of it.
+#[test]
+fn nothing_installs_while_an_output_runs() {
+    static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut h = installing_desk(|p| {
+        LAUNCHED.lock().unwrap().push(p.display().to_string());
+        Ok(())
+    });
+    h.state_mut().windows_on[2] = true;
+    click(&mut h, "Installer…");
+    h.get_by_label_contains("Arrêtez d'abord l'enregistrement");
+    click(&mut h, "Installer maintenant");
+    h.run_steps(10);
+    assert!(
+        matches!(h.state().installer.state, installing::Installing::Idle),
+        "the disabled button did nothing"
+    );
+
+    // Downloaded meanwhile (asked for at next start, say): still waits.
+    h.state_mut().installer.state =
+        installing::Installing::Ready { version: "99.0.0".into(), path: "setup-99.0.0.exe".into() };
+    h.run_steps(3);
+    click(&mut h, "Installer maintenant");
+    h.run_steps(10);
+    assert!(LAUNCHED.lock().unwrap().is_empty());
+    h.state_mut().windows_on[2] = false;
+    h.run_steps(3);
+    click(&mut h, "Installer maintenant");
+    settle(&mut h, "installs once the output stops", |_| !LAUNCHED.lock().unwrap().is_empty());
+    end(h);
+}
+
+/// Not this version: the notice goes away for it, nothing is downloaded.
+#[test]
+fn a_skipped_version_is_not_offered_again() {
+    let mut h = installing_desk(|_| Err("never".into()));
+    click(&mut h, "Installer…");
+    click(&mut h, "Pas cette version");
+    assert_eq!(h.state().saved.updates.dismissed, "99.0.0");
+    assert!(h.query_by_label("LiveCraft 99.0.0 est disponible").is_none());
+    assert!(matches!(h.state().installer.state, installing::Installing::Idle));
+    end(h);
+}
+
+/// A download that fails its checks says why, and offers the page instead.
+#[test]
+fn a_refused_download_says_why() {
+    let mut h = installing_desk(|_| Err("never".into()));
+    h.state_mut().installer.hooks.download = |_, _| Err(t!("install.unsigned").into());
+    click(&mut h, "Installer…");
+    click(&mut h, "Installer maintenant");
+    let said = "L'installation n'a pas pu se faire : cette version a été publiée sans signature : installez-la depuis sa page";
+    settle(&mut h, "the failure is shown", |h| h.query_by_label(said).is_some());
+    h.get_by_label("Ouvrir la page de cette version");
+    click(&mut h, "Fermer");
+    assert!(h.query_by_label(said).is_none());
+    end(h);
+}
+
+/// A copy that cannot replace itself (portable, unsigned, a test) only offers the page.
+#[test]
+fn a_copy_that_cannot_install_only_offers_the_page() {
+    let mut h = desk(small_project());
+    let u = &mut h.state_mut().saved.updates;
+    u.found = Some("99.0.0".into());
+    u.checked_by = crate::update::CURRENT.into();
+    settle(&mut h, "it knows it cannot install", |h| h.state().installer.able().is_some());
+    h.run_steps(3);
+    h.get_by_label("LiveCraft 99.0.0 est disponible");
+    assert!(h.query_by_label("Installer…").is_none());
+    click(&mut h, "Réglages");
+    click(&mut h, "À propos");
+    h.get_by_label("Installation depuis LiveCraft indisponible : test");
+    end(h);
+}
+
 /// For what sits low in a scrolled window: a click lands where it is shown.
 fn click_shown(h: &mut Harness<'static, App>, label: &str) {
     h.get_by_label(label).scroll_to_me();

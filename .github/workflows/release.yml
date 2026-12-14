@@ -116,7 +116,8 @@ jobs:
             } else {
               '> [!WARNING]'
               '> **Unsigned build.** No signing certificate was configured, so Windows SmartScreen will warn before'
-              '> running these files. Check them against `SHA256SUMS.txt` before trusting them.'
+              '> running these files. Check them against `SHA256SUMS.txt` before trusting them. LiveCraft does not'
+              '> install an unsigned version by itself: install it from this page.'
             }
             ''
             '**FFmpeg is not included.** LiveCraft needs it on your `PATH` or next to `livecraft.exe`, for example'
