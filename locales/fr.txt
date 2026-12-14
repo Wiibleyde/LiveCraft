@@ -109,6 +109,7 @@ inputs.input_named = Entrée {name}
 inputs.strip_tip = Clic : aperçu · Clic droit : déplier
 inputs.card_tip = Clic : aperçu · Double-clic : réglages · Clic droit sur le titre : replier
 inputs.no_signal = Aucun signal {secs} s
+inputs.list_left = -{left} / {total}
 inputs.close_named = Fermer {name}
 inputs.close_tip = Fermer l'entrée
 inputs.locked_close = Verrouillé : ouvrez le cadenas pour fermer une entrée
@@ -263,6 +264,8 @@ input_settings.always_first = Toujours le premier
 input_settings.looped = Boucle
 input_settings.shuffle = Aléatoire
 input_settings.move_up = Monter
+input_settings.list_times = Liste : {pos} / {total}, reste {left}
+input_settings.list_times_tip = Avec Suivant automatique, tous les éléments cochés ; sinon l'élément en cours seulement
 input_settings.remove = Retirer
 input_settings.add_files = Ajouter des fichiers…
 input_settings.seconds_per_photo = secondes par photo (0 : à la main)
@@ -1022,6 +1025,8 @@ set.cam_medium = Plan moyen
 set.cam_close = Gros plan
 set.cam_screen = Écran
 functions.not_a_set = Cette entrée n'est pas un plateau virtuel
+functions.not_a_list = Cette entrée n'est pas une liste
+functions.no_such_item = La liste n'a pas d'élément {n}
 functions.camera_not_found = Caméra introuvable : {name}
 
 # src/dvd.rs

@@ -762,7 +762,7 @@ fn soak(dir: &str, length: Duration) -> Result<String, String> {
         mark_out,
         rate: 1.0,
     };
-    let item = |path: &str| ListItem { path: path.into(), enabled: true };
+    let item = ListItem::new;
     let page = "data:text/html,<body style='margin:0;font:72px sans-serif;color:white'><div id=a \
         style='width:100vw;height:100vh'></div><script>let n=0;setInterval(()=>{a.style.background=\
         'rgb(40,'+(n++%25200+40)+',90)';a.textContent=new Date().toLocaleTimeString()},33)</script>";

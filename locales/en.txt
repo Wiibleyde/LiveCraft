@@ -109,6 +109,7 @@ inputs.input_named = Input {name}
 inputs.strip_tip = Click: preview · Right-click: unfold
 inputs.card_tip = Click: preview · Double-click: settings · Right-click title: fold
 inputs.no_signal = No signal {secs} s
+inputs.list_left = -{left} / {total}
 inputs.close_named = Close {name}
 inputs.close_tip = Close input
 inputs.locked_close = Locked: open the padlock to close an input
@@ -263,6 +264,8 @@ input_settings.always_first = Always the first
 input_settings.looped = Loop
 input_settings.shuffle = Shuffle
 input_settings.move_up = Move up
+input_settings.list_times = List: {pos} / {total}, {left} left
+input_settings.list_times_tip = With Auto next, every item switched on; otherwise the playing item only
 input_settings.remove = Remove
 input_settings.add_files = Add files…
 input_settings.seconds_per_photo = seconds per photo (0: manual)
@@ -1022,6 +1025,8 @@ set.cam_medium = Medium shot
 set.cam_close = Close-up
 set.cam_screen = Wall screen
 functions.not_a_set = This input is not a virtual set
+functions.not_a_list = This input is not a list
+functions.no_such_item = The list has no item {n}
 functions.camera_not_found = Camera not found: {name}
 
 # src/dvd.rs

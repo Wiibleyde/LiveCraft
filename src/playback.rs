@@ -589,6 +589,7 @@ pub fn run_list(
     }
     let count = items.len();
     rt.set_items(count as u64);
+    rt.set_play_order(items.iter().map(|i| i.path.clone()).collect());
     let mut index = (rt.item() as usize).min(count - 1);
     let mut start = rt.pos_ms();
     let mut failures = 0;
@@ -950,7 +951,7 @@ mod tests {
 
     #[test]
     fn shuffle_keeps_every_item() {
-        let mut v: Vec<ListItem> = (0..20).map(|i| ListItem { path: i.to_string(), enabled: true }).collect();
+        let mut v: Vec<ListItem> = (0..20).map(|i| ListItem::new(i.to_string())).collect();
         shuffle_items(&mut v);
         let mut names: Vec<usize> = v.iter().map(|i| i.path.parse().unwrap()).collect();
         names.sort();

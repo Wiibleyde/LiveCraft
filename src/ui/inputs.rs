@@ -230,6 +230,18 @@ impl App {
                 Rect::from_min_max(pic.right_top() + vec2(-6.0, 2.0), pic.right_bottom() - vec2(1.0, 2.0));
             draw_meter(ui, meter, rt.peak(), input.audio.muted);
         }
+        if let Some(at) = rt.as_ref().and_then(|rt| crate::lists::times_of(&input.kind, rt)) {
+            let text = t!("inputs.list_left", left = clock(at.left), total = clock(at.total));
+            let galley = p.layout_no_wrap(text, egui::FontId::proportional(10.0), Color32::WHITE);
+            // Bottom right, clear of a status on the left and of the meter.
+            let at = pic.right_bottom() - vec2(10.0, 3.0) - galley.size();
+            p.rect_filled(
+                Rect::from_min_size(at, galley.size()).expand(2.0),
+                2.0,
+                Color32::from_black_alpha(170),
+            );
+            p.galley(at, galley, Color32::WHITE);
+        }
         let resp = named(resp, t!("inputs.input_named", name = input.name));
         let resp = match rt.as_ref().and_then(|r| r.note()) {
             Some(note) => resp.on_hover_text(format!("{}\n{note}", t!("inputs.card_tip"))),
@@ -642,10 +654,8 @@ impl App {
             }
             if ui.button(t!("inputs.add_video_list")).clicked() {
                 let picked = FileDialog::new().pick_files().unwrap_or_default();
-                let items: Vec<ListItem> = picked
-                    .iter()
-                    .map(|p| ListItem { path: p.to_string_lossy().into_owned(), enabled: true })
-                    .collect();
+                let items: Vec<ListItem> =
+                    picked.iter().map(|p| ListItem::new(p.to_string_lossy())).collect();
                 if !items.is_empty() {
                     let kind = Kind::List {
                         items,

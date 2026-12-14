@@ -33,6 +33,7 @@ mod gpu;
 mod hwenc;
 mod instance;
 // The live check drives Windows-only parts: a virtual camera, VB-CABLE and the registry.
+mod lists;
 #[cfg(windows)]
 mod livecheck;
 mod mixer;

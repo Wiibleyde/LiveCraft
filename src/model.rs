@@ -33,6 +33,15 @@ pub struct TitlePreset {
 pub struct ListItem {
     pub path: String,
     pub enabled: bool,
+    /// Its length, read once beside the show (`lists.rs`); 0 until then.
+    #[serde(default)]
+    pub ms: u64,
+}
+
+impl ListItem {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into(), enabled: true, ms: 0 }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

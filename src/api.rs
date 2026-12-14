@@ -270,10 +270,18 @@ impl Engine {
             // Seconds without a new picture on an input that should be
             // moving; the last picture stays on screen meanwhile.
             let stalled = rt.as_ref().and_then(|r| r.no_signal_secs());
+            // A list's place in the whole list, beside the playing item's own.
+            let list =
+                rt.as_ref().and_then(|r| crate::lists::times_of(&i.kind, r)).map_or(String::new(), |t| {
+                    format!(
+                        " listPosition=\"{}\" listRemaining=\"{}\" listDuration=\"{}\"",
+                        t.pos, t.left, t.total
+                    )
+                });
             x.push_str(&format!(
                 "<input key=\"{}\" number=\"{}\" type=\"{}\" title=\"{title}\" state=\"{state}\" \
                  position=\"{pos}\" duration=\"{dur}\" muted=\"{}\" loop=\"{}\" selectedIndex=\"{index}\" \
-                 signal=\"{}\" stalled=\"{}\">{title}",
+                 signal=\"{}\" stalled=\"{}\"{list}>{title}",
                 i.key_id(),
                 n + 1,
                 i.kind.api_type(),
@@ -805,6 +813,26 @@ mod tests {
             outputs_xml(&[("recording", 3), ("streaming", 0)]),
             "<outputs><output type=\"recording\" dropped=\"3\"/><output type=\"streaming\" dropped=\"0\"/></outputs>"
         );
+    }
+
+    /// A list says where it stands in the whole list, every item switched on
+    /// counted; other inputs say nothing of it.
+    #[test]
+    fn a_list_gives_its_whole_length_in_the_state() {
+        let mut p = Project::blank();
+        let item = |path: &str, ms, enabled| ListItem { path: path.into(), enabled, ms };
+        let items = vec![
+            item("absent-a.mp4", 60_000, true),
+            item("absent-b.mp4", 30_000, false),
+            item("absent-c.mp4", 90_000, true),
+        ];
+        let kind = Kind::List { items, auto_next: true, auto_first: false, looped: false, shuffle: false };
+        p.inputs = vec![Input::new(1, "Liste", kind), Input::new(2, "Barres", Kind::Bars)];
+        let engine = Engine::start(p);
+        let x = engine.xml_state();
+        assert!(x.contains(r#"listDuration="150000""#), "{x}");
+        assert_eq!(x.matches("listDuration").count(), 1, "{x}");
+        engine.shutdown();
     }
 
     #[test]
