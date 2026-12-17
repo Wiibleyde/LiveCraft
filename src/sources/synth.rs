@@ -208,6 +208,15 @@ impl Viewer {
     /// Shows item `first` (kept inside the list), then each item moved to,
     /// through `show`, until the input stops.
     pub(crate) fn run(&self, rt: &InputRt, first: usize, mut show: impl FnMut(usize)) {
+        self.run_each(rt, first, |index, moved| {
+            if moved {
+                show(index);
+            }
+        });
+    }
+
+    /// `run`, with `each` told at every look whether the item shown moved.
+    pub(crate) fn run_each(&self, rt: &InputRt, first: usize, mut each: impl FnMut(usize, bool)) {
         if self.count == 0 {
             return;
         }
@@ -224,11 +233,12 @@ impl Viewer {
                 index = (index + 1) % self.count;
                 since = Instant::now();
             }
-            if shown != Some(index) {
+            let moved = shown != Some(index);
+            if moved {
                 shown = Some(index);
                 rt.set_item(index as u64);
-                show(index);
             }
+            each(index, moved);
             thread::sleep(self.tick);
         }
     }

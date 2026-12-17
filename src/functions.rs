@@ -651,7 +651,8 @@ impl Engine {
                     Some(Kind::PowerPoint { .. })
                 );
                 let to = if slides { at.clamp(0, count - 1) } else { (at + count) % count };
-                rt.control(Transport::Select(to as u64));
+                let chosen = rt.chosen_next().filter(|_| slides && step > 0);
+                rt.control(Transport::Select(chosen.unwrap_or(to as u64)));
             }
             _ => {
                 {
