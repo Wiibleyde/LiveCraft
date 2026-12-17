@@ -635,10 +635,8 @@ impl App {
         }
     }
 
-    /// A source picked from those seen on the network, or typed in full for
-    /// one that is not on yet.
-    /// The slide on air beside the one going next, which any slide can be
-    /// chosen as before it is sent.
+    /// The slide on air beside the one going next, which any other slide can
+    /// be chosen as before it is sent.
     fn next_slide_editor(&mut self, ui: &mut egui::Ui, id: u64, rt: &crate::sources::InputRt, number: &str) {
         let ctx = ui.ctx().clone();
         let on_air = self.thumb(&ctx, id);
@@ -667,8 +665,10 @@ impl App {
         ui.label(t!("slides.choose_next"));
         let chosen = rt.chosen_next();
         ui.horizontal_wrapped(|ui| {
+            let on_air = rt.item();
             for n in 0..count {
-                let r = ui.selectable_label(chosen == Some(n), format!("{}", n + 1));
+                let label = egui::Button::selectable(chosen == Some(n), format!("{}", n + 1));
+                let r = ui.add_enabled(n != on_air, label);
                 if named(r, t!("slides.choose_next_n", n = n + 1)).clicked() {
                     rt.choose_next((chosen != Some(n)).then_some(n));
                 }
@@ -681,6 +681,8 @@ impl App {
         }
     }
 
+    /// A source picked from those seen on the network, or typed in full for
+    /// one that is not on yet.
     fn net_source_editor(&mut self, ui: &mut egui::Ui, net: Net, source: &mut String) {
         self.look_for_net_sources();
         let found = self.net_found(net);

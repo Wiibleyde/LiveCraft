@@ -383,8 +383,10 @@ impl InputRt {
     }
 
     pub(crate) fn set_next_picture(&self, f: Option<Frame>) {
-        let mut next = lock(&self.next_picture);
-        *next = (next.0 + 1, f.map(Arc::new));
+        // Counted across inputs: a restarted one must not reuse a number the
+        // window already drew for the one it replaced.
+        static CHANGES: AtomicU64 = AtomicU64::new(1);
+        *lock(&self.next_picture) = (CHANGES.fetch_add(1, Ordering::Relaxed), f.map(Arc::new));
     }
 
     /// How many times playback or a countdown has reached its end.

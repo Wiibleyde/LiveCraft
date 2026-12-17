@@ -405,9 +405,9 @@ fn show(rt: &InputRt, dir: &Path, count: usize, w: usize, h: usize) {
                 }
                 Err(e) => rt.set_status(t!("slides.slide_unreadable", error = e)),
             }
-            if rt.chosen_next() == Some(index as u64) {
-                rt.choose_next(None);
-            }
+        }
+        if rt.chosen_next() == Some(index as u64) {
+            rt.choose_next(None);
         }
         let next = rt.next_item();
         if next_shown != Some(next) {

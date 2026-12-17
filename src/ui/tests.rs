@@ -1619,6 +1619,8 @@ fn a_presentation_shows_the_next_slide_and_sends_the_one_chosen() {
     assert!(h.query_by_label("Diapositive à l'antenne").is_some());
     assert!(h.query_by_label("Diapositive à suivre").is_some(), "the settings show the next slide");
 
+    click(&mut h, "Suivante : diapositive 1");
+    assert_eq!(rt.chosen_next(), None, "the slide on air cannot be the next one");
     click(&mut h, "Suivante : diapositive 4");
     assert_eq!(rt.chosen_next(), Some(3));
     until(&mut h, "la 4 à suivre", 5, &|| up_next(3));

@@ -651,7 +651,6 @@ impl Engine {
                     Some(Kind::PowerPoint { .. })
                 );
                 let to = if slides { at.clamp(0, count - 1) } else { (at + count) % count };
-                // The slide chosen to go next is the one the next click sends.
                 let chosen = rt.chosen_next().filter(|_| slides && step > 0);
                 rt.control(Transport::Select(chosen.unwrap_or(to as u64)));
             }
