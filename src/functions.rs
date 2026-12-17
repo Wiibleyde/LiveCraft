@@ -195,6 +195,8 @@ named_functions! {
     SelectIndex,
     SetAlpha,
     SetBalance,
+    SetClockMessage,
+    SetClockType,
     SetCountdown,
     SetFader,
     SetGain,
@@ -319,6 +321,25 @@ impl Engine {
         a.target(&self.state.lock().unwrap())
     }
 
+    /// The type of the production clock a Production Clock input shows.
+    fn set_clock_type(&self, a: &Args) -> Result<(), String> {
+        let value = a.value.as_deref().unwrap_or_default();
+        let kind = crate::production_clock::type_named(value)
+            .ok_or_else(|| t!("functions.unknown_clock_type", value = value).to_string())?;
+        let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
+        let Some(Kind::ProductionClock { clock }) = s.input(id).map(|i| i.kind.clone()) else {
+            return Err(t!("functions.not_a_production_clock").into());
+        };
+        let c = s.project.clocks.get_mut(clock).ok_or(t!("functions.not_a_production_clock"))?;
+        c.kind = kind;
+        // At minutes a running show clock would look frozen, as in the Clocks window.
+        if kind == ClockType::Show && c.precision == 0 {
+            c.precision = 1;
+        }
+        Ok(())
+    }
+
     fn with_input(&self, a: &Args, f: impl FnOnce(&mut Input)) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
         let id = a.target(&s)?;
@@ -388,6 +409,12 @@ impl Engine {
                 return self.countdown_function(function.named().unwrap_or_default(), a);
             }
             F::SetText => return self.set_text(a),
+            // Without a value, the message is cleared.
+            F::SetClockMessage => {
+                let message = a.value.as_deref().unwrap_or_default().trim().to_string();
+                self.state.lock().unwrap().clock_message = message;
+            }
+            F::SetClockType => return self.set_clock_type(a),
             F::SetInputName => {
                 let v = a.value.clone().unwrap_or_default();
                 self.with_input(a, |i| i.name = v)?;
@@ -845,6 +872,54 @@ mod tests {
         assert!(engine.call("ListItemOff", &at("4")).is_err(), "there is no fourth item");
         assert!(engine.call("ListItemOff", &at("0")).is_err());
         assert!(engine.call("ListItemOff", &Args::new().input("Caméra").value("1")).is_err());
+        engine.shutdown();
+    }
+
+    /// The presenter's message is set and cleared by function, and the
+    /// Production Clock input's picture changes with it; the clock's type is
+    /// set by function too, and the XML state carries both.
+    #[test]
+    fn the_presenter_message_and_the_clock_type_are_set_by_function() {
+        let mut p = Project::blank();
+        (p.out_w, p.out_h) = (320, 180);
+        p.inputs = vec![
+            Input::new(1, "Horloge", Kind::ProductionClock { clock: 0 }),
+            Input::new(2, "Caméra", Kind::Bars),
+        ];
+        let engine = Engine::start(p);
+        let rt = engine.rt(1).unwrap();
+        let under_the_clock = || {
+            rt.latest().map(|f| {
+                let (w, rows) = (f.w, f.h * 66 / 100..f.h * 84 / 100);
+                rows.flat_map(|y| (0..w).map(move |x| (y * w + x) * 4)).filter(|&i| f.data[i] > 100).count()
+            })
+        };
+        let until = |what: &str, ok: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        until("the clock is drawn", &|| under_the_clock().is_some());
+        assert_eq!(under_the_clock(), Some(0), "no message yet");
+
+        engine.call("SetClockMessage", &Args::new().value("Wrap up")).unwrap();
+        until("the message is drawn", &|| under_the_clock().is_some_and(|n| n > 50));
+        assert!(engine.xml_state().contains("<clocks message=\"Wrap up\">"));
+
+        engine.call("setclocktype", &Args::new().input("Horloge").value("show")).unwrap();
+        assert_eq!(engine.state.lock().unwrap().project.clocks[0].kind, ClockType::Show);
+        assert!(engine.xml_state().contains("<clock number=\"1\" type=\"Show\">"));
+        assert!(
+            engine.call("SetClockType", &Args::new().input("Caméra").value("Show")).is_err(),
+            "not a clock"
+        );
+        assert!(engine.call("SetClockType", &Args::new().input("Horloge").value("Sablier")).is_err());
+
+        engine.call("SetClockMessage", &Args::new()).unwrap();
+        until("the message is cleared", &|| under_the_clock() == Some(0));
+        assert!(engine.xml_state().contains("<clocks message=\"\">"));
         engine.shutdown();
     }
 

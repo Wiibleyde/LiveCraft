@@ -84,6 +84,7 @@ Closing the program waits for that, and for every file still being finished. Str
 | `script_lines.rs` | Line scripts (`API.Function(...)`, `Sleep`, loops); a failed call is reported and ends the script |
 | `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash; the stop and sleep both script languages share |
 | `datasource.rs` | Titles linked to a CSV or text file, each file read once a second |
+| `production_clock.rs` | What the two production clocks show, for the desk, the XML state and the Production Clock input, drawn with the message for the presenter |
 | `ptz.rs` | PTZ camera control over VISCA |
 | `delay.rs` | Video Delay: the pictures and sound kept to show an input again later; the mixer and the sound loop feed it |
 | `functions.rs`, `api.rs` | Named functions, read once by name into `Function` from one table, with the arguments every caller reads the same way (`Args::from_pairs`); HTTP and TCP remote control, also https for guests |

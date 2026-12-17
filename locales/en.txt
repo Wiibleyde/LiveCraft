@@ -658,6 +658,12 @@ tools.rgb = RGB
 tools.luma = Luma
 tools.parade = Parade
 tools.vectorscope = Vectorscope
+tools.presenter_message = Message for the presenter
+tools.presenter_message_field = Message text
+tools.presenter_message_hint = 2 minutes, wrap up…
+tools.presenter_send = Send message
+tools.presenter_clear = Clear message
+tools.presenter_shown = Shown: {message}
 
 # src/ui/audio_panel.rs
 audio_panel.outputs = OUTPUTS
@@ -998,6 +1004,9 @@ input_settings.net_source = Source
 input_settings.net_exact_name = Exact name
 input_settings.net_searching = Looking for sources…
 input_settings.net_none_yet = No {name} source found yet
+input_settings.production_clock_n = Show production clock {n}
+input_settings.production_clock_open = Clocks and message…
+input_settings.production_clock_tip = The clock's type and the message for the presenter are set in the Production clocks window.
 settings.net_title = NDI and OMT outputs: the program with the Master sound
 settings.net_name = Name
 settings.net_connections = {net} "{name}": {count} connection(s)
@@ -1116,6 +1125,7 @@ settings.rate_part = 1/{n} of the project rate ({fps} fps)
 
 # src/delay.rs, src/ui/input_settings.rs (Video Delay)
 model.kind.video_delay = Video delay
+model.kind.production_clock = Production clock
 inputs.add_video_delay = Video delay
 inputs.add_video_delay_tip = Shows another input again a little later, with its sound
 inputs.video_delay_name = Video delay
@@ -1128,7 +1138,10 @@ input_settings.delay.sound = The sound is the delayed input's own, after its set
 functions.not_a_delay = This input is not a video delay
 functions.delay_loops = This delay would show itself: choose another input
 functions.edit_loops = Change refused: video delay “{name}” would show itself
+functions.unknown_clock_type = Unknown clock type: {value} (Clock, Event, Recording, Streaming, TimeRemaining or Show)
+functions.not_a_production_clock = This input is not a production clock
 inputs.undo_unlinked = Left without a source, as it would have shown itself: {names}
+inputs.production_clock = Production clock
 
 # src/ui/updates.rs
 update.available = LiveCraft {version} is available

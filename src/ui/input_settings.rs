@@ -198,6 +198,18 @@ impl App {
                     ui.color_edit_button_srgb(color);
                 });
             }
+            Kind::ProductionClock { clock } => {
+                ui.horizontal(|ui| {
+                    for n in 0..project.clocks.len() {
+                        let r = ui.selectable_value(clock, n, t!("tools.clock_n", n = n + 1));
+                        named(r, t!("input_settings.production_clock_n", n = n + 1));
+                    }
+                });
+                if ui.button(t!("input_settings.production_clock_open")).clicked() {
+                    self.clocks_open = true;
+                }
+                ui.label(RichText::new(t!("input_settings.production_clock_tip")).small().color(DIM));
+            }
             Kind::Title {
                 text,
                 sub,

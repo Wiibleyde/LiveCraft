@@ -129,6 +129,8 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
         }
         // These are built by the mixer, which sees all the inputs.
         Kind::Scene | Kind::Mix { .. } | Kind::VirtualSet { .. } | Kind::VideoDelay { .. } => {}
+        // Drawn by the engine, which reads the clocks (`production_clock.rs`).
+        Kind::ProductionClock { .. } => {}
         Kind::Tone => {
             if let Some(ring) = &rt.audio {
                 run_tone(&rt, ring);

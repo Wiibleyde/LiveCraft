@@ -191,6 +191,8 @@ pub struct App {
     overlay_pick: usize,
     categories_open: bool,
     clocks_open: bool,
+    /// The message for the presenter as typed, before it is sent.
+    clock_message_draft: String,
     stats_open: bool,
     help_open: bool,
     multi_open: bool,
@@ -646,6 +648,7 @@ impl App {
             overlay_pick: 0,
             categories_open: false,
             clocks_open: open == "clocks",
+            clock_message_draft: String::new(),
             stats_open: open == "stats",
             help_open: false,
             multi_open: false,

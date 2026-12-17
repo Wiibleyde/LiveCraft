@@ -208,6 +208,34 @@ fn a_production_clock_can_show_the_show_and_its_buttons_start_pause_and_reset_it
     end(h);
 }
 
+/// Added from the menu, a production clock opens its settings, where the
+/// clock it shows is picked; the message typed in the Clocks window reaches
+/// the desk, and is cleared from there.
+#[test]
+fn a_production_clock_is_added_from_the_menu_and_the_clocks_window_sends_the_message() {
+    let mut h = desk(small_project());
+    click(&mut h, "Ajouter une entrée");
+    click(&mut h, "Couleur et mires");
+    click(&mut h, "Horloge de production");
+    let id = project(&h).inputs.iter().find(|i| matches!(i.kind, Kind::ProductionClock { .. })).map(|i| i.id);
+    let id = id.expect("the menu adds a production clock");
+    assert_eq!(h.state().editing, Some(id), "its settings open at once");
+    click(&mut h, "Afficher l'horloge de production 2");
+    let kind = project(&h).inputs.iter().find(|i| i.id == id).unwrap().kind.clone();
+    assert_eq!(kind, Kind::ProductionClock { clock: 1 });
+    click(&mut h, "Horloges et message…");
+    h.get_by_label("Texte du message").focus();
+    h.run_steps(2);
+    h.get_by_label("Texte du message").type_text("2 minutes");
+    h.run_steps(2);
+    click(&mut h, "Envoyer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "2 minutes");
+    assert!(h.query_by_label_contains("Affiché : 2 minutes").is_some(), "the window says what is shown");
+    click(&mut h, "Effacer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "");
+    end(h);
+}
+
 #[test]
 fn loading_a_project_does_not_reset_a_running_show_clock() {
     let h = desk(small_project());

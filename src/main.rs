@@ -56,6 +56,7 @@ mod playout;
 mod playout_tests;
 mod playtest;
 mod plugins;
+mod production_clock;
 mod ptz;
 mod replay;
 mod script_lines;
