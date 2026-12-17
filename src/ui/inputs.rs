@@ -912,6 +912,13 @@ impl App {
                     self.add_input(t!("inputs.clock"), Kind::Clock);
                     ui.close();
                 }
+                if ui.button(t!("inputs.production_clock")).clicked() {
+                    let id =
+                        self.add_input(t!("inputs.production_clock"), Kind::ProductionClock { clock: 0 });
+                    self.editing = Some(id);
+                    self.edit_tab = 0;
+                    ui.close();
+                }
                 if ui.button(t!("inputs.test_tone")).clicked() {
                     let id = self.add_input(t!("inputs.test_tone"), Kind::Tone);
                     self.with(|s| {

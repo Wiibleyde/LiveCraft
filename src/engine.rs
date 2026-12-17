@@ -174,6 +174,7 @@ impl Engine {
             Self::data_loop,
             Self::plugin_loop,
             Self::list_length_loop,
+            Self::production_clock_loop,
         ];
         for job in jobs {
             let e = engine.clone();
@@ -336,13 +337,14 @@ impl Engine {
             let (version, padlock) = (s.version, s.padlock);
             let (ftb, ftb_level) = (s.ftb, s.ftb_level);
             // Opening a project mid-show must not reset the show clock.
-            let clock = s.clock;
+            let (clock, message) = (s.clock, std::mem::take(&mut s.clock_message));
             *s = State::new(project, Instant::now());
             s.version = version + 1;
             s.padlock = padlock;
             s.ftb = ftb;
             s.ftb_level = ftb_level;
             s.clock = clock;
+            s.clock_message = message;
             s.note_project_on_air();
         }
         *self.program.lock().unwrap() = Arc::new(Frame::solid(w, h, [0, 0, 0]));

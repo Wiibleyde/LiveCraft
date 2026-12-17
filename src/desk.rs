@@ -124,6 +124,9 @@ impl ShowClock {
 pub struct State {
     pub project: Project,
     pub clock: ShowClock,
+    /// The line the Production Clock inputs show the presenter under the
+    /// clock. Like the show clock, it lasts for the session only.
+    pub clock_message: String,
     pub trans: Option<Trans>,
     /// Hand-held transition position, 0..1, while the T-bar is off its rest.
     pub tbar: f32,
@@ -156,6 +159,7 @@ impl State {
         Self {
             project,
             clock: ShowClock::default(),
+            clock_message: String::new(),
             trans: None,
             tbar: 0.0,
             overlay_shown: shown,

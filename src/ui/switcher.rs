@@ -170,7 +170,7 @@ impl App {
         }
         let half = rect.height() / 2.0;
         for (n, cfg) in project.clocks.iter().enumerate() {
-            let (text, tint) = self.clock_text(cfg, project);
+            let (text, tint) = self.clock_text(cfg);
             let r = Rect::from_min_size(rect.min + vec2(0.0, n as f32 * half), vec2(rect.width(), half));
             let (bg, fg) =
                 if cfg.inverted { (Color32::WHITE, Color32::BLACK) } else { (Color32::BLACK, tint) };
@@ -187,98 +187,9 @@ impl App {
         ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
     }
 
-    fn clock_text(&self, c: &ClockCfg, project: &Project) -> (String, Color32) {
-        let white = Color32::WHITE;
-        let span = |secs: f64| format_span(secs, c.precision);
-        match c.kind {
-            ClockType::Clock => {
-                let now = chrono::Local::now() + chrono::Duration::hours(c.hour_offset as i64);
-                let f = match (c.precision, c.am_pm) {
-                    (0, false) => "%H:%M",
-                    (0, true) => "%I:%M %p",
-                    (_, false) => "%H:%M:%S",
-                    (_, true) => "%I:%M:%S %p",
-                };
-                (now.format(f).to_string(), white)
-            }
-            ClockType::Recording => {
-                let t = *self.engine.record_started.lock().unwrap();
-                (span(t.map_or(0.0, |t| t.elapsed().as_secs_f64())), white)
-            }
-            ClockType::Streaming => {
-                let t = *self.engine.stream_started.lock().unwrap();
-                (span(t.map_or(0.0, |t| t.elapsed().as_secs_f64())), white)
-            }
-            ClockType::TimeRemaining => {
-                let video = project
-                    .program
-                    .filter(|id| project.inputs.iter().any(|i| i.id == *id && i.kind.has_timeline()));
-                let left = video.and_then(|id| self.engine.rt(id)).map_or(0.0, |rt| {
-                    let dur = rt.dur_ms() as f64;
-                    let pos = rt.pos_ms() as f64;
-                    (dur - pos).max(0.0) / 1000.0
-                });
-                (format!("{left:04.1}"), white)
-            }
-            ClockType::Show => (span(self.with(|s| s.clock.elapsed(Instant::now())).as_secs_f64()), white),
-            ClockType::Event => event_clock(c),
-        }
-    }
-}
-
-pub(super) fn format_span(secs: f64, precision: u8) -> String {
-    let s = secs as u64;
-    match precision {
-        0 => format!("{:02}:{:02}", s / 3600, s / 60 % 60),
-        1 => format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
-        _ => format!("{:02}:{:04.1}", s / 60, secs % 60.0),
-    }
-}
-
-/// An event from 22:00 to 01:00 ends the next day: the end moves a day on,
-/// and the small hours count as part of the evening before.
-fn across_midnight(now: i64, start: Option<i64>, end: Option<i64>) -> (i64, Option<i64>) {
-    const DAY: i64 = 86_400;
-    let (Some(st), Some(en)) = (start, end) else { return (now, end) };
-    if en > st {
-        return (now, end);
-    }
-    let en = en + DAY;
-    (if now < st && now + DAY < en { now + DAY } else { now }, Some(en))
-}
-
-/// Amber before the start, green during, red once it has run over.
-fn event_clock(c: &ClockCfg) -> (String, Color32) {
-    use chrono::Timelike;
-    let now = chrono::Local::now();
-    let now_s = now.num_seconds_from_midnight() as i64;
-    let parse = |t: &str| {
-        let (h, m) = t.trim().split_once(':')?;
-        Some(h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60)
-    };
-    let (start, end) = (parse(&c.start), parse(&c.end));
-    let span = |v: i64| format_span(v.max(0) as f64, c.precision.min(1));
-    let (now_s, end) = across_midnight(now_s, start, end);
-    match (start, end) {
-        (Some(st), _) if now_s < st => (span(st - now_s), Color32::from_rgb(255, 190, 40)),
-        (Some(_), Some(en)) if now_s < en => (span(en - now_s), Color32::from_rgb(70, 220, 90)),
-        (Some(_), Some(en)) => (span(now_s - en), Color32::from_rgb(240, 60, 60)),
-        (Some(st), None) => (span(now_s - st), Color32::from_rgb(70, 220, 90)),
-        _ => ("--:--".to_string(), Color32::GRAY),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_event_can_run_past_midnight() {
-        const H: i64 = 3600;
-        let (start, end) = (Some(22 * H), Some(H));
-        assert_eq!(across_midnight(21 * H, start, end), (21 * H, Some(25 * H)), "before it starts");
-        assert_eq!(across_midnight(23 * H, start, end), (23 * H, Some(25 * H)), "evening");
-        assert_eq!(across_midnight(H / 2, start, end), (24 * H + H / 2, Some(25 * H)), "small hours");
-        assert_eq!(across_midnight(10 * H, Some(9 * H), Some(11 * H)), (10 * H, Some(11 * H)), "same day");
+    fn clock_text(&self, c: &ClockCfg) -> (String, Color32) {
+        let r = self.with(|s| self.engine.clock_readings(s, Instant::now()));
+        let (text, [r, g, b]) = crate::production_clock::text_of(c, &r);
+        (text, Color32::from_rgb(r, g, b))
     }
 }

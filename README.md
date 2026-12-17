@@ -81,7 +81,7 @@ settings.
 presentations, DVDs (a drive, a `VIDEO_TS` folder or an `.iso`, with titles and chapters), cameras and
 microphones, screen capture, system audio, network streams (SRT, RTMP, RTSP, TS), NDI and OMT sources, web
 pages, video calls from a guest's browser with the program sent back, solid colours, test cards, clocks,
-and titles with presets, tickers, countdowns and a simple designer. Interlaced cameras, streams and files
+a production clock for the presenter with a message from the operator, and titles with presets, tickers, countdowns and a simple designer. Interlaced cameras, streams and files
 are deinterlaced, by themselves or on demand.
 
 **Virtual sets.** Keyed presenters stand in a decor, behind a desk, and a virtual camera glides

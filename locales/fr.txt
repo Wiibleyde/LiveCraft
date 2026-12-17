@@ -658,6 +658,12 @@ tools.rgb = RVB
 tools.luma = Luminance
 tools.parade = Parade
 tools.vectorscope = Vectorscope
+tools.presenter_message = Message pour le présentateur
+tools.presenter_message_field = Texte du message
+tools.presenter_message_hint = 2 minutes, on conclut…
+tools.presenter_send = Envoyer le message
+tools.presenter_clear = Effacer le message
+tools.presenter_shown = Affiché : {message}
 
 # src/ui/audio_panel.rs
 audio_panel.outputs = SORTIES
@@ -998,6 +1004,9 @@ input_settings.net_source = Source
 input_settings.net_exact_name = Nom exact
 input_settings.net_searching = Recherche des sources…
 input_settings.net_none_yet = Aucune source {name} trouvée pour l'instant
+input_settings.production_clock_n = Afficher l'horloge de production {n}
+input_settings.production_clock_open = Horloges et message…
+input_settings.production_clock_tip = Le type d'horloge et le message pour le présentateur se règlent dans la fenêtre Horloges de production.
 settings.net_title = Sorties NDI et OMT : le programme avec le son Général
 settings.net_name = Nom
 settings.net_connections = {net} « {name} » : {count} connexion(s)
@@ -1108,6 +1117,7 @@ settings.rate_part = 1/{n} de la cadence du projet ({fps} i/s)
 
 # src/delay.rs, src/ui/input_settings.rs (Video Delay)
 model.kind.video_delay = Retard vidéo
+model.kind.production_clock = Horloge de production
 inputs.add_video_delay = Retard vidéo
 inputs.add_video_delay_tip = Montre une autre entrée un peu plus tard, avec son son
 inputs.video_delay_name = Retard vidéo
@@ -1120,7 +1130,10 @@ input_settings.delay.sound = Le son est celui de l'entrée retardée, après ses
 functions.not_a_delay = Cette entrée n'est pas un retard vidéo
 functions.delay_loops = Ce retard se montrerait lui-même : choisissez une autre entrée
 functions.edit_loops = Changement refusé : le retard vidéo « {name} » se montrerait lui-même
+functions.unknown_clock_type = Type d'horloge inconnu : {value} (Clock, Event, Recording, Streaming, TimeRemaining ou Show)
+functions.not_a_production_clock = Cette entrée n'est pas une horloge de production
 inputs.undo_unlinked = Laissé sans source, car il se serait montré lui-même : {names}
+inputs.production_clock = Horloge de production
 
 # src/ui/updates.rs
 update.available = LiveCraft {version} est disponible

@@ -49,6 +49,13 @@ pub enum Kind {
     Bars,
     Motion,
     Clock,
+    /// One of the two production clocks drawn large, with the operator's
+    /// message for the presenter under it.
+    ProductionClock {
+        /// Which production clock, from 0.
+        #[serde(default)]
+        clock: usize,
+    },
     Tone,
     Solid {
         color: [u8; 3],
@@ -376,6 +383,7 @@ impl Kind {
             Kind::Bars => t!("model.kind.bars"),
             Kind::Motion => t!("model.kind.motion"),
             Kind::Clock => t!("model.kind.clock"),
+            Kind::ProductionClock { .. } => t!("model.kind.production_clock"),
             Kind::Tone => t!("model.kind.tone"),
             Kind::Solid { .. } => t!("model.kind.solid"),
             Kind::Image { .. } => t!("model.kind.image"),
@@ -410,7 +418,7 @@ impl Kind {
     pub fn api_type(&self) -> &'static str {
         match self {
             Kind::Bars | Kind::Solid { .. } | Kind::Scene | Kind::Motion => "Colour",
-            Kind::Clock => "Xaml",
+            Kind::Clock | Kind::ProductionClock { .. } => "Xaml",
             Kind::Tone | Kind::Microphone { .. } | Kind::SystemAudio => "AudioInput",
             Kind::Image { .. } => "Image",
             Kind::Video { .. } => "Video",
