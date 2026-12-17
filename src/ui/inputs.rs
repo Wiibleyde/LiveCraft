@@ -206,6 +206,30 @@ impl App {
                 );
             }
         }
+        if matches!(input.kind, Kind::PowerPoint { .. })
+            && let Some((t, aspect)) = self.next_slide(ctx, id)
+        {
+            let w = (pic.width() * 0.34).min(pic.height() * 0.5 * aspect);
+            let size = vec2(w, w / aspect);
+            let inset = Rect::from_min_size(pic.right_bottom() - size - vec2(3.0, 3.0), size);
+            let p = ui.painter();
+            p.rect_filled(inset.expand(1.0), 0.0, Color32::from_gray(220));
+            p.image(t, inset, full_uv(), Color32::WHITE);
+            let tag = p.layout_no_wrap(
+                t!("slides.up_next").into(),
+                egui::FontId::proportional(9.0),
+                Color32::WHITE,
+            );
+            let at = inset.left_top() + vec2(2.0, 2.0);
+            p.rect_filled(
+                Rect::from_min_size(at, tag.size()).expand(1.0),
+                1.0,
+                Color32::from_black_alpha(180),
+            );
+            p.galley(at, tag, Color32::WHITE);
+            let r = ui.interact(inset, ui.scope_id().with(("suivante", id)), Sense::hover());
+            named(r, t!("slides.up_next_named", name = input.name));
+        }
         if let Some(msg) = rt.as_ref().and_then(|r| r.status()) {
             let shown: String = msg.chars().take(38).collect();
             let at = pic.left_bottom() + vec2(4.0, -8.0);
@@ -285,6 +309,7 @@ impl App {
         if x.on_hover_text(t!("inputs.close_tip")).clicked() && !self.padlocked(bars::Guarded::CloseInput) {
             self.engine.close_input(id);
             self.thumbs.remove(&id);
+            self.next_slides.remove(&id);
             if self.editing == Some(id) {
                 self.editing = None;
             }

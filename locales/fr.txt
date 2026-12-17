@@ -1037,6 +1037,14 @@ slides.next_named = Diapositive suivante {name}
 slides.change = Changer de présentation…
 slides.position = Diapositive {at} sur {count}
 slides.converted_by = Diapositives converties par PowerPoint, sinon par LibreOffice
+slides.up_next = À suivre
+slides.up_next_named = À suivre {name}
+slides.on_air = À l'antenne
+slides.on_air_picture = Diapositive à l'antenne
+slides.up_next_picture = Diapositive à suivre
+slides.choose_next = Choisir la diapositive suivante :
+slides.choose_next_n = Suivante : diapositive {n}
+slides.send_next = Envoyer la suivante
 
 # src/sets.rs, src/ui/virtual_set.rs (virtual sets)
 model.kind.virtual_set = Plateau virtuel

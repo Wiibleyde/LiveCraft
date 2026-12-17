@@ -1037,6 +1037,14 @@ slides.next_named = Next slide {name}
 slides.change = Change presentation…
 slides.position = Slide {at} of {count}
 slides.converted_by = Slides are converted by PowerPoint, otherwise by LibreOffice
+slides.up_next = Up next
+slides.up_next_named = Up next {name}
+slides.on_air = On air
+slides.on_air_picture = Slide on air
+slides.up_next_picture = Slide up next
+slides.choose_next = Choose the next slide:
+slides.choose_next_n = Next: slide {n}
+slides.send_next = Send the next slide
 
 # src/sets.rs, src/ui/virtual_set.rs (virtual sets)
 model.kind.virtual_set = Virtual set
