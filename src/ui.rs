@@ -173,6 +173,8 @@ pub struct App {
     preview_seen: u64,
     route_seen: u64,
     thumbs: HashMap<u64, (egui::TextureHandle, u64, f32)>,
+    /// A presentation's slide going on air next, as `thumbs`.
+    next_slides: HashMap<u64, (egui::TextureHandle, u64, f32)>,
     peak_holds: HashMap<Meter, PeakHold>,
     editing: Option<u64>,
     edit_tab: usize,
@@ -619,6 +621,7 @@ impl App {
             preview_seen: 0,
             route_seen: 0,
             thumbs: HashMap::new(),
+            next_slides: HashMap::new(),
             peak_holds: HashMap::new(),
             editing,
             edit_tab,
@@ -844,6 +847,31 @@ impl App {
             }
         }
         self.thumbs.get(&id).map(|(t, _, a)| (t.id(), *a))
+    }
+
+    /// The picture of a presentation's slide going on air next, and its shape.
+    fn next_slide(&mut self, ctx: &egui::Context, id: u64) -> Option<(egui::TextureId, f32)> {
+        let (stamp, f) = self.engine.rt(id)?.next_picture();
+        let Some(f) = f else {
+            self.next_slides.remove(&id);
+            return None;
+        };
+        if self.next_slides.get(&id).is_none_or(|(_, s, _)| *s != stamp) {
+            let img = egui::ColorImage::from_rgba_premultiplied([f.w, f.h], &f.data);
+            let aspect = f.w as f32 / f.h.max(1) as f32;
+            let opts = egui::TextureOptions::LINEAR;
+            match self.next_slides.get_mut(&id) {
+                Some((tex, s, a)) => {
+                    tex.set(img, opts);
+                    (*s, *a) = (stamp, aspect);
+                }
+                None => {
+                    let tex = ctx.load_texture(format!("suivante{id}"), img, opts);
+                    self.next_slides.insert(id, (tex, stamp, aspect));
+                }
+            }
+        }
+        self.next_slides.get(&id).map(|(t, _, a)| (t.id(), *a))
     }
 
     fn keyboard(&mut self, ctx: &egui::Context, project: &Project) {

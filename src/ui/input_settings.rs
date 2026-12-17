@@ -528,6 +528,7 @@ impl App {
                             ui.label(t!("slides.position", at = at, count = count));
                         }
                     });
+                    self.next_slide_editor(ui, id, rt, &number);
                     // The card has room for the start of it only.
                     if let Some(msg) = rt.status() {
                         ui.label(RichText::new(msg).color(ORANGE));
@@ -636,6 +637,50 @@ impl App {
 
     /// A source picked from those seen on the network, or typed in full for
     /// one that is not on yet.
+    /// The slide on air beside the one going next, which any slide can be
+    /// chosen as before it is sent.
+    fn next_slide_editor(&mut self, ui: &mut egui::Ui, id: u64, rt: &crate::sources::InputRt, number: &str) {
+        let ctx = ui.ctx().clone();
+        let on_air = self.thumb(&ctx, id);
+        let next = self.next_slide(&ctx, id);
+        let size = vec2(200.0, 112.5);
+        ui.horizontal(|ui| {
+            for (picture, caption, name) in [
+                (on_air, t!("slides.on_air"), t!("slides.on_air_picture")),
+                (next, t!("slides.up_next"), t!("slides.up_next_picture")),
+            ] {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(caption).small().color(DIM));
+                    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                    if let Some((t, aspect)) = picture {
+                        ui.painter().image(t, fit(rect, aspect), full_uv(), Color32::WHITE);
+                    }
+                    named(r, name);
+                });
+            }
+        });
+        let count = rt.items();
+        if count == 0 {
+            return;
+        }
+        ui.label(t!("slides.choose_next"));
+        let chosen = rt.chosen_next();
+        ui.horizontal_wrapped(|ui| {
+            for n in 0..count {
+                let r = ui.selectable_label(chosen == Some(n), format!("{}", n + 1));
+                if named(r, t!("slides.choose_next_n", n = n + 1)).clicked() {
+                    rt.choose_next((chosen != Some(n)).then_some(n));
+                }
+            }
+        });
+        let ready = rt.next_item().is_some();
+        let send = ui.add_enabled(ready, egui::Button::new(t!("slides.send_next")));
+        if send.clicked() {
+            self.call("NextPicture", &Args::new().input(number));
+        }
+    }
+
     fn net_source_editor(&mut self, ui: &mut egui::Ui, net: Net, source: &mut String) {
         self.look_for_net_sources();
         let found = self.net_found(net);

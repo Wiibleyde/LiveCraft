@@ -393,16 +393,37 @@ fn prepare(
 fn show(rt: &InputRt, dir: &Path, count: usize, w: usize, h: usize) {
     // Past the end means the last slide, as a clicker held too long.
     let viewer = Viewer { count, past_end: PastEnd::Clamp, every: None, tick: Duration::from_millis(20) };
-    viewer.run(rt, rt.item() as usize, |index| {
-        match titles::load_image(&slide_file(dir, index + 1).to_string_lossy(), w, h) {
-            Ok(f) => {
-                rt.publish(f);
-                rt.clear_status();
+    let small = NEXT_WIDTH.min(w) as f32 / w as f32;
+    let (next_w, next_h) = (((w as f32 * small) as usize).max(1), ((h as f32 * small) as usize).max(1));
+    let mut next_shown = None;
+    viewer.run_each(rt, rt.item() as usize, |index, moved| {
+        if moved {
+            match titles::load_image(&slide_file(dir, index + 1).to_string_lossy(), w, h) {
+                Ok(f) => {
+                    rt.publish(f);
+                    rt.clear_status();
+                }
+                Err(e) => rt.set_status(t!("slides.slide_unreadable", error = e)),
             }
-            Err(e) => rt.set_status(t!("slides.slide_unreadable", error = e)),
+            if rt.chosen_next() == Some(index as u64) {
+                rt.choose_next(None);
+            }
+        }
+        let next = rt.next_item();
+        if next_shown != Some(next) {
+            next_shown = Some(next);
+            let picture = next.and_then(|n| {
+                titles::load_image(&slide_file(dir, n as usize + 1).to_string_lossy(), next_w, next_h).ok()
+            });
+            rt.set_next_picture(picture);
         }
     });
+    rt.set_next_picture(None);
 }
+
+/// The widest the slide going on air next is made, for the card and the
+/// settings, which show it small.
+const NEXT_WIDTH: usize = 384;
 
 /// Builds a small presentation by hand: one blank slide per colour, the
 /// background filled with it. Tests use it to see which slide is on screen.

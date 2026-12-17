@@ -78,7 +78,7 @@ settings.
 ## Features
 
 **Inputs.** Video files, image sequences, photo folders, lists, images, audio files, PowerPoint
-presentations, DVDs (a drive, a `VIDEO_TS` folder or an `.iso`, with titles and chapters), cameras and
+presentations (the next slide shown before it goes on air, any slide can be cued), DVDs (a drive, a `VIDEO_TS` folder or an `.iso`, with titles and chapters), cameras and
 microphones, screen capture, system audio, network streams (SRT, RTMP, RTSP, TS), NDI and OMT sources, web
 pages, video calls from a guest's browser with the program sent back, solid colours, test cards, clocks,
 and titles with presets, tickers, countdowns and a simple designer. Interlaced cameras, streams and files

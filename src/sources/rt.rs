@@ -119,6 +119,10 @@ pub struct InputRt {
     pub(super) select: AtomicI64,
     pub(super) item: AtomicU64,
     pub(super) items: AtomicU64,
+    /// The slide chosen to go on air next, -1 when none: see `next_item`.
+    chosen_next: AtomicI64,
+    /// What goes on air next, small, and how many times it changed.
+    next_picture: Mutex<(u64, Option<Arc<Frame>>)>,
     /// On air, in preview or going to an output. A source nobody is watching
     /// only has its card to feed, and can do far less.
     showing: AtomicBool,
@@ -221,6 +225,8 @@ impl InputRt {
             select: AtomicI64::new(-1),
             item: AtomicU64::new(0),
             items: AtomicU64::new(0),
+            chosen_next: AtomicI64::new(-1),
+            next_picture: Mutex::new((0, None)),
             showing: AtomicBool::new(true),
             end_ms: AtomicU64::new(0),
             completions: AtomicU64::new(0),
@@ -350,6 +356,35 @@ impl InputRt {
     /// How many items it has, 0 until known.
     pub fn items(&self) -> u64 {
         self.items.load(Ordering::Relaxed)
+    }
+
+    /// The item chosen to go on air next, if one was.
+    pub fn chosen_next(&self) -> Option<u64> {
+        u64::try_from(self.chosen_next.load(Ordering::Relaxed)).ok()
+    }
+
+    /// Chooses the item that goes on air next, or none to follow the order.
+    pub fn choose_next(&self, n: Option<u64>) {
+        let n = n.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
+        self.chosen_next.store(n, Ordering::Relaxed);
+    }
+
+    /// What goes on air next: the item chosen, otherwise the one after the
+    /// item shown. None past the last one, or before the items are known.
+    pub fn next_item(&self) -> Option<u64> {
+        let count = self.items();
+        let next = self.chosen_next().unwrap_or(self.item() + 1);
+        (next < count).then_some(next)
+    }
+
+    /// A picture of what goes on air next, and a number that changes with it.
+    pub fn next_picture(&self) -> (u64, Option<Arc<Frame>>) {
+        lock(&self.next_picture).clone()
+    }
+
+    pub(crate) fn set_next_picture(&self, f: Option<Frame>) {
+        let mut next = lock(&self.next_picture);
+        *next = (next.0 + 1, f.map(Arc::new));
     }
 
     /// How many times playback or a countdown has reached its end.
