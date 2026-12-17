@@ -27,12 +27,12 @@ jobs:
           rustup default stable
       - name: Install FFmpeg
         run: |
-          # The same dated BtbN release as the live check, and the SHA-256 that release publishes.
-          $release = 'autobuild-2026-12-16-13-58'
-          $name = 'ffmpeg-n9.1-53-gc00b149001-win64-gpl-shared-9.1.zip'
-          $sha256 = '951ef303488723ba99c2daed82e838bacebdab0c080819332c2e6f072fde70e5'
+          # gyan.dev's FFmpeg 9.1 build: its numbered releases stay published, unlike dated autobuilds.
+          $release = '9.1'
+          $name = 'ffmpeg-9.1-full_build-shared.zip'
+          $sha256 = 'd010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898'
           $zip = "$env:RUNNER_TEMP/ffmpeg.zip"
-          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/$release/$name" -OutFile $zip
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$release/$name" -OutFile $zip
           $got = (Get-FileHash $zip -Algorithm SHA256).Hash
           if ($got -ne $sha256) { throw "FFmpeg zip has SHA-256 $got, expected $sha256" }
           Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/ffmpeg"
