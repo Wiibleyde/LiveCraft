@@ -7,8 +7,8 @@ use crate::frame::Frame;
 use crate::model::{ClockCfg, ClockType, Kind};
 use crate::text;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ const WHITE: [u8; 3] = [255, 255, 255];
 const AMBER: [u8; 3] = [255, 190, 40];
 const GREEN: [u8; 3] = [70, 220, 90];
 const RED: [u8; 3] = [240, 60, 60];
-const GREY: [u8; 3] = [128, 128, 128];
+const GREY: [u8; 3] = [160, 160, 160];
 
 /// What the clocks count from, read once for all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -152,7 +152,8 @@ impl Engine {
 
     /// Draws each Production Clock input when what it shows changes.
     pub(crate) fn production_clock_loop(self: Arc<Self>) {
-        let mut shown: HashMap<u64, (usize, String, [u8; 3], bool, String, usize, usize)> = HashMap::new();
+        type Shown = (Weak<crate::sources::InputRt>, (String, [u8; 3], bool, String, usize, usize));
+        let mut shown: HashMap<u64, Shown> = HashMap::new();
         while !self.quit.load(Ordering::Relaxed) {
             let wanted: Vec<(u64, ClockCfg, String, Readings, usize, usize)> = {
                 let s = self.state.lock().unwrap();
@@ -177,11 +178,14 @@ impl Engine {
             for (id, c, message, r, w, h) in wanted {
                 let Some(rt) = self.rt(id) else { continue };
                 let (clock, colour) = text_of(&c, &r);
+                let colour = if c.inverted { WHITE } else { colour };
+                let key = (clock, colour, c.inverted, message, w, h);
                 // A source started again is a new one, with nothing on it yet.
-                let key = (Arc::as_ptr(&rt) as usize, clock, colour, c.inverted, message, w, h);
-                if shown.get(&id) != Some(&key) {
-                    rt.publish(draw(&key.1, colour, c.inverted, &key.4, w, h));
-                    shown.insert(id, key);
+                let same =
+                    shown.get(&id).is_some_and(|(was, k)| was.as_ptr() == Arc::as_ptr(&rt) && *k == key);
+                if !same {
+                    rt.publish(draw(&key.0, colour, c.inverted, &key.3, w, h));
+                    shown.insert(id, (Arc::downgrade(&rt), key));
                 }
             }
             thread::sleep(Duration::from_millis(50));

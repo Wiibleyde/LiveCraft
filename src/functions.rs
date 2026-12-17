@@ -411,7 +411,8 @@ impl Engine {
             F::SetText => return self.set_text(a),
             // Without a value, the message is cleared.
             F::SetClockMessage => {
-                self.state.lock().unwrap().clock_message = a.value.clone().unwrap_or_default();
+                let message = a.value.as_deref().unwrap_or_default().trim().to_string();
+                self.state.lock().unwrap().clock_message = message;
             }
             F::SetClockType => return self.set_clock_type(a),
             F::SetInputName => {

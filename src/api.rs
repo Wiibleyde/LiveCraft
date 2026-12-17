@@ -337,7 +337,6 @@ impl Engine {
             flag(!net.is_empty()),
         ));
         x.push_str(&format!("<stats lateTicks=\"{}\"/>", self.stats.late_ticks.load(Ordering::Relaxed)));
-        // The production clocks as shown, and the message for the presenter.
         let readings = self.clock_readings(&s, std::time::Instant::now());
         x.push_str(&format!("<clocks message=\"{}\">", esc(&s.clock_message)));
         for (n, c) in p.clocks.iter().enumerate() {

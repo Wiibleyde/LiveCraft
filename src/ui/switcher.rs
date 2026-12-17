@@ -169,8 +169,10 @@ impl App {
             self.clocks_open = true;
         }
         let half = rect.height() / 2.0;
+        let readings = self.with(|s| self.engine.clock_readings(s, Instant::now()));
         for (n, cfg) in project.clocks.iter().enumerate() {
-            let (text, tint) = self.clock_text(cfg);
+            let (text, [r, g, b]) = crate::production_clock::text_of(cfg, &readings);
+            let tint = Color32::from_rgb(r, g, b);
             let r = Rect::from_min_size(rect.min + vec2(0.0, n as f32 * half), vec2(rect.width(), half));
             let (bg, fg) =
                 if cfg.inverted { (Color32::WHITE, Color32::BLACK) } else { (Color32::BLACK, tint) };
@@ -185,11 +187,5 @@ impl App {
             );
         }
         ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-    }
-
-    fn clock_text(&self, c: &ClockCfg) -> (String, Color32) {
-        let r = self.with(|s| self.engine.clock_readings(s, Instant::now()));
-        let (text, [r, g, b]) = crate::production_clock::text_of(c, &r);
-        (text, Color32::from_rgb(r, g, b))
     }
 }
