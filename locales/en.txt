@@ -31,7 +31,7 @@ bars.pause_inputs = Pause inputs
 bars.fullscreen = Fullscreen
 bars.route_output = Output
 bars.route_preview = Preview
-bars.route_multiview2 = MultiView 2 (inputs)
+bars.route_multiview2 = MultiView 2
 bars.projects_filter = Projects
 bars.unreadable_project = Project not opened: {file}: {error}
 bars.last_session_shown = {notice}. The last session is shown instead.
@@ -354,6 +354,8 @@ input_settings.layers.add = Add a layer
 input_settings.layers.save_template = Save as template
 input_settings.layers.template_name = Template {n}
 input_settings.layers.layer_n = Layer {n}
+input_settings.layers.widescreen = Widescreen layouts
+input_settings.layers.vertical = Vertical layouts
 input_settings.crop_left = Crop left
 input_settings.crop_right = Crop right
 input_settings.crop_top = Crop top
@@ -1013,6 +1015,10 @@ settings.net_connections = {net} "{name}": {count} connection(s)
 settings.net_stop = Stop NDI / OMT
 settings.net_start = Start NDI / OMT
 settings.net_rename_note = A new name applies at the next start
+settings.multiview_on_top = Preview and Output on top
+settings.multiview_cells = {n} inputs
+settings.multiview_in_order = Inputs in their order
+settings.multiview_chosen = Chosen cell by cell
 settings.about_ndi = NDI® is a registered trademark of Vizrt NDI AB (ndi.video). The NDI runtime and the OMT (Open Media Transport) library are installed separately.
 
 # src/slides.rs
@@ -1078,6 +1084,8 @@ functions.not_a_set = This input is not a virtual set
 functions.not_a_list = This input is not a list
 functions.no_such_item = The list has no item {n}
 functions.camera_not_found = Camera not found: {name}
+functions.layout_not_found = Layout not found: {name}
+functions.no_layers = This input has no layers
 
 # src/dvd.rs
 dvd.not_video_ifo = VIDEO_TS.IFO is not a DVD-Video table
@@ -1156,3 +1164,15 @@ update.up_to_date = Checked on {when}: LiveCraft is up to date.
 update.found = Checked on {when}: LiveCraft {version} is available.
 update.check_now = Check now
 update.what_is_sent = One request to GitHub's public API, a few seconds after start and at most once a day. It carries only the program's name and version, nothing about your projects. GitHub sees your IP address, as with any web page; Windows may also check GitHub's certificate with its issuer.
+
+# src/layouts.rs
+layouts.side_by_side = Side by side
+layouts.three_across = Three across
+layouts.two_by_two = Two by two
+layouts.pip_top_left = Picture in picture, top left
+layouts.pip_top_right = Picture in picture, top right
+layouts.pip_bottom_left = Picture in picture, bottom left
+layouts.pip_bottom_right = Picture in picture, bottom right
+layouts.split_top_bottom = Split top and bottom
+layouts.three_stacked = Three stacked
+layouts.face_over_screen = A face over a screen
