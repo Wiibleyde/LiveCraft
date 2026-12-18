@@ -464,3 +464,151 @@ fn a_round_of_input_cards_is_not_restarted_before_it_ends() {
         assert_eq!(ids, (1..=8).collect::<Vec<u64>>(), "each card once per round: {made:?}");
     }
 }
+
+fn colour_of(id: u64) -> [u8; 3] {
+    [(id * 10) as u8, 250 - (id * 10) as u8, ((id * 37) % 200 + 40) as u8]
+}
+
+/// Twenty-four inputs of their own colour, the first on air and the second in Preview.
+fn multiview_desk(cfg: MultiviewCfg) -> (Plan, HashMap<u64, Arc<InputRt>>) {
+    let (w, h) = (960, 540);
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (w, h);
+    p.inputs = (1..=24).map(|id| Input::new(id, format!("{id}"), Kind::Bars)).collect();
+    p.program = Some(1);
+    p.preview = Some(2);
+    p.multiviews[1] = cfg;
+    let rts = (1..=24)
+        .map(|id| {
+            let rt = InputRt::new(false, true);
+            rt.publish(Frame::solid(w, h, colour_of(id)));
+            (id, rt)
+        })
+        .collect();
+    (State::new(p, Instant::now()).plan(Instant::now(), Vec::new()), rts)
+}
+
+fn at(f: &Frame, x: f32, y: f32) -> [u8; 3] {
+    let i = ((y as usize).min(f.h - 1) * f.w + (x as usize).min(f.w - 1)) * 4;
+    [f.data[i], f.data[i + 1], f.data[i + 2]]
+}
+
+/// Each layout puts each input in its cell, Preview and Output above when
+/// asked, with tally borders where they were before: on the two big pictures,
+/// or on the inputs when those are alone.
+#[test]
+fn every_multiview_layout_puts_each_input_in_its_cell_with_its_tally() {
+    const GREEN: [u8; 3] = [10, 160, 30];
+    const ORANGE: [u8; 3] = [242, 140, 0];
+    const DARK: [u8; 3] = [8, 8, 10];
+    for on_top in [true, false] {
+        for size in MULTIVIEW_SIZES {
+            let cfg = MultiviewCfg::new(on_top, size);
+            let (plan, rts) = multiview_desk(cfg.clone());
+            let c = Ctx { plan: &plan, rts: &rts };
+            let f = multiview(&mut Mixer::default(), &c, true);
+            let (big, grid) = super::multiview::cells(&cfg, f.w, f.h);
+            assert_eq!(grid.len(), size);
+            let name = format!("{size} inputs, on top {on_top}");
+            if let Some([preview, output]) = big {
+                assert_eq!(
+                    at(&f, preview[0] + preview[2] / 2.0, preview[1] + preview[3] / 2.0),
+                    colour_of(2),
+                    "{name}"
+                );
+                assert_eq!(
+                    at(&f, output[0] + output[2] / 2.0, output[1] + output[3] / 2.0),
+                    colour_of(1),
+                    "{name}"
+                );
+                assert_eq!(at(&f, preview[0] + 1.0, preview[1] + 1.0), ORANGE, "{name}");
+                assert_eq!(at(&f, output[0] + 1.0, output[1] + 1.0), GREEN, "{name}");
+            }
+            for (n, [x, y, w, h]) in grid.iter().copied().enumerate() {
+                let id = n as u64 + 1;
+                assert_eq!(at(&f, x + w / 2.0, y + h / 3.0), colour_of(id), "{name}: cell {n}");
+                let tally = match id {
+                    _ if on_top => DARK,
+                    1 => GREEN,
+                    2 => ORANGE,
+                    _ => DARK,
+                };
+                assert_eq!(at(&f, x + 1.0, y + 1.0), tally, "{name}: border of cell {n}");
+                assert!(
+                    y + h <= f.h as f32 + 0.01 && x + w <= f.w as f32 + 0.01,
+                    "{name}: cell {n} leaves the frame"
+                );
+            }
+        }
+    }
+}
+
+/// Inputs chosen cell by cell, an empty cell left dark, and the saved
+/// project keeps them.
+#[test]
+fn a_multiview_shows_the_inputs_chosen_for_its_cells() {
+    let mut cfg = MultiviewCfg::new(false, 10);
+    cfg.chosen = true;
+    cfg.picks = vec![Some(24), None, Some(3), Some(99)];
+    let (plan, rts) = multiview_desk(cfg.clone());
+    let c = Ctx { plan: &plan, rts: &rts };
+    let f = multiview(&mut Mixer::default(), &c, true);
+    let (_, grid) = super::multiview::cells(&cfg, f.w, f.h);
+    let middle = |n: usize| at(&f, grid[n][0] + grid[n][2] / 2.0, grid[n][1] + grid[n][3] / 3.0);
+    assert_eq!(middle(0), colour_of(24));
+    assert_eq!(middle(1), [8, 8, 10], "nothing chosen");
+    assert_eq!(middle(2), colour_of(3));
+    assert_eq!(middle(3), [8, 8, 10], "a closed input");
+    assert_eq!(middle(9), [8, 8, 10], "past the choices");
+    let saved: MultiviewCfg = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(saved, cfg);
+}
+
+/// Half way through a glide to a layout, each layer is half way there, on
+/// the picture too; at the end it rests on the layout's place.
+#[test]
+fn layers_glide_to_a_layout_and_are_half_way_at_half_time() {
+    let (w, h) = (640, 360);
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (w, h);
+    p.inputs = vec![
+        Input::new(1, "Rouge", Kind::Bars),
+        Input::new(2, "Scène", Kind::Scene).with_layers(vec![
+            Layer::new(1, Placement { x: 0.0, y: 0.0, scale: 0.2 }),
+            Layer::new(1, Placement { x: 0.5, y: 0.0, scale: 0.5 }),
+        ]),
+    ];
+    let red = InputRt::new(false, true);
+    red.publish(Frame::solid(w, h, [255, 0, 0]));
+    let rts = HashMap::from([(1, red)]);
+    let t0 = Instant::now();
+    let mut s = State::new(p, t0);
+    let mut cropped = Layer::new(0, Placement { x: 0.5, y: 0.5, scale: 0.5 });
+    cropped.crop = [0.2, 0.0, 0.0, 0.0];
+    let layout = LayerTemplate {
+        name: String::new(),
+        layers: vec![Layer::new(0, Placement { x: 0.6, y: 0.4, scale: 0.4 }), cropped],
+    };
+    assert!(s.apply_layout(2, &layout, 1000, t0));
+    let half = s.layer_view(2, t0 + Duration::from_millis(500)).unwrap();
+    let p = half[0].placement;
+    assert!((p.x - 0.3).abs() < 1e-4 && (p.y - 0.2).abs() < 1e-4 && (p.scale - 0.3).abs() < 1e-4, "{p:?}");
+    let second = half[1];
+    assert!((second.placement.y - 0.25).abs() < 1e-4 && (second.crop[0] - 0.1).abs() < 1e-4, "{second:?}");
+    let left_edge = |f: &Frame| (0..f.w).find(|&x| red_at(f, x, f.h * 35 / 100)).unwrap();
+    let plan = s.plan(t0 + Duration::from_millis(500), Vec::new());
+    let f = Mixer::default().picture(2, &Ctx { plan: &plan, rts: &rts }, 0).unwrap();
+    assert!((left_edge(&f) as i32 - (0.3 * w as f32) as i32).abs() <= 1, "the picture is half way too");
+    s.advance(t0 + Duration::from_millis(1000), 0.5);
+    assert!(s.layer_glides.is_empty(), "the glide is over");
+    assert_eq!(
+        s.layer_view(2, t0 + Duration::from_secs(2)).unwrap()[0].placement,
+        layout.layers[0].placement
+    );
+    assert_eq!(s.input(2).unwrap().layers[0].input, 1, "the picture in the layer stays");
+}
+
+fn red_at(f: &Frame, x: usize, y: usize) -> bool {
+    let i = (y * f.w + x) * 4;
+    f.data[i] > 150 && f.data[i + 1] < 80 && f.data[i + 3] > 200
+}

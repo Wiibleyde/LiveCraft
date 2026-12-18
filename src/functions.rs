@@ -148,6 +148,7 @@ macro_rules! named_functions {
 
 named_functions! {
     ActiveInput,
+    ApplyLayerTemplate,
     Audio,
     AudioAuto,
     AudioAutoOff,
@@ -444,6 +445,7 @@ impl Engine {
             F::LayerOn | F::LayerOff | F::LayerOnOff => return self.layer_function(function, a),
             F::ListItemOn | F::ListItemOff | F::ListItemOnOff => return self.list_item_function(function, a),
             F::VirtualSet => return self.virtual_set_function(a),
+            F::ApplyLayerTemplate => return self.layout_function(a),
             // Milliseconds, held to what memory allows at the project's size.
             F::SetVideoDelay => {
                 let mut s = self.state.lock().unwrap();
@@ -796,6 +798,21 @@ impl Engine {
         s.set_camera(id, n, a.duration, Instant::now());
         Ok(())
     }
+
+    /// Moves an input's layers to a built-in layout (`SideBySide`...) or to
+    /// one of the operator's templates by name, gliding over a Duration.
+    fn layout_function(&self, a: &Args) -> Result<(), String> {
+        let wanted = a.value.as_deref().unwrap_or("").trim();
+        let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
+        let layout = crate::layouts::find(wanted, &s.project.layer_templates)
+            .ok_or_else(|| t!("functions.layout_not_found", name = wanted))?;
+        if s.input(id).is_none_or(|i| i.layers.is_empty()) {
+            return Err(t!("functions.no_layers").into());
+        }
+        s.apply_layout(id, &layout, a.duration.unwrap_or(0), Instant::now());
+        Ok(())
+    }
 }
 
 fn default_record_dir() -> String {
@@ -944,6 +961,43 @@ mod tests {
         assert_eq!(kind(), Kind::VideoDelay { source: Some(1), ms: 10_000 }, "held to ten seconds");
         call("SetVideoDelaySource", "2", "").unwrap();
         assert_eq!(kind(), Kind::VideoDelay { source: None, ms: 10_000 });
+        engine.shutdown();
+    }
+
+    /// A built-in layout or one of the operator's, by name, at once or gliding.
+    #[test]
+    fn a_layout_is_applied_by_name_with_an_optional_glide() {
+        let mut p = Project::blank();
+        p.inputs = vec![
+            Input::new(1, "Caméra", Kind::Bars),
+            Input::new(2, "Écran", Kind::Bars),
+            Input::new(3, "Scène", Kind::Scene)
+                .with_layers(vec![Layer::new(1, Placement::FULL), Layer::new(2, Placement::FULL)]),
+        ];
+        p.layer_templates = vec![LayerTemplate {
+            name: "Coin".into(),
+            layers: vec![Layer::new(0, Placement { x: 0.5, y: 0.5, scale: 0.5 })],
+        }];
+        let engine = Engine::start(p);
+        let call = |value: &str, duration: Option<u32>| {
+            let mut a = Args::new().input("Scène").value(value);
+            a.duration = duration;
+            engine.call("ApplyLayerTemplate", &a)
+        };
+        call("splittopbottom", None).unwrap();
+        let layers = || engine.state.lock().unwrap().input(3).unwrap().layers.clone();
+        assert_eq!(
+            layers()[1].crop,
+            crate::layouts::Builtin::named("SplitTopBottom").unwrap().layers()[1].crop
+        );
+        assert_eq!((layers()[0].input, layers()[1].input), (1, 2), "the pictures stay");
+        assert!(engine.state.lock().unwrap().layer_glides.is_empty(), "no Duration, no glide");
+        call("Coin", Some(60_000)).unwrap();
+        assert_eq!(layers()[0].placement, Placement { x: 0.5, y: 0.5, scale: 0.5 });
+        assert!(engine.state.lock().unwrap().layer_glides.contains_key(&3));
+        assert!(call("Nulle part", None).is_err());
+        let bare = Args::new().input("Caméra").value("SideBySide");
+        assert!(engine.call("ApplyLayerTemplate", &bare).is_err(), "no layers");
         engine.shutdown();
     }
 

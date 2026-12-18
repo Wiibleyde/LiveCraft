@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dsp::EQ_BANDS;
+use crate::layouts::{BUILTINS, Group};
 use crate::plugins::Owner;
 
 fn tab_names() -> [&'static str; 10] {
@@ -855,13 +856,24 @@ impl App {
             }
             for t in &project.layer_templates {
                 if ui.button(&t.name).clicked() {
-                    // A template brings the layout, not the pictures in it.
-                    for (l, m) in input.layers.iter_mut().zip(&t.layers) {
-                        l.placement = m.placement;
-                        l.crop = m.crop;
-                        l.border = m.border;
-                    }
+                    take_places(&mut input.layers, &t.layers);
                 }
+            }
+        });
+        ui.horizontal(|ui| {
+            let groups = [
+                (Group::Widescreen, t!("input_settings.layers.widescreen")),
+                (Group::Vertical, t!("input_settings.layers.vertical")),
+            ];
+            for (group, label) in groups {
+                ui.menu_button(label, |ui| {
+                    for b in BUILTINS.iter().filter(|b| b.group == group) {
+                        if ui.button(b.label()).clicked() {
+                            take_places(&mut input.layers, &b.layers());
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
         if let Some(l) = input.layers.get_mut(self.selected_layer) {
@@ -875,6 +887,15 @@ impl App {
             }
             border_editor(ui, &mut l.border);
         }
+    }
+}
+
+/// A template brings the layout, not the pictures in it.
+fn take_places(layers: &mut [Layer], places: &[Layer]) {
+    for (l, m) in layers.iter_mut().zip(places) {
+        l.placement = m.placement;
+        l.crop = m.crop;
+        l.border = m.border;
     }
 }
 

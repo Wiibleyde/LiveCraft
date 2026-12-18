@@ -116,7 +116,8 @@ impl<P: Painter> Pictures<P> {
             Some(b) if P::Canvas::pic_size(b) == (w, h) => p.canvas_from(b),
             _ => p.canvas(w, h),
         };
-        for l in input.layers.iter().filter(|l| l.visible && l.input != id) {
+        let layers = c.plan.layer_views.get(&id).unwrap_or(&input.layers);
+        for l in layers.iter().filter(|l| l.visible && l.input != id) {
             if let Some(pic) = self.picture(p, l.input, c, depth + 1) {
                 draw_layer(&mut out, &pic, l, 255);
             }
@@ -147,7 +148,9 @@ impl<P: Painter> Pictures<P> {
                 v.push(Layer::new(input.id, Placement::FULL));
             }
             if !matches!(input.kind, Kind::VirtualSet { .. }) {
-                v.extend(input.layers.iter().filter(|l| l.visible));
+                v.extend(
+                    c.plan.layer_views.get(&input.id).unwrap_or(&input.layers).iter().filter(|l| l.visible),
+                );
             }
             v
         };
@@ -263,7 +266,8 @@ pub(super) fn draw_set<C: Canvas>(
     };
     let whole = Layer::new(id, Placement::FULL);
     draw(out, background.map_or(SetPart::Decor(look, false), SetPart::Input), &whole);
-    for l in input.layers.iter().filter(|l| l.visible && l.input != id) {
+    let layers = c.plan.layer_views.get(&id).unwrap_or(&input.layers);
+    for l in layers.iter().filter(|l| l.visible && l.input != id) {
         draw(out, SetPart::Input(l.input), l);
     }
     draw(out, foreground.map_or(SetPart::Decor(look, true), SetPart::Input), &whole);

@@ -1576,6 +1576,72 @@ pub enum Route {
     Input(u64),
 }
 
+/// The input counts a multiview can show.
+pub const MULTIVIEW_SIZES: [usize; 5] = [8, 10, 12, 16, 24];
+
+/// What a multiview shows: Preview and Output on top or not, how many inputs,
+/// and which ones.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MultiviewCfg {
+    pub on_top: bool,
+    /// One of `MULTIVIEW_SIZES`.
+    pub cells: usize,
+    /// The inputs in their order, or `picks` cell by cell.
+    pub chosen: bool,
+    pub picks: Vec<Option<u64>>,
+}
+
+impl MultiviewCfg {
+    pub fn new(on_top: bool, cells: usize) -> Self {
+        Self { on_top, cells, chosen: false, picks: Vec::new() }
+    }
+
+    /// The input count, held to one the layouts know.
+    pub fn size(&self) -> usize {
+        MULTIVIEW_SIZES.into_iter().find(|n| *n >= self.cells).unwrap_or(24)
+    }
+
+    /// Columns and rows of the inputs, and the share of the height they take.
+    /// With Preview and Output on top, cells keep the shape of the output and
+    /// the two big pictures take what is left.
+    pub fn grid(&self) -> (usize, usize, f32) {
+        let n = self.size();
+        if self.on_top {
+            let (cols, rows) = match n {
+                8 => (4, 2),
+                10 => (5, 2),
+                12 => (6, 2),
+                16 => (8, 2),
+                _ => (8, 3),
+            };
+            (cols, rows, rows as f32 / cols as f32)
+        } else {
+            let (cols, rows) = match n {
+                8 => (4, 2),
+                10 => (5, 2),
+                12 => (4, 3),
+                16 => (4, 4),
+                _ => (6, 4),
+            };
+            (cols, rows, 1.0)
+        }
+    }
+
+    /// The input in each cell.
+    pub fn inputs(&self, order: &[u64]) -> Vec<Option<u64>> {
+        (0..self.size())
+            .map(|n| if self.chosen { self.picks.get(n).copied().flatten() } else { order.get(n).copied() })
+            .collect()
+    }
+}
+
+impl Default for MultiviewCfg {
+    fn default() -> Self {
+        Self::new(true, 8)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct SrtOut {
@@ -1720,6 +1786,8 @@ pub struct Project {
     pub ftb_audio: bool,
     pub fullscreen_route: [Route; 2],
     pub fullscreen_monitor: [usize; 2],
+    /// `Route::MultiView` and `Route::MultiView2`.
+    pub multiviews: [MultiviewCfg; 2],
     pub shortcuts: Vec<Shortcut>,
     pub scripts: Vec<Script>,
     pub data_sources: Vec<DataSource>,
@@ -1808,6 +1876,7 @@ impl Project {
             ftb_audio: true,
             fullscreen_route: [Route::Output, Route::Output],
             fullscreen_monitor: [2, 3],
+            multiviews: [MultiviewCfg::new(true, 8), MultiviewCfg::new(false, 16)],
             shortcuts: Vec::new(),
             scripts: Vec::new(),
             data_sources: Vec::new(),

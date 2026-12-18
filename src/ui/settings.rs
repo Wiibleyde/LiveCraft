@@ -95,6 +95,10 @@ impl App {
                 d.shortcuts = p.shortcuts;
                 d.scripts = p.scripts;
                 d.data_sources = p.data_sources;
+                if d.multiviews != p.multiviews {
+                    d.multiviews = p.multiviews;
+                    s.version += 1;
+                }
             });
             if p.hardware_decoding != project.hardware_decoding {
                 self.engine.set_hardware_decoding(p.hardware_decoding);
@@ -255,6 +259,8 @@ impl App {
         if on {
             ui.label(RichText::new(t!("settings.net_rename_note")).small().color(DIM));
         }
+        ui.separator();
+        multiview_settings(ui, p);
     }
 
     fn codec_combo(&self, ui: &mut egui::Ui, salt: &str, codec: &mut String) {
@@ -535,6 +541,65 @@ fn route_name(route: Route, p: &Project) -> String {
         Route::MultiView => "MultiView".into(),
         Route::MultiView2 => "MultiView 2".into(),
         Route::Input(id) => p.inputs.iter().find(|i| i.id == id).map_or("—".into(), |i| i.name.clone()),
+    }
+}
+
+/// Each multiview's layout and the inputs in its cells.
+fn multiview_settings(ui: &mut egui::Ui, p: &mut Project) {
+    let names: Vec<(u64, String)> =
+        p.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone())).collect();
+    let titles = [route_name(Route::MultiView, p), route_name(Route::MultiView2, p)];
+    let name_of = |id: Option<u64>| {
+        id.and_then(|id| names.iter().find(|(i, _)| *i == id)).map_or("—".to_string(), |(_, n)| n.clone())
+    };
+    for (n, cfg) in p.multiviews.iter_mut().enumerate() {
+        ui.push_id(("multiview", n), |ui| {
+            ui.label(RichText::new(&titles[n]).strong());
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut cfg.on_top, t!("settings.multiview_on_top"));
+                egui::ComboBox::from_id_salt("cells")
+                    .selected_text(t!("settings.multiview_cells", n = cfg.size()))
+                    .show_ui(ui, |ui| {
+                        for size in MULTIVIEW_SIZES {
+                            ui.selectable_value(
+                                &mut cfg.cells,
+                                size,
+                                t!("settings.multiview_cells", n = size),
+                            );
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut cfg.chosen, false, t!("settings.multiview_in_order"));
+                ui.radio_value(&mut cfg.chosen, true, t!("settings.multiview_chosen"));
+            });
+            if !cfg.chosen {
+                return;
+            }
+            // Starts from what the cells show now.
+            if cfg.picks.is_empty() {
+                cfg.picks = names.iter().take(cfg.size()).map(|(id, _)| Some(*id)).collect();
+            }
+            cfg.picks.resize(cfg.size().max(cfg.picks.len()), None);
+            let cols = cfg.grid().0.min(6);
+            egui::Grid::new("picks").show(ui, |ui| {
+                for cell in 0..cfg.size() {
+                    let pick = &mut cfg.picks[cell];
+                    egui::ComboBox::from_id_salt(("pick", cell))
+                        .width(90.0)
+                        .selected_text(format!("{} {}", cell + 1, name_of(*pick)))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(pick, None, "—");
+                            for (id, name) in &names {
+                                ui.selectable_value(pick, Some(*id), name);
+                            }
+                        });
+                    if (cell + 1) % cols == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
     }
 }
 
