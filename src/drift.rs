@@ -572,10 +572,12 @@ impl Drift {
     /// the ring ran short, the next lump was cut, and the margin was rebuilt a
     /// few hundred ppm off. Less what came early, what waits shows the margin
     /// at any phase; `speed`, measured from when the lumps land (`Early`), is
-    /// followed as it is rather than learnt from the margin.
-    pub fn lumped(&mut self, (ahead, speed): (usize, Option<f64>)) {
-        (self.ahead, self.lumpy) = (Some(ahead as i64), true);
-        self.measured = speed;
+    /// followed as it is rather than learnt from the margin. None when the
+    /// input's sound does not come in lumps, or no longer does.
+    pub fn lumped(&mut self, early: Option<(usize, Option<f64>)>) {
+        self.lumpy = early.is_some();
+        self.ahead = early.map(|(ahead, _)| ahead as i64);
+        self.measured = early.and_then(|(_, speed)| speed);
     }
 
     /// `take` with the clamp as it is: `take_timed` has widened it.
@@ -1013,9 +1015,7 @@ mod tests {
                 if hurried {
                     drift.hurry();
                 }
-                if feed.lumps {
-                    drift.lumped(source.ahead(t));
-                }
+                drift.lumped(feed.lumps.then(|| source.ahead(t)));
                 let take = drift.take(source.queued as usize, BLOCK, false);
                 let short = take.frames as u64 > source.queued.saturating_sub(take.discard as u64);
                 // A cut right after the sound loop skipped ahead is not the
@@ -1256,6 +1256,25 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "(ppm, swing ppm, cuts/h, silences/h): {bad:?}");
+    }
+
+    /// An input that turns from an NDI sender into a video call guest, as when
+    /// another project opens, does not keep the sender's speed.
+    #[test]
+    fn sound_no_longer_in_lumps_forgets_the_senders_speed() {
+        let mut d = Drift::beside_pictures();
+        let queued = BLOCK + SPARE_TARGET as usize;
+        d.lumped(Some((0, Some(24.0))));
+        for _ in 0..WINDOW {
+            d.take(queued, BLOCK, false);
+        }
+        assert!(d.rate > 0.4, "the measured speed is followed: {}", d.rate);
+        d.rate = 0.0;
+        for _ in 0..WINDOW {
+            d.lumped(None);
+            d.take(queued, BLOCK, false);
+        }
+        assert_eq!(d.rate, 0.0, "learnt from the margin again");
     }
 
     /// The same hold-ups on our clock: each costs the silence it played and
