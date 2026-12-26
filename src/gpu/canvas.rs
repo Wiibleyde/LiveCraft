@@ -19,6 +19,17 @@ impl Canvas {
         let params = Params { shift: [shift[0], shift[1], 0, 0], ..Params::default() };
         self.work.draw(&self.tex, Pass::Shift, area, &params, [Some(&src), None, None], None);
     }
+
+    /// Fills `at` with a colour, where the corners or the mask in `params` let it.
+    fn fill(&self, at: [f32; 4], rgb: [u8; 3], opacity: u8, params: Params) {
+        let [x, y, w, h] = at;
+        let (tw, th) = (self.tex.w as f32, self.tex.h as f32);
+        let (x0, x1) = (x.max(0.0) as usize, (x + w).min(tw).max(0.0) as usize);
+        let (y0, y1) = (y.max(0.0) as usize, (y + h).min(th).max(0.0) as usize);
+        let colour = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, opacity as f32];
+        let params = Params { rect: at, colour, ..params };
+        self.work.draw(&self.tex, Pass::Fill, [x0, y0, x1, y1], &params, [None; 3], None);
+    }
 }
 
 impl crate::canvas::Canvas for Canvas {
@@ -70,20 +81,20 @@ impl crate::canvas::Canvas for Canvas {
         radius: f32,
     ) {
         let src = self.work.tex(p);
-        self.work.blit(&self.tex, &src, crop, x, y, w, h, opacity, radius);
+        self.work.blit(&self.tex, &src, crop, [x, y, w, h], opacity, radius, None);
+    }
+
+    fn blit_shape(&mut self, p: &Pic, crop: [f32; 4], at: [f32; 4], opacity: u8, mask: &Mask) {
+        let src = self.work.tex(p);
+        self.work.blit(&self.tex, &src, crop, at, opacity, 0.0, Some(mask));
     }
 
     fn fill_round(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: [u8; 3], opacity: u8) {
-        let (tw, th) = (self.tex.w as f32, self.tex.h as f32);
-        let (x0, x1) = (x.max(0.0) as usize, (x + w).min(tw).max(0.0) as usize);
-        let (y0, y1) = (y.max(0.0) as usize, (y + h).min(th).max(0.0) as usize);
-        let params = Params {
-            rect: [x, y, w, h],
-            colour: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, opacity as f32],
-            misc: [radius, 0.0, 0.0, 0.0],
-            ..Params::default()
-        };
-        self.work.draw(&self.tex, Pass::Fill, [x0, y0, x1, y1], &params, [None; 3], None);
+        self.fill([x, y, w, h], rgb, opacity, Params { misc: [radius, 0.0, 0.0, 0.0], ..Params::default() });
+    }
+
+    fn fill_shape(&mut self, at: [f32; 4], mask: &Mask, rgb: [u8; 3], opacity: u8) {
+        self.fill(at, rgb, opacity, Params { shape: mask.shape, edge: mask.edge, ..Params::default() });
     }
 
     fn mix(&mut self, a: &Pic, b: &Pic, t: f32) {

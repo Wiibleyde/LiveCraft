@@ -564,6 +564,73 @@ fn an_overlay_picture_is_placed_by_dragging_its_box() {
     end(h);
 }
 
+/// On the smallest main window, the last settings of an overlay are reached by
+/// scrolling.
+#[test]
+fn the_overlay_settings_scroll_on_a_small_window() {
+    let mut p = small_project();
+    p.overlay_cfg[0].pip = true;
+    p.overlay_cfg[0].shape.kind = crate::model::ShapeKind::Rectangle;
+    let mut h = desk(p);
+    h.set_size(vec2(1100.0, 640.0));
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 0;
+    h.run_steps(4);
+    let border = |h: &Harness<'static, App>| h.get_by_label("Bordure").rect();
+    assert!(border(&h).bottom() > 640.0, "nothing to scroll to: {:?}", border(&h));
+    h.get_by_label("Bordure").scroll_to_me();
+    h.run_steps(10);
+    assert!(border(&h).bottom() < 640.0, "{:?}", border(&h));
+    end(h);
+}
+
+/// A shape is chosen on an overlay, on a layer and on an input's alpha mask.
+#[test]
+fn shapes_are_chosen_on_overlays_layers_and_inputs() {
+    use crate::model::{Effect, EffectKind, ShapeKind};
+    let mut p = small_project();
+    p.overlay_cfg[0].pip = true;
+    p.inputs[0].layers = vec![Layer::new(p.inputs[1].id, Placement { x: 0.1, y: 0.1, scale: 0.5 })];
+    p.inputs[0].effects = vec![Effect { kind: EffectKind::AlphaMask, enabled: true, ..Effect::default() }];
+    let id = p.inputs[0].id;
+    let mut h = desk(p);
+
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 0;
+    h.run_steps(4);
+    click_shown(&mut h, "Ellipse");
+    click_shown(&mut h, "En faire un cercle");
+    click_shown(&mut h, "Inversé (garder l'extérieur)");
+    let shape = project(&h).overlay_cfg[0].shape;
+    assert_eq!((shape.kind, shape.inverted, shape.h), (ShapeKind::Ellipse, true, 1.0));
+    assert!((shape.w * 16.0 / 9.0 - 1.0).abs() < 0.001, "round at 16:9: {shape:?}");
+    h.state().engine.state.lock().unwrap().project.overlay_cfg[0].shape.h = 0.06;
+    h.run_steps(3);
+    click_shown(&mut h, "En faire un cercle");
+    let shape = project(&h).overlay_cfg[0].shape;
+    assert!((shape.w * 16.0 / 9.0 - shape.h).abs() < 0.001, "round even when small: {shape:?}");
+    h.state_mut().overlays_open = false;
+
+    h.state_mut().editing = Some(id);
+    h.state_mut().edit_tab = 6;
+    h.state_mut().selected_layer = 0;
+    h.run_steps(4);
+    click_shown(&mut h, "Rectangle");
+    let rounded = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Coins arrondis");
+    rounded.set_value_accesskit(0.5);
+    h.run_steps(3);
+    let layer = project(&h).inputs[0].layers[0].shape;
+    assert_eq!((layer.kind, layer.rounding), (ShapeKind::Rectangle, 0.5));
+
+    h.state_mut().edit_tab = 4;
+    h.run_steps(4);
+    assert!(h.query_by_label("Fichier…").is_some(), "the mask is an image until a shape is chosen");
+    click_shown(&mut h, "Ellipse");
+    assert!(h.query_by_label("Fichier…").is_none());
+    assert_eq!(project(&h).inputs[0].effects[0].shape.kind, ShapeKind::Ellipse);
+    end(h);
+}
+
 /// A moment clicked in the replay window is the one the functions act on, and
 /// the cameras ticked there are those a control surface records.
 #[test]

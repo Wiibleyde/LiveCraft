@@ -5,6 +5,7 @@
 use crate::frame::Frame;
 use crate::model::{Input, Position};
 use crate::nv12::Nv12;
+use crate::shape::Mask;
 use std::sync::Arc;
 
 pub trait Canvas {
@@ -34,6 +35,10 @@ pub trait Canvas {
         radius: f32,
     );
     fn fill_round(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: [u8; 3], opacity: u8);
+    /// `blit_region` into `at` (left, top, width, height), cut to a shape.
+    fn blit_shape(&mut self, p: &Self::Pic, crop: [f32; 4], at: [f32; 4], opacity: u8, mask: &Mask);
+    /// Fills a shape with a colour, inside `at` only.
+    fn fill_shape(&mut self, at: [f32; 4], mask: &Mask, rgb: [u8; 3], opacity: u8);
     /// `a * (1 - t) + b * t`, all three the same size.
     fn mix(&mut self, a: &Self::Pic, b: &Self::Pic, t: f32);
     /// `b` revealed from the left behind a moving edge.
@@ -120,6 +125,14 @@ impl Canvas for Frame {
 
     fn fill_round(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: [u8; 3], opacity: u8) {
         Frame::fill_round(self, x, y, w, h, radius, rgb, opacity);
+    }
+
+    fn blit_shape(&mut self, p: &Arc<Frame>, crop: [f32; 4], at: [f32; 4], opacity: u8, mask: &Mask) {
+        Frame::blit_shape(self, p, crop, at, opacity, mask);
+    }
+
+    fn fill_shape(&mut self, at: [f32; 4], mask: &Mask, rgb: [u8; 3], opacity: u8) {
+        Frame::fill_shape(self, at, mask, rgb, opacity);
     }
 
     fn mix(&mut self, a: &Arc<Frame>, b: &Arc<Frame>, t: f32) {

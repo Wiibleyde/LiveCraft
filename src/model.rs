@@ -622,6 +622,85 @@ impl Default for Border {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum ShapeKind {
+    #[default]
+    None,
+    Rectangle,
+    Ellipse,
+}
+
+/// A shape a picture is cut to. Its place and size are fractions of the
+/// picture, once cropped.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// Its centre.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Of a rectangle's corners: 1 rounds its shorter sides whole.
+    pub rounding: f32,
+    /// How far in the edge fades: 1 reaches the centre.
+    pub softness: f32,
+    /// Keeps what is outside the shape.
+    pub inverted: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            kind: ShapeKind::None,
+            x: 0.5,
+            y: 0.5,
+            w: 1.0,
+            h: 1.0,
+            rounding: 0.0,
+            softness: 0.0,
+            inverted: false,
+        }
+    }
+}
+
+impl Shape {
+    pub fn is_on(&self) -> bool {
+        self.kind != ShapeKind::None
+    }
+
+    /// Part way to another shape. From or to none, it opens from or grows into
+    /// the whole picture. Shapes of two kinds have nothing in between.
+    pub fn lerp(self, o: Shape, t: f32) -> Shape {
+        if t >= 1.0 || self == o {
+            return o;
+        }
+        let whole = |like: Shape| {
+            // An ellipse around the picture's corners.
+            let side = if like.kind == ShapeKind::Ellipse { 1.42 } else { 1.0 };
+            Shape { kind: like.kind, w: side, h: side, ..Shape::default() }
+        };
+        let (a, b) = match (self.is_on(), o.is_on()) {
+            (false, true) => (whole(o), o),
+            (true, false) => (self, whole(self)),
+            _ => (self, o),
+        };
+        if a.kind != b.kind || a.inverted != b.inverted {
+            return o;
+        }
+        let mid = |a: f32, b: f32| a + (b - a) * t;
+        Shape {
+            x: mid(a.x, b.x),
+            y: mid(a.y, b.y),
+            w: mid(a.w, b.w),
+            h: mid(a.h, b.h),
+            rounding: mid(a.rounding, b.rounding),
+            softness: mid(a.softness, b.softness),
+            ..b
+        }
+    }
+}
+
 /// One of up to ten pictures shown on top of an input.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Layer {
@@ -631,11 +710,21 @@ pub struct Layer {
     /// Left, right, top, bottom, as fractions of the source to remove.
     pub crop: [f32; 4],
     pub border: Border,
+    /// Replaces the border's own rounding.
+    #[serde(default)]
+    pub shape: Shape,
 }
 
 impl Layer {
     pub fn new(input: u64, placement: Placement) -> Self {
-        Self { input, visible: true, placement, crop: [0.0; 4], border: Border::default() }
+        Self {
+            input,
+            visible: true,
+            placement,
+            crop: [0.0; 4],
+            border: Border::default(),
+            shape: Shape::default(),
+        }
     }
 }
 
@@ -768,6 +857,10 @@ pub struct Effect {
     pub path: String,
     /// Limits the effect to part of the picture. Left, right, top, bottom.
     pub crop: [f32; 4],
+    /// An alpha mask's, instead of its image, with the border around it. Its
+    /// place is in the whole picture, whatever the crop.
+    pub shape: Shape,
+    pub border: Border,
 }
 
 /// A third-party sound plug-in in a chain, with its own saved settings.
@@ -1305,6 +1398,8 @@ pub struct OverlayCfg {
     /// Of a picture-in-picture: left, right, top, bottom, as fractions of the
     /// source to remove. What is left keeps its place, as in a layer.
     pub crop: [f32; 4],
+    /// Of a picture-in-picture. Replaces the border's own rounding.
+    pub shape: Shape,
 }
 
 impl Default for OverlayCfg {
@@ -1317,6 +1412,7 @@ impl Default for OverlayCfg {
             duration_ms: 0,
             border: Border::default(),
             crop: [0.0; 4],
+            shape: Shape::default(),
         }
     }
 }

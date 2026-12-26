@@ -13,7 +13,7 @@ impl App {
         let mut stingers = project.stingers;
         let window =
             egui::Window::new(t!("windows.overlays_title")).id(egui::Id::unique("Incrustations et stingers"));
-        window.open(&mut open).default_width(420.0).show(ctx, |ui| {
+        window.open(&mut open).default_size([420.0, 780.0]).vscroll(true).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for n in 0..16 {
                     let label = if n < 8 { format!("{}", n + 1) } else { format!("S{}", n - 7) };
@@ -69,7 +69,9 @@ impl App {
                     placement_canvas(ui, output, &mut c.placement, c.crop, &shown, aspect);
                     placement_editor(ui, &mut c.placement);
                     crop_editor(ui, &mut c.crop);
-                    border_editor(ui, &mut c.border);
+                    let kept = cropped_aspect(aspect, c.crop);
+                    shape_editor(ui, &mut c.shape, t!("widgets.none"), kept);
+                    border_editor(ui, &mut c.border, !c.shape.is_on());
                 }
             } else {
                 let n = self.overlay_pick - 8;

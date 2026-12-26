@@ -56,7 +56,10 @@ impl App {
                                 1 => tab_colour(ui, &mut input),
                                 2 => self.tab_key(ui, &mut input, project),
                                 3 => tab_correction(ui, &mut input),
-                                4 => tab_effects(ui, &mut input),
+                                4 => {
+                                    let aspect = project.out_w as f32 / project.out_h.max(1) as f32;
+                                    tab_effects(ui, &mut input, aspect);
+                                }
                                 5 => tab_position(ui, &mut input),
                                 6 => self.tab_layers(ui, &mut input, project),
                                 7 => tab_triggers(ui, &mut input),
@@ -883,7 +886,8 @@ impl App {
             );
             placement_editor(ui, &mut l.placement);
             crop_editor(ui, &mut l.crop);
-            border_editor(ui, &mut l.border);
+            shape_editor(ui, &mut l.shape, t!("widgets.none"), cropped_aspect(aspect, l.crop));
+            border_editor(ui, &mut l.border, !l.shape.is_on());
         }
     }
 }
@@ -894,6 +898,7 @@ fn take_places(layers: &mut [Layer], places: &[Layer]) {
         l.placement = m.placement;
         l.crop = m.crop;
         l.border = m.border;
+        l.shape = m.shape;
     }
 }
 
@@ -1152,7 +1157,7 @@ fn tab_correction(ui: &mut egui::Ui, input: &mut Input) {
     }
 }
 
-fn tab_effects(ui: &mut egui::Ui, input: &mut Input) {
+fn tab_effects(ui: &mut egui::Ui, input: &mut Input, aspect: f32) {
     let mut remove = None;
     let mut up = None;
     for (n, e) in input.effects.iter_mut().enumerate() {
@@ -1169,7 +1174,13 @@ fn tab_effects(ui: &mut egui::Ui, input: &mut Input) {
             if e.kind != EffectKind::AlphaMask {
                 ui.add(egui::Slider::new(&mut e.strength, 0.0..=1.0).text(t!("input_settings.strength")));
             }
-            if matches!(e.kind, EffectKind::Lut | EffectKind::AlphaMask) {
+            if e.kind == EffectKind::AlphaMask {
+                shape_editor(ui, &mut e.shape, t!("input_settings.effects.mask_image"), aspect);
+                if e.shape.is_on() {
+                    border_editor(ui, &mut e.border, false);
+                }
+            }
+            if e.kind == EffectKind::Lut || (e.kind == EffectKind::AlphaMask && !e.shape.is_on()) {
                 ui.horizontal(|ui| {
                     if ui.button(t!("input_settings.file")).clicked()
                         && let Some(p) = FileDialog::new().pick_file()

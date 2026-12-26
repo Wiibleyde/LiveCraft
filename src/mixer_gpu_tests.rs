@@ -135,6 +135,7 @@ fn desk(w: usize, h: usize) -> Desk {
             strength: 0.7,
             path: cube.clone(),
             crop: [0.1, 0.2, 0.0, 0.3],
+            ..Effect::default()
         }];
     });
     add(18, &|i| {
@@ -279,6 +280,62 @@ fn the_output_looks_the_same_on_the_card_with_overlays_and_fade_to_black() {
     let c = Ctx { plan: &plan, rts: &d.rts };
     let (mut cpu, mut gpu) = (Mixer::default(), on_card(painter));
     assert_close("sortie", &program(&mut cpu, &c), &program(&mut gpu, &c));
+}
+
+/// Each shape, inverted or not, with a border, a soft edge and rounded
+/// corners: on an input, on a layer, and on overlays partly on.
+#[test]
+fn every_shape_looks_the_same_on_the_card() {
+    let Some(painter) = card() else { return };
+    let mut d = desk(1280, 720);
+    let (mut cpu, mut gpu) = (Mixer::default(), on_card(painter));
+    let border = Border { color: [250, 200, 10], thickness: 14.0, radius: 0.0 };
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
+        for inverted in [false, true] {
+            for softness in [0.0, 0.4] {
+                let what = format!("{kind:?}, inversé {inverted}, douceur {softness}");
+                let shape =
+                    Shape { kind, x: 0.45, y: 0.55, w: 0.7, h: 0.6, rounding: 0.3, softness, inverted };
+                let inputs = &mut d.state.project.inputs;
+                let mask = Effect {
+                    kind: EffectKind::AlphaMask,
+                    enabled: true,
+                    crop: [0.0, 0.1, 0.0, 0.0],
+                    shape,
+                    border,
+                    ..Effect::default()
+                };
+                // One picture is opaque, the other partly see-through.
+                for id in [10, 11] {
+                    inputs.iter_mut().find(|i| i.id == id).unwrap().effects = vec![mask.clone()];
+                }
+                let scene = inputs.iter_mut().find(|i| i.id == SCENE).unwrap();
+                (scene.layers[1].shape, scene.layers[2].shape) = (shape, shape);
+                scene.layers[1].border = border;
+                for (n, effect) in [TransKind::Fade, TransKind::Zoom, TransKind::Wipe].into_iter().enumerate()
+                {
+                    d.state.project.overlay_cfg[n] = OverlayCfg {
+                        pip: true,
+                        placement: Placement { x: 0.3 * n as f32, y: 0.5, scale: 0.4 },
+                        effect,
+                        border,
+                        shape,
+                        ..OverlayCfg::default()
+                    };
+                    d.state.overlay_shown[n] = Some([1, 3, 2][n]);
+                    d.state.overlay_t[n] = [0.5, 0.7, 0.6][n];
+                }
+                d.state.version += 1;
+                let plan = d.state.plan(Instant::now(), Vec::new());
+                let c = Ctx { plan: &plan, rts: &d.rts };
+                for id in [10, 11, SCENE] {
+                    let (a, b) = (cpu.picture(id, &c, 0).unwrap(), gpu.picture(id, &c, 0).unwrap());
+                    assert_close(&format!("entrée {id}, {what}"), &a, &b);
+                }
+                assert_close(&what, &program(&mut cpu, &c), &program(&mut gpu, &c));
+            }
+        }
+    }
 }
 
 #[test]

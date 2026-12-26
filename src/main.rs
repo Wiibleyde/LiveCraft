@@ -67,6 +67,7 @@ mod scripting;
 mod secret;
 mod selftest;
 mod sets;
+mod shape;
 mod slides;
 mod soak;
 mod sources;

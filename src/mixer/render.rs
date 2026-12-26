@@ -166,6 +166,7 @@ impl<P: Painter> Pictures<P> {
                 Some(start) => {
                     let mut moved = *l;
                     moved.placement = start.placement.lerp(l.placement, t);
+                    moved.shape = start.shape.lerp(l.shape, t);
                     for k in 0..4 {
                         moved.crop[k] = start.crop[k] + (l.crop[k] - start.crop[k]) * t;
                     }
@@ -277,7 +278,12 @@ pub(super) fn draw_set<C: Canvas>(
 pub(super) fn draw_layer<C: Canvas>(out: &mut C, pic: &C::Pic, l: &Layer, opacity: u8) {
     let p = l.placement;
     let (ow, oh) = out.size();
-    if p.is_full() && l.crop == [0.0; 4] && l.border.thickness <= 0.0 && C::pic_size(pic) == (ow, oh) {
+    if p.is_full()
+        && l.crop == [0.0; 4]
+        && l.border.thickness <= 0.0
+        && !l.shape.is_on()
+        && C::pic_size(pic) == (ow, oh)
+    {
         out.blend_over(pic, opacity);
         return;
     }
@@ -288,6 +294,11 @@ pub(super) fn draw_layer<C: Canvas>(out: &mut C, pic: &C::Pic, l: &Layer, opacit
     let cw = w * (1.0 - l.crop[0] - l.crop[1]);
     let ch = h * (1.0 - l.crop[2] - l.crop[3]);
     let (t, radius) = border_size(&l.border, p.scale, fw.max(fh));
+    if l.shape.is_on() {
+        let at = [x, y, cw, ch];
+        draw_shaped(out, pic, l.crop, at, [1.0; 2], &Mask::of(&l.shape, at), t, l.border.color, opacity);
+        return;
+    }
     if t > 0.0 {
         let outer = if radius > 0.0 { radius + t } else { 0.0 };
         out.fill_round(x - t, y - t, cw + 2.0 * t, ch + 2.0 * t, outer, l.border.color, opacity);
@@ -295,12 +306,30 @@ pub(super) fn draw_layer<C: Canvas>(out: &mut C, pic: &C::Pic, l: &Layer, opacit
     out.blit_region(pic, l.crop, x, y, cw, ch, opacity, radius);
 }
 
-/// A border belongs to the picture it frames: its thickness and corners are
-/// set at full size and shrink with it, and with the frame it is drawn on, so
-/// a card shows the same proportions as the output.
-pub(super) fn border_size(b: &Border, scale: f32, longest_side: f32) -> (f32, f32) {
-    let k = scale * longest_side / 1920.0;
-    (b.thickness * k, b.radius * k)
+/// A picture cut to a shape, over its border. `at` is where a wipe has
+/// uncovered it, `shown` of its width and height so far.
+#[allow(clippy::too_many_arguments)]
+fn draw_shaped<C: Canvas>(
+    out: &mut C,
+    pic: &C::Pic,
+    crop: [f32; 4],
+    at: [f32; 4],
+    shown: [f32; 2],
+    mask: &Mask,
+    thickness: f32,
+    color: [u8; 3],
+    opacity: u8,
+) {
+    if thickness > 0.0 {
+        let [x, y, w, h] = at;
+        // Around a hole, the border stays within the picture.
+        let t = if mask.inverted() { 0.0 } else { thickness };
+        // Nor does it run ahead of a wipe.
+        let beyond = shown.map(|s| if s < 1.0 { 0.0 } else { t });
+        let around = [x - t, y - t, w + t + beyond[0], h + t + beyond[1]];
+        out.fill_shape(around, &mask.bordered(thickness), color, opacity);
+    }
+    out.blit_shape(pic, crop, at, opacity, mask);
 }
 
 /// Places an overlay at its stage of coming on, per its effect.
@@ -322,6 +351,7 @@ pub(super) fn draw_overlay<C: Canvas>(out: &mut C, pic: &C::Pic, o: &OverlayDraw
     h *= down;
     let mut opacity = 255.0;
     let t = o.t;
+    let mut shown = [1.0, 1.0];
     match o.cfg.effect {
         TransKind::Cut => {}
         TransKind::Zoom | TransKind::CrossZoom | TransKind::Fly | TransKind::FlyRotate => {
@@ -332,17 +362,25 @@ pub(super) fn draw_overlay<C: Canvas>(out: &mut C, pic: &C::Pic, o: &OverlayDraw
         }
         TransKind::Wipe | TransKind::WipeReverse => {
             crop[1] += across * (1.0 - t);
-            w *= t;
+            shown[0] = t;
         }
         TransKind::VerticalWipe | TransKind::VerticalWipeReverse | TransKind::RollerDoor => {
             crop[3] += down * (1.0 - t);
-            h *= t;
+            shown[1] = t;
         }
         TransKind::Slide | TransKind::SlideReverse => x -= (x + w) * (1.0 - t),
         TransKind::VerticalSlide | TransKind::VerticalSlideReverse => y += (fh - y) * (1.0 - t),
         _ => opacity *= t,
     }
     let (th, round) = border_size(&o.cfg.border, p.scale, fw.max(fh));
+    // A wipe uncovers the shape; it does not squeeze it.
+    let mask = Mask::of(&o.cfg.shape, [x, y, w, h]);
+    w *= shown[0];
+    h *= shown[1];
+    if o.cfg.pip && o.cfg.shape.is_on() {
+        draw_shaped(out, pic, crop, [x, y, w, h], shown, &mask, th, o.cfg.border.color, opacity as u8);
+        return;
+    }
     if o.cfg.pip && th > 0.0 {
         let outer = if round > 0.0 { round + th } else { 0.0 };
         out.fill_round(x - th, y - th, w + 2.0 * th, h + 2.0 * th, outer, o.cfg.border.color, opacity as u8);
