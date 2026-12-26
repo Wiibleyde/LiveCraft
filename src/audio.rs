@@ -228,6 +228,7 @@ impl Engine {
 
     pub(crate) fn audio_loop(self: Arc<Self>) {
         clap::this_thread_is_audio();
+        crate::platform::raise_this_thread();
         // Asking the system about devices can be slow, so it happens beside
         // the sound, which must not miss a block.
         self.list_audio_devices();
