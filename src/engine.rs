@@ -105,6 +105,7 @@ pub struct Engine {
     /// NDI and OMT senders of the program.
     pub net: Mutex<Vec<NetOut>>,
     pub replay: Mutex<ReplayState>,
+    pub(crate) exports: crate::replay_export::Exports,
     /// Failure message from an output that stopped by itself.
     pub output_error: Mutex<Option<String>>,
     /// Why a script stopped, for the window's message line. Kept apart from
@@ -151,6 +152,7 @@ impl Engine {
             stream_wish: Mutex::new(Default::default()),
             net: Mutex::new(Vec::new()),
             replay: Mutex::new(ReplayState::default()),
+            exports: Default::default(),
             output_error: Mutex::new(None),
             script_error: Mutex::new(None),
             output_failure: Mutex::new(None),
@@ -329,6 +331,7 @@ impl Engine {
         self.stop_multi_at_once(|_| true);
         self.stop_srt();
         self.replay_stop();
+        self.replay.lock().unwrap().chosen.clear();
         let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
         self.next_id.fetch_max(next, Ordering::Relaxed);
         let (w, h) = (project.out_w, project.out_h);

@@ -1302,6 +1302,9 @@ pub struct OverlayCfg {
     /// Closes by itself after this long; 0 stays on.
     pub duration_ms: u32,
     pub border: Border,
+    /// Of a picture-in-picture: left, right, top, bottom, as fractions of the
+    /// source to remove. What is left keeps its place, as in a layer.
+    pub crop: [f32; 4],
 }
 
 impl Default for OverlayCfg {
@@ -1313,6 +1316,7 @@ impl Default for OverlayCfg {
             effect_ms: 500,
             duration_ms: 0,
             border: Border::default(),
+            crop: [0.0; 4],
         }
     }
 }

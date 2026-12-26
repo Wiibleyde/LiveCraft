@@ -197,7 +197,6 @@ impl App {
         self.tab = None;
         self.selected_layer = 0;
         self.multi_ids.clear();
-        self.replay_cams.clear();
         self.external_route = Route::Output;
     }
 

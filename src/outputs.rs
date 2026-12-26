@@ -1069,6 +1069,7 @@ impl Engine {
         for job in jobs {
             let _ = job.join();
         }
+        self.end_exports(FILE_STOP);
         for rt in self.rts.lock().unwrap().values() {
             rt.shutdown();
         }

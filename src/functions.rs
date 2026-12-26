@@ -81,7 +81,7 @@ impl Args {
             .ok_or_else(|| t!("functions.input_not_found").to_string())
     }
 
-    fn number(&self) -> Result<f32, String> {
+    pub(crate) fn number(&self) -> Result<f32, String> {
         let v = self.value.as_deref().ok_or(t!("functions.missing_value"))?;
         v.trim().parse().map_err(|_| t!("functions.unreadable_value", value = v))
     }
@@ -189,6 +189,35 @@ named_functions! {
     PreviousPicture,
     QuickPlay,
     RemoveInput,
+    ReplayChangeSpeed,
+    ReplayExportAllEvents,
+    ReplayExportLastEvent,
+    ReplayExportSelectedEvents,
+    ReplayLastEventSingleCameraOn,
+    ReplayMarkCancel,
+    ReplayMarkIn,
+    ReplayMarkInOut,
+    ReplayMarkOut,
+    ReplayPause,
+    ReplayPlay,
+    ReplayPlayEvent,
+    ReplayPlayLastEvent,
+    ReplayPlayPause,
+    ReplayPlaySelectedEvent,
+    ReplayQuadModeOff,
+    ReplayQuadModeOn,
+    ReplaySelectFirstEvent,
+    ReplaySelectLastEvent,
+    ReplaySelectNextEvent,
+    ReplaySelectPreviousEvent,
+    ReplaySelectedEventSingleCameraOn,
+    ReplaySetSpeed,
+    ReplayStartRecording,
+    ReplayStartStopRecording,
+    ReplayStopEvents,
+    ReplayStopRecording,
+    ReplayToggleQuadMode,
+    ReplayUpdateSelectedSpeedFromValue,
     ResetShowClock,
     Restart,
     ScriptStart,
@@ -586,6 +615,37 @@ impl Engine {
                     self.start_net()?;
                 }
             }
+            F::ReplayChangeSpeed
+            | F::ReplayExportAllEvents
+            | F::ReplayExportLastEvent
+            | F::ReplayExportSelectedEvents
+            | F::ReplayLastEventSingleCameraOn
+            | F::ReplayMarkCancel
+            | F::ReplayMarkIn
+            | F::ReplayMarkInOut
+            | F::ReplayMarkOut
+            | F::ReplayPause
+            | F::ReplayPlay
+            | F::ReplayPlayEvent
+            | F::ReplayPlayLastEvent
+            | F::ReplayPlayPause
+            | F::ReplayPlaySelectedEvent
+            | F::ReplayQuadModeOff
+            | F::ReplayQuadModeOn
+            | F::ReplaySelectFirstEvent
+            | F::ReplaySelectLastEvent
+            | F::ReplaySelectNextEvent
+            | F::ReplaySelectPreviousEvent
+            | F::ReplaySelectedEventSingleCameraOn
+            | F::ReplaySetSpeed
+            | F::ReplayStartRecording
+            | F::ReplayStartStopRecording
+            | F::ReplayStopEvents
+            | F::ReplayStopRecording
+            | F::ReplayToggleQuadMode
+            | F::ReplayUpdateSelectedSpeedFromValue => {
+                return self.replay_function(function, a);
+            }
             F::StartShowClock => self.state.lock().unwrap().clock.start(Instant::now()),
             F::PauseShowClock => self.state.lock().unwrap().clock.pause(Instant::now()),
             F::StartPauseShowClock => self.state.lock().unwrap().clock.toggle(Instant::now()),
@@ -815,7 +875,7 @@ impl Engine {
     }
 }
 
-fn default_record_dir() -> String {
+pub(crate) fn default_record_dir() -> String {
     crate::platform::videos_dir().join("LiveCraft").to_string_lossy().into_owned()
 }
 

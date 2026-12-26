@@ -10,15 +10,16 @@
 use crate::engine::Engine;
 use crate::model::{AudioPick, Input, Kind};
 use crate::output::{Encoder, Spec, Target};
-use crate::sources::{ReplayClip, ReplayPlay};
+use crate::sources::{InputRt, ReplayClip, ReplayPlay};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const MAX_CAMERAS: usize = 8;
+pub const MIN_SPEED: f32 = 0.05;
 
 pub struct Camera {
     pub input: u64,
@@ -134,21 +135,61 @@ fn duration(s: f64) -> Duration {
     Duration::try_from_secs_f64(s.max(0.0)).unwrap_or_default()
 }
 
-#[derive(Default)]
 pub struct ReplayState {
     pub cams: Vec<Camera>,
     pub started: Option<Instant>,
+    /// When the session now opening its cameras was asked for.
+    starting: Option<Instant>,
     pub events: Vec<Event>,
     pub mark_in: Option<Instant>,
     pub selected: Option<usize>,
     pub speed: f32,
     pub quad: bool,
-    pub input: Option<u64>,
     pub folder: Option<PathBuf>,
+    /// The inputs the next session records, chosen in the window.
+    pub chosen: Vec<u64>,
     /// The show's frame rate while recording, 0 before any session.
     fps: u32,
     /// Picture logs by file, kept after a session ends for the events on it.
     logs: HashMap<String, Arc<Mutex<FrameLog>>>,
+}
+
+impl Default for ReplayState {
+    fn default() -> Self {
+        Self {
+            cams: Vec::new(),
+            started: None,
+            starting: None,
+            events: Vec::new(),
+            mark_in: None,
+            selected: None,
+            speed: 0.5,
+            quad: false,
+            folder: None,
+            chosen: Vec::new(),
+            fps: 0,
+            logs: HashMap::new(),
+        }
+    }
+}
+
+/// One angle of a moment, as pictures of its recording.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cut {
+    pub file: String,
+    /// The first picture, and how many follow with it.
+    pub first: u64,
+    pub count: u64,
+    pub fps: f64,
+}
+
+/// Which way a selection moves in the list of moments, oldest first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    First,
+    Last,
+    Next,
+    Previous,
 }
 
 impl ReplayState {
@@ -186,14 +227,51 @@ impl ReplayState {
         self.selected = Some(self.events.len() - 1);
     }
 
+    /// Moves the selection, stopping at either end of the list.
+    pub(crate) fn pick(&mut self, to: Pick) -> bool {
+        let Some(last) = self.events.len().checked_sub(1) else { return false };
+        self.selected = Some(match (to, self.selected) {
+            (Pick::First, _) => 0,
+            (Pick::Last, _) | (_, None) => last,
+            (Pick::Next, Some(n)) => (n + 1).min(last),
+            (Pick::Previous, Some(n)) => n.saturating_sub(1).min(last),
+        });
+        true
+    }
+
+    /// The recordings an event shows, one per camera.
+    pub(crate) fn files_of(&self, e: &Event) -> Vec<String> {
+        if e.files.is_empty() { self.cams.iter().map(|c| c.path.clone()).collect() } else { e.files.clone() }
+    }
+
+    /// Every angle of an event, for its files.
+    pub(crate) fn cuts_of(&self, index: usize) -> Vec<Cut> {
+        let Some(e) = self.events.get(index) else { return Vec::new() };
+        let all = self.files_of(e);
+        let origin = self.origin(all.first());
+        let cut = |file: &String| {
+            let log = self.logs.get(file).map(|l| l.lock().unwrap());
+            let (fps, first, last) = match (origin, log) {
+                (Some(origin), Some(log)) => {
+                    let first = log.picture_at(origin + duration(e.start_s));
+                    let last = log.picture_at(origin + duration(e.end_s));
+                    (1.0 / log.period.as_secs_f64(), first, last)
+                }
+                // Without a log, marks are positions in the files.
+                _ => {
+                    let fps = if self.fps == 0 { 30 } else { self.fps } as f64;
+                    (fps, (e.start_s * fps) as u64, (e.end_s * fps) as u64)
+                }
+            };
+            Cut { file: file.clone(), first, count: last.max(first) - first + 1, fps }
+        };
+        all.iter().map(cut).collect()
+    }
+
     /// What playing an event shows: its camera, or four at once.
     pub(crate) fn clip_of(&self, index: usize) -> Option<ReplayPlay> {
         let e = self.events.get(index)?;
-        let all: Vec<String> = if e.files.is_empty() {
-            self.cams.iter().map(|c| c.path.clone()).collect()
-        } else {
-            e.files.clone()
-        };
+        let all = self.files_of(e);
         let files: Vec<&String> =
             if self.quad { all.iter().take(4).collect() } else { vec![all.get(e.camera).or(all.first())?] };
         let speed = if e.speed > 0.0 { e.speed } else { self.speed.max(0.05) };
@@ -256,11 +334,38 @@ fn finish_cameras(cams: Vec<Camera>) {
 
 impl Engine {
     /// Starts recording the chosen inputs, adding the Replay input if needed.
+    /// Gives how many cameras record: none when a session already runs, or
+    /// when this one was stopped before its cameras were open.
     pub fn replay_start(&self, ids: &[u64], folder: PathBuf) -> Result<usize, String> {
-        if self.is_replay() {
+        let asked = Instant::now();
+        {
+            let mut r = self.replay.lock().unwrap();
+            if r.started.is_some() || r.starting.is_some() {
+                return Ok(0);
+            }
+            r.starting = Some(asked);
+        }
+        let opened = self.open_cameras(ids, &folder);
+        let mut r = self.replay.lock().unwrap();
+        let wanted = r.starting == Some(asked);
+        if wanted {
+            r.starting = None;
+        }
+        let (cams, fps) = opened?;
+        if !wanted {
+            finish_cameras(cams);
             return Ok(0);
         }
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let count = cams.len();
+        r.begin(cams);
+        r.fps = fps;
+        r.folder = Some(folder);
+        Ok(count)
+    }
+
+    /// Opens an encoder for each chosen input, and gives the show's frame rate.
+    fn open_cameras(&self, ids: &[u64], folder: &Path) -> Result<(Vec<Camera>, u32), String> {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let (inputs, w, h, fps) = {
             let s = self.state.lock().unwrap();
             let p = &s.project;
@@ -294,70 +399,75 @@ impl Engine {
             };
             cams.push(Camera { input: input.id, name: input.name, path, encoder });
         }
-        let count = cams.len();
-        if count == 0 {
+        if cams.is_empty() {
             return Err(t!("replay.choose_camera").into());
         }
-        let existing = {
-            let s = self.state.lock().unwrap();
-            s.project.inputs.iter().find(|i| matches!(i.kind, Kind::Replay)).map(|i| i.id)
-        };
-        let id = existing.unwrap_or_else(|| {
-            let id = self.new_id();
-            self.add_input(Input::new(id, t!("replay.input_name"), Kind::Replay));
-            id
-        });
-        let mut r = self.replay.lock().unwrap();
-        r.begin(cams);
-        r.fps = fps;
-        r.input = Some(id);
-        r.folder = Some(folder);
-        if r.speed <= 0.0 {
-            r.speed = 0.5;
+        if self.replay_input().is_none() {
+            self.add_input(Input::new(self.new_id(), t!("replay.input_name"), Kind::Replay));
         }
-        Ok(count)
+        Ok((cams, fps))
+    }
+
+    /// The input moments play on. It is looked up each time, as another
+    /// project gives its number to another input.
+    pub fn replay_input(&self) -> Option<u64> {
+        let s = self.state.lock().unwrap();
+        s.project.inputs.iter().find(|i| matches!(i.kind, Kind::Replay)).map(|i| i.id)
+    }
+
+    pub(crate) fn replay_rt(&self) -> Option<Arc<InputRt>> {
+        self.rt(self.replay_input()?)
     }
 
     pub fn replay_stop(&self) {
         let cams = {
             let mut r = self.replay.lock().unwrap();
             r.started = None;
+            r.starting = None;
+            r.mark_in = None;
             std::mem::take(&mut r.cams)
         };
         finish_cameras(cams);
     }
 
-    pub fn replay_mark_in(&self) {
+    pub fn replay_mark_in(&self) -> Result<(), String> {
         let mut r = self.replay.lock().unwrap();
-        if r.started.is_some() {
-            r.mark_in = Some(Instant::now());
-        }
+        r.started.ok_or(t!("replay.not_recording"))?;
+        r.mark_in = Some(Instant::now());
+        Ok(())
     }
 
-    pub fn replay_mark_out(&self) {
+    pub fn replay_mark_out(&self) -> Result<(), String> {
         let mut r = self.replay.lock().unwrap();
-        if let Some(start) = r.mark_in.take() {
-            r.mark(start, Instant::now());
-        }
+        r.started.ok_or(t!("replay.not_recording"))?;
+        let start = r.mark_in.take().ok_or(t!("replay.no_mark_in"))?;
+        r.mark(start, Instant::now());
+        Ok(())
     }
 
     /// Marks the last few seconds in one press.
-    pub fn replay_mark_last(&self, seconds: f64) {
+    pub fn replay_mark_last(&self, seconds: f64) -> Result<(), String> {
         let mut r = self.replay.lock().unwrap();
-        if r.started.is_none() {
-            return;
-        }
+        r.started.ok_or(t!("replay.not_recording"))?;
         let end = Instant::now();
         // Before the session began counts as its start.
         r.mark(end.checked_sub(duration(seconds)).unwrap_or(end), end);
+        Ok(())
+    }
+
+    /// The speed of the clip playing now and of the moments marked next.
+    pub fn replay_set_speed(&self, speed: f32) {
+        let speed = speed.clamp(MIN_SPEED, 1.0);
+        self.replay.lock().unwrap().speed = speed;
+        if let Some(rt) = self.replay_rt() {
+            rt.set_replay_speed(speed);
+        }
     }
 
     /// Plays an event on the Replay input, on its camera or four at once.
     pub fn replay_play(&self, index: usize) -> Option<u64> {
-        let (play, input) = {
-            let r = self.replay.lock().unwrap();
-            (r.clip_of(index)?, r.input?)
-        };
+        let play = self.replay.lock().unwrap().clip_of(index)?;
+        let input = self.replay_input()?;
         let rt = self.rt(input)?;
         rt.play_replay(play);
         Some(input)
@@ -525,6 +635,33 @@ mod tests {
         assert!((clip.from_s - (2.0 - half)).abs() < 1e-9 && (clip.to_s - (3.0 + half)).abs() < 1e-9);
         r.events[0].start_s = 0.0;
         assert_eq!(r.clip_of(0).unwrap().clips[0].from_s, 0.0, "never before the file");
+    }
+
+    #[test]
+    fn a_cut_holds_the_pictures_the_replay_shows() {
+        let t0 = Instant::now();
+        let mut r = session(vec![("cam1.ts", steady(t0)), ("cam2.ts", lossy(t0))]);
+        let half = beat() / 2;
+        r.mark_on(vec!["cam1.ts".into(), "cam2.ts".into()], tick(t0, 100) + half, tick(t0, 140) + half);
+        let cuts: Vec<(u64, u64)> = r.cuts_of(0).iter().map(|c| (c.first, c.count)).collect();
+        assert_eq!(cuts, [(100, 41), (82, 41)]);
+        assert!(r.cuts_of(1).is_empty(), "no such moment");
+    }
+
+    #[test]
+    fn the_selection_stops_at_either_end() {
+        let mut r = ReplayState::default();
+        assert!(!r.pick(Pick::Last), "nothing to select");
+        r.events = vec![Event::default(); 3];
+        let mut at = |to| {
+            r.pick(to);
+            r.selected
+        };
+        assert_eq!(at(Pick::First), Some(0));
+        assert_eq!(at(Pick::Previous), Some(0));
+        assert_eq!(at(Pick::Next), Some(1));
+        assert_eq!(at(Pick::Last), Some(2));
+        assert_eq!(at(Pick::Next), Some(2));
     }
 
     #[test]

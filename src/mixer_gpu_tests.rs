@@ -268,6 +268,7 @@ fn the_output_looks_the_same_on_the_card_with_overlays_and_fade_to_black() {
             pip: n % 2 == 1,
             effect,
             border: Border { thickness: 12.0, radius: 20.0, ..Border::default() },
+            crop: [0.1, 0.25, 0.0, 0.2],
             ..OverlayCfg::default()
         };
         d.state.overlay_shown[n] = Some([3, 10, 13, 18][n]);

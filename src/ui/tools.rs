@@ -238,28 +238,30 @@ impl App {
                 let running = self.engine.replay.lock().unwrap().started.is_some();
                 if !running {
                     ui.label(RichText::new(t!("tools.replay_cams")).strong());
+                    let mut chosen = self.engine.replay.lock().unwrap().chosen.clone();
+                    let before = chosen.clone();
                     ui.horizontal_wrapped(|ui| {
                         for i in project.inputs.iter().filter(|i| i.kind.has_picture()) {
-                            let mut on = self.replay_cams.contains(&i.id);
-                            let full = self.replay_cams.len() >= replay::MAX_CAMERAS;
+                            let mut on = chosen.contains(&i.id);
+                            let full = chosen.len() >= replay::MAX_CAMERAS;
                             if ui.add_enabled(on || !full, egui::Checkbox::new(&mut on, &i.name)).changed() {
-                                self.replay_cams.retain(|x| *x != i.id);
+                                chosen.retain(|x| *x != i.id);
                                 if on {
-                                    self.replay_cams.push(i.id);
+                                    chosen.push(i.id);
                                 }
                             }
                         }
                     });
+                    if chosen != before {
+                        self.engine.replay.lock().unwrap().chosen = chosen;
+                    }
                     if ui.button(t!("tools.replay_start")).clicked() {
-                        let folder = std::env::temp_dir().join("LiveCraft-ralenti");
-                        let ids = self.replay_cams.clone();
-                        if let Err(e) = self.engine.replay_start(&ids, folder) {
-                            self.say(e);
-                        }
+                        self.call("ReplayStartRecording", &Args::new());
                     }
                     return;
                 }
                 let mut r = self.engine.replay.lock().unwrap();
+                let mut speed = r.speed;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(t!(
@@ -268,20 +270,24 @@ impl App {
                         ))
                         .strong(),
                     );
-                    ui.add(egui::Slider::new(&mut r.speed, 0.05..=1.0).text(t!("tools.speed")));
+                    ui.add(egui::Slider::new(&mut speed, replay::MIN_SPEED..=1.0).text(t!("tools.speed")));
                     ui.checkbox(&mut r.quad, t!("tools.quad"));
                 });
+                let sped = speed != r.speed;
                 drop(r);
+                if sped {
+                    self.engine.replay_set_speed(speed);
+                }
                 ui.horizontal(|ui| {
                     if ui.button(t!("tools.mark_in")).clicked() {
-                        self.engine.replay_mark_in();
+                        self.call("ReplayMarkIn", &Args::new());
                     }
                     if ui.button(t!("tools.mark_out")).clicked() {
-                        self.engine.replay_mark_out();
+                        self.call("ReplayMarkOut", &Args::new());
                     }
-                    for secs in [5.0, 10.0, 20.0] {
+                    for secs in ["5", "10", "20"] {
                         if ui.button(format!("{secs} s")).clicked() {
-                            self.engine.replay_mark_last(secs);
+                            self.call("ReplayMarkInOut", &Args::new().value(secs));
                         }
                     }
                     if ui.button(t!("tools.stop")).clicked() && !self.padlocked(bars::Guarded::Stop) {
@@ -295,6 +301,7 @@ impl App {
                 let mut r = self.engine.replay.lock().unwrap();
                 let names: Vec<String> = r.cams.iter().map(|c| c.name.clone()).collect();
                 let query = self.replay_query.clone();
+                let mut selected = r.selected;
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for (n, e) in r.events.iter_mut().enumerate() {
                         if !replay::matches(e, &query) {
@@ -306,7 +313,8 @@ impl App {
                                     play = Some(n);
                                 }
                                 let span = e.end_s - e.start_s;
-                                ui.label(format!("{} ({span:.1} s)", clock((e.start_s * 1000.0) as u64)));
+                                let time = format!("{} ({span:.1} s)", clock((e.start_s * 1000.0) as u64));
+                                ui.selectable_value(&mut selected, Some(n), time);
                                 let shown = names.get(e.camera).cloned().unwrap_or_default();
                                 egui::ComboBox::from_id_salt("cam").selected_text(shown).show_ui(ui, |ui| {
                                     for (c, name) in names.iter().enumerate() {
@@ -334,6 +342,7 @@ impl App {
                         });
                     }
                 });
+                r.selected = selected;
                 drop(r);
                 if let Some(n) = play
                     && let Some(id) = self.engine.replay_play(n)

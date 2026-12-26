@@ -43,6 +43,9 @@ fn older_files_keep_opening() {
     }
     p.remove("ndi_out");
     p.remove("omt_out");
+    for overlay in p["overlay_cfg"].as_array_mut().unwrap() {
+        overlay.as_object_mut().unwrap().remove("crop");
+    }
     // Outputs saved before they had a size and rate of their own.
     for list in ["records", "streams", "srt"] {
         for output in p[list].as_array_mut().unwrap() {
@@ -68,6 +71,7 @@ fn older_files_keep_opening() {
     assert!(back.hardware_decoding, "the card helps unless someone turned it off");
     assert_eq!(back.ndi_out, NetOutCfg::default(), "les sorties réseau restent éteintes");
     assert!(!back.omt_out.enabled);
+    assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
     let [first, second] = &back.multiviews;
     assert_eq!(
         (first.on_top, first.size(), second.on_top, second.size()),

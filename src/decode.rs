@@ -214,7 +214,17 @@ pub(crate) fn run_limited(cmd: Command, limit: Duration) -> Option<String> {
 /// Runs a command and returns how it ended and what it printed on `keep`, or
 /// `None` when it could not start or did not finish within `limit`: its whole
 /// tree is then ended, so a dead share or a stuck device cannot leave it behind.
-pub(crate) fn run_within(mut cmd: Command, keep: Output, limit: Duration) -> Option<(ExitStatus, String)> {
+pub(crate) fn run_within(cmd: Command, keep: Output, limit: Duration) -> Option<(ExitStatus, String)> {
+    run_until(cmd, keep, limit, || false)
+}
+
+/// The same, also ended as soon as `stop` says so.
+pub(crate) fn run_until(
+    mut cmd: Command,
+    keep: Output,
+    limit: Duration,
+    stop: impl Fn() -> bool,
+) -> Option<(ExitStatus, String)> {
     crate::platform::prepare_child(&mut cmd);
     let (stdout, stderr) = match keep {
         Output::Stdout => (Stdio::piped(), Stdio::null()),
@@ -232,7 +242,14 @@ pub(crate) fn run_within(mut cmd: Command, keep: Output, limit: Duration) -> Opt
             let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
         }
     });
-    let text = rx.recv_timeout(limit).ok();
+    let asked = std::time::Instant::now();
+    let text = loop {
+        let left = limit.saturating_sub(asked.elapsed());
+        match rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() && !stop() => {}
+            other => break other.ok(),
+        }
+    };
     if text.is_none() {
         crate::platform::end_process_tree(&mut child);
     }

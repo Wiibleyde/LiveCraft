@@ -482,7 +482,7 @@ fn check(dir: &str) -> Result<String, String> {
     // Overlay 8 and a countdown trigger through the same functions.
     engine.call("OverlayInput8In", &Args::new().input("11"))?;
     sleep(Duration::from_secs(4));
-    engine.replay_mark_last(2.0);
+    engine.replay_mark_last(2.0)?;
     let replay_input = engine.replay_play(0).ok_or("ralenti impossible")?;
     sleep(Duration::from_millis(1500));
     let replay_rt = engine.rt(replay_input).ok_or("entrée ralenti absente")?;
