@@ -311,6 +311,7 @@ impl Engine {
                                 if hurried {
                                     drift.hurry();
                                 }
+                                drift.lumped(ring.ahead());
                                 let take = drift.take(ring.queued(), FRAMES, held(ring, strip.may_wait));
                                 ring.discard(take.discard);
                                 drift.play_timed(&take, &mut tmp, &mut |b| ring.pull(b));

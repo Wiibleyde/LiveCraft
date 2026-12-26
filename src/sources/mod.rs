@@ -77,6 +77,8 @@ pub fn start_seeded(
     let waits = input.kind.has_timeline() || countdown;
     let rt = if let Kind::VideoCall { .. } = input.kind {
         InputRt::for_call()
+    } else if let Kind::Ndi { .. } | Kind::Omt { .. } = input.kind {
+        InputRt::for_lumps()
     } else if let Kind::Network { url, buffer_ms } = &input.kind
         && !crate::audio::may_run_ahead(url)
     {

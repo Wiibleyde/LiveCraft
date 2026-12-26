@@ -115,6 +115,20 @@ fn what_should_be_moving_is_live_feeds_and_files() {
     }
 }
 
+/// Only an NDI or OMT input's ring measures what of its sound came early.
+#[test]
+fn only_ndi_and_omt_sound_is_measured_as_coming_in_lumps() {
+    let in_lumps = |kind: Kind| {
+        let rt = start(&Input::new(1, "Son", kind), 64, 36, 25, false);
+        let measured = rt.audio.as_ref().map(|ring| ring.ahead().is_some());
+        rt.shutdown();
+        measured
+    };
+    assert_eq!(in_lumps(Kind::Ndi { source: String::new() }), Some(true));
+    assert_eq!(in_lumps(Kind::Omt { source: String::new() }), Some(true));
+    assert_eq!(in_lumps(Kind::Tone), Some(false));
+}
+
 fn secs(s: u64) -> Next {
     Next::After(Duration::from_secs(s))
 }

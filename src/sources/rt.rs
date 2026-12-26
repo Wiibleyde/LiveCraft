@@ -194,6 +194,11 @@ impl InputRt {
         Self::build(Some(Ring::new(0.3)), true, Some(Arc::default()), None)
     }
 
+    /// An NDI or OMT input's: its sound comes with each picture, in a lump.
+    pub(crate) fn for_lumps() -> Arc<Self> {
+        Self::build(Some(Ring::in_lumps(1.0)), true, None, None)
+    }
+
     /// A live network input, played by stream time. Its ring holds more than
     /// others', for the latency it may need (`playout`).
     pub(crate) fn for_network(fps: u32, buffer_ms: u32) -> Arc<Self> {

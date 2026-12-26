@@ -14,7 +14,7 @@ pub(super) fn cells(cfg: &MultiviewCfg, w: usize, h: usize) -> (Option<[Cell; 2]
     let (cw, ch) = (fw / cols as f32, fh * share / rows as f32);
     let grid =
         (0..cfg.size()).map(|n| [(n % cols) as f32 * cw, top + (n / cols) as f32 * ch, cw, ch]).collect();
-    let big = cfg.on_top.then(|| [[0.0, 0.0, fw / 2.0, top], [fw / 2.0, 0.0, fw / 2.0, top]]);
+    let big = cfg.on_top.then_some([[0.0, 0.0, fw / 2.0, top], [fw / 2.0, 0.0, fw / 2.0, top]]);
     (big, grid)
 }
 
