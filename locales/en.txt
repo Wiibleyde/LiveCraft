@@ -88,6 +88,9 @@ widgets.horizontal = Horizontal
 widgets.vertical = Vertical
 widgets.border = Border
 widgets.rounding = Rounding
+widgets.noise = Noise suppression
+widgets.noise_hint = Takes the noise out from under a voice, not music. Adds {ms} ms of delay.
+widgets.noise_amount = Amount
 widgets.shape = Shape
 widgets.shape_rectangle = Rectangle
 widgets.shape_ellipse = Ellipse
@@ -954,9 +957,10 @@ gpu.not_responding = the graphics card stopped responding: {error}
 gpu.picture_lost = picture lost on its way back from the graphics card
 
 # src/ui/plugin_chain.rs
-plugin_chain.title = Plug-ins
-plugin_chain.button_named = Plug-ins {name}
-plugin_chain.window_title = Plug-ins — {name}
+plugin_chain.title = Noise suppression and plug-ins
+plugin_chain.button_named = Noise suppression and plug-ins {name}
+plugin_chain.window_title = Sound treatment — {name}
+plugin_chain.noise_twice = This bus goes to Master: an input sent to both is heard twice there, {ms} ms apart. Send it to the bus only.
 plugin_chain.owner_input = input {id}
 plugin_chain.heading = Plug-ins (CLAP)
 plugin_chain.empty = No plug-in in this chain

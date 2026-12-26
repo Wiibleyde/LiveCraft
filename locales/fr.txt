@@ -88,6 +88,9 @@ widgets.horizontal = Horizontal
 widgets.vertical = Vertical
 widgets.border = Bordure
 widgets.rounding = Arrondi
+widgets.noise = Réduction de bruit
+widgets.noise_hint = Enlève le bruit sous une voix, pas pour la musique. Ajoute {ms} ms de retard.
+widgets.noise_amount = Dosage
 widgets.shape = Forme
 widgets.shape_rectangle = Rectangle
 widgets.shape_ellipse = Ellipse
@@ -954,9 +957,10 @@ gpu.not_responding = la carte graphique ne répond plus : {error}
 gpu.picture_lost = image perdue en revenant de la carte graphique
 
 # src/ui/plugin_chain.rs
-plugin_chain.title = Plug-ins
-plugin_chain.button_named = Plug-ins {name}
-plugin_chain.window_title = Plug-ins — {name}
+plugin_chain.title = Réduction de bruit et plug-ins
+plugin_chain.button_named = Réduction de bruit et plug-ins {name}
+plugin_chain.window_title = Traitement du son — {name}
+plugin_chain.noise_twice = Ce bus va sur Général : une entrée envoyée aux deux s'y entend deux fois, à {ms} ms d'écart. Envoyez-la sur le bus seul.
 plugin_chain.owner_input = entrée {id}
 plugin_chain.heading = Plug-ins (CLAP)
 plugin_chain.empty = Aucun plug-in dans cette chaîne

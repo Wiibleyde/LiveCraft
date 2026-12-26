@@ -23,6 +23,17 @@ pub fn prepare_child(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Runs this thread before ordinary ones: a thread that computes for long in
+/// each block is otherwise put aside in the middle of it, for tens of
+/// milliseconds.
+pub fn raise_this_thread() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    // SAFETY: the handle stands for the calling thread and needs no closing.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+}
+
 /// Whether the child has ended.
 pub fn has_exited(child: &mut Child) -> bool {
     !matches!(child.try_wait(), Ok(None))

@@ -398,6 +398,9 @@ pub fn end_process_tree_by_id(pid: u32) {
 /// Only Windows installers look for a running LiveCraft.
 pub fn announce_running() {}
 
+/// Takes rights that a program does not have by default here.
+pub fn raise_this_thread() {}
+
 /// The locale the session runs in, such as `fr_FR.UTF-8`.
 pub fn system_language() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty())

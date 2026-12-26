@@ -18,6 +18,7 @@ epaint_default_fonts = "0.37.0"
 getrandom = "0.3.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 libloading = "0.9.0"
+nnnoiseless = { version = "0.5.2", default-features = false }
 pollster = "1.0.1"
 rayon = "1.12.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "crypto"] }

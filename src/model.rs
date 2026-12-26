@@ -879,6 +879,21 @@ pub struct PluginSlot {
     pub state: String,
 }
 
+/// Noise suppression on an input, a bus or Master.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct NoiseCfg {
+    pub enabled: bool,
+    /// From 0, the sound as it came, to 1, only what is left of it.
+    pub amount: f32,
+}
+
+impl Default for NoiseCfg {
+    fn default() -> Self {
+        Self { enabled: false, amount: 1.0 }
+    }
+}
+
 /// Per-input sound settings.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -900,6 +915,7 @@ pub struct AudioCfg {
     pub comp_ratio: f32,
     pub comp_threshold: f32,
     pub gate_threshold: f32,
+    pub noise: NoiseCfg,
     pub visible: bool,
     pub pfl: bool,
     /// Run after the built-in treatment, before the fader.
@@ -931,6 +947,7 @@ impl Default for AudioCfg {
             comp_ratio: 1.0,
             comp_threshold: -20.0,
             gate_threshold: -90.0,
+            noise: NoiseCfg::default(),
             visible: true,
             pfl: false,
             plugins: Vec::new(),
@@ -1793,13 +1810,22 @@ pub struct BusCfg {
     pub muted: bool,
     pub send_to_master: bool,
     pub device: String,
+    /// On the summed bus, before its plug-ins.
+    pub noise: NoiseCfg,
     /// Run on the summed bus, before its level.
     pub plugins: Vec<PluginSlot>,
 }
 
 impl Default for BusCfg {
     fn default() -> Self {
-        Self { level: 1.0, muted: false, send_to_master: false, device: String::new(), plugins: Vec::new() }
+        Self {
+            level: 1.0,
+            muted: false,
+            send_to_master: false,
+            device: String::new(),
+            noise: NoiseCfg::default(),
+            plugins: Vec::new(),
+        }
     }
 }
 
@@ -1877,6 +1903,7 @@ pub struct Project {
     pub master_muted: bool,
     pub buses: [BusCfg; BUSES],
     pub master_device: String,
+    pub master_noise: NoiseCfg,
     /// Run on the Master sum, before its level.
     pub master_plugins: Vec<PluginSlot>,
     pub headphones_device: String,
@@ -1969,6 +1996,7 @@ impl Project {
             master_muted: false,
             buses: Default::default(),
             master_device: String::new(),
+            master_noise: NoiseCfg::default(),
             master_plugins: Vec::new(),
             headphones_device: String::new(),
             headphones_level: 1.0,

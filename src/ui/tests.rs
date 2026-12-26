@@ -2099,6 +2099,37 @@ fn a_plugin_added_in_the_audio_settings_treats_the_sound() {
     end(h);
 }
 
+/// Noise suppression is ticked in an input's sound settings, and for a bus and
+/// Master in the window of their FX button.
+#[test]
+fn noise_suppression_is_set_on_an_input_a_bus_and_master() {
+    const TONE: u64 = 16;
+    let mut p = small_project();
+    // A bus shows once an input goes to it.
+    p.inputs[0].audio.buses |= 0b10;
+    let mut h = desk(p);
+    h.state_mut().editing = Some(TONE);
+    h.state_mut().edit_tab = 8;
+    h.run_steps(3);
+    click_shown(&mut h, "Réduction de bruit");
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Dosage").set_value_accesskit(0.5);
+    h.run_steps(3);
+    let input =
+        |h: &Harness<'static, App>| project(h).inputs.iter().find(|i| i.id == TONE).unwrap().audio.noise;
+    assert_eq!((input(&h).enabled, input(&h).amount), (true, 0.5));
+    h.state_mut().editing = None;
+    h.run_steps(3);
+
+    click(&mut h, "Réduction de bruit et plug-ins Bus A");
+    click(&mut h, "Réduction de bruit");
+    assert!(project(&h).buses[0].noise.enabled);
+    assert!(!project(&h).master_noise.enabled);
+    click(&mut h, "Réduction de bruit et plug-ins Général");
+    click(&mut h, "Réduction de bruit");
+    assert!(project(&h).master_noise.enabled);
+    end(h);
+}
+
 /// A network input that stops sending pictures gets a red frame and a
 /// counter on its card; a still image beside it stays as it was.
 #[test]
