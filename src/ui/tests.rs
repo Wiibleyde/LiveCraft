@@ -514,6 +514,83 @@ fn every_settings_tab_and_tool_window_opens() {
     end(h);
 }
 
+/// The overlay's box is dragged over the output to move it, and with Shift to
+/// resize it; what is saved follows the pointer.
+#[test]
+fn an_overlay_picture_is_placed_by_dragging_its_box() {
+    let mut p = small_project();
+    p.overlay_cfg[2].pip = true;
+    p.overlay_cfg[2].placement = Placement { x: 0.1, y: 0.2, scale: 0.4 };
+    let mut h = desk(p);
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 2;
+    h.run_steps(4);
+    let cfg = |h: &Harness<'static, App>| project(h).overlay_cfg[2];
+    let drag = |h: &mut Harness<'static, App>, by: egui::Vec2, modifiers: egui::Modifiers| {
+        let from = h.get_by_role_and_label(egui::accesskit::Role::Button, "Incrustation 3").rect().center();
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(from + by * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(from + by);
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    };
+    // The box is 340 points wide, at the output's 16:9.
+    let (w, hgt) = (340.0, 340.0 * 9.0 / 16.0);
+    drag(&mut h, vec2(0.25 * w, 0.3 * hgt), egui::Modifiers::NONE);
+    let moved = cfg(&h).placement;
+    assert!((moved.x - 0.35).abs() < 0.01 && (moved.y - 0.5).abs() < 0.01, "{moved:?}");
+    assert_eq!(moved.scale, 0.4, "moving keeps the size");
+    drag(&mut h, vec2(-0.1 * w, 0.0), egui::Modifiers::SHIFT);
+    let sized = cfg(&h).placement;
+    assert!((sized.scale - 0.3).abs() < 0.01, "{sized:?}");
+    assert_eq!((sized.x, sized.y), (moved.x, moved.y), "resizing keeps the place");
+
+    let left = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Coupe gauche");
+    left.set_value_accesskit(0.5);
+    h.run_steps(3);
+    assert_eq!(cfg(&h).crop, [0.5, 0.0, 0.0, 0.0]);
+    let shown = h.get_by_role_and_label(egui::accesskit::Role::Button, "Incrustation 3").rect();
+    assert!((shown.width() - 0.15 * w).abs() < 1.5, "the box is what the crop leaves: {shown:?}");
+    drag(&mut h, vec2(-0.9 * w, 0.0), egui::Modifiers::NONE);
+    let x = cfg(&h).placement.x;
+    assert!((x + 0.55).abs() < 0.01, "a cropped picture reaches the edges: {x}");
+    end(h);
+}
+
+/// A moment clicked in the replay window is the one the functions act on, and
+/// the cameras ticked there are those a control surface records.
+#[test]
+fn the_replay_window_shares_its_choices_with_the_functions() {
+    let mut h = desk(small_project());
+    h.state_mut().replay_open = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "CAM 2").click();
+    h.run_steps(3);
+    let engine = h.state().engine.clone();
+    assert_eq!(engine.replay.lock().unwrap().chosen, [2]);
+    {
+        let mut r = engine.replay.lock().unwrap();
+        let event =
+            |start_s: f64| crate::replay::Event { start_s, end_s: start_s + 5.0, ..Default::default() };
+        r.events = vec![event(10.0), event(70.0)];
+        r.started = Some(Instant::now());
+    }
+    h.run_steps(3);
+    click(&mut h, "00:10 (5.0 s)");
+    assert_eq!(engine.replay.lock().unwrap().selected, Some(0));
+    engine.call("ReplaySelectNextEvent", &Args::new()).unwrap();
+    assert_eq!(engine.replay.lock().unwrap().selected, Some(1));
+    engine.replay.lock().unwrap().started = None;
+    end(h);
+}
+
 /// The settings say what composes the picture, and unticking the card really
 /// moves the work to the processor without the output stopping.
 #[test]
@@ -1518,6 +1595,8 @@ fn every_named_function_is_known_and_leaves_the_desk_working() {
         "StartSRTOutput",
         "StartNetOutput",
         "StartStopNetOutput",
+        "ReplayStartRecording",
+        "ReplayStartStopRecording",
     ];
     for (name, _) in Function::NAMED.iter().filter(|(n, _)| !writes.contains(n) && *n != "RemoveInput") {
         for value in ["1", "50", "A", ""] {

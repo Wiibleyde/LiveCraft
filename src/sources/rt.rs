@@ -133,6 +133,11 @@ pub struct InputRt {
     pub audio: Option<Arc<Ring>>,
     peak: AtomicU32,
     replay: Mutex<Option<ReplayPlay>>,
+    /// A replay clip is asked for, playing or paused, until it ends.
+    replay_loaded: AtomicBool,
+    replay_stop: AtomicBool,
+    /// The playing clip's speed, as `f32` bits: it may change on the way.
+    replay_speed: AtomicU32,
     pub(super) strokes: Mutex<Vec<Stroke>>,
     pub(super) strokes_gen: AtomicU64,
     /// Processes started for this input. A source that keeps restarting
@@ -238,6 +243,9 @@ impl InputRt {
             audio: audio.map(Arc::new),
             peak: AtomicU32::new(0),
             replay: Mutex::new(None),
+            replay_loaded: AtomicBool::new(false),
+            replay_stop: AtomicBool::new(false),
+            replay_speed: AtomicU32::new(1.0f32.to_bits()),
             strokes: Mutex::new(Vec::new()),
             strokes_gen: AtomicU64::new(0),
             launches: AtomicU64::new(0),
@@ -523,8 +531,45 @@ impl InputRt {
 
     /// Plays a replay clip on the Replay input.
     pub fn play_replay(&self, play: ReplayPlay) {
+        let mut waiting = lock(&self.replay);
+        self.set_replay_speed(play.speed);
+        self.replay_stop.store(false, Ordering::Relaxed);
+        self.replay_loaded.store(true, Ordering::Relaxed);
         self.playing.store(true, Ordering::Relaxed);
-        *lock(&self.replay) = Some(play);
+        *waiting = Some(play);
+    }
+
+    /// Whether a clip is playing, paused or about to.
+    pub fn replay_loaded(&self) -> bool {
+        self.replay_loaded.load(Ordering::Relaxed)
+    }
+
+    /// Ends the clip where it is; its last picture stays.
+    pub fn stop_replay(&self) {
+        let mut waiting = lock(&self.replay);
+        *waiting = None;
+        self.replay_stop.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn replay_stopped(&self) -> bool {
+        self.replay_stop.load(Ordering::Relaxed)
+    }
+
+    /// The clip is over, unless another was asked for meanwhile.
+    pub(crate) fn end_replay(&self) {
+        let waiting = lock(&self.replay);
+        if waiting.is_none() {
+            self.replay_loaded.store(false, Ordering::Relaxed);
+            self.playing.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_replay_speed(&self, speed: f32) {
+        self.replay_speed.store(speed.max(0.01).to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn replay_speed(&self) -> f32 {
+        f32::from_bits(self.replay_speed.load(Ordering::Relaxed))
     }
 
     /// The clip asked for, once.

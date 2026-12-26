@@ -94,7 +94,8 @@ LiveCraft itself; any image or video can replace them.
 transition slots, a T-bar, fade to black and Quick Play.
 
 **Layers and overlays.** Scenes with layers, eight overlay channels that remember what they showed,
-picture-in-picture with borders, and a second mixer as an input.
+picture-in-picture placed by dragging it over the output, with crop and borders, and a second mixer as an
+input.
 
 **Picture.** Colour correction, chroma, luma and colour keys, LUTs (`.cube` and PNG), blur, sharpen
 and alpha masks, plus scopes and safe areas.
@@ -117,7 +118,8 @@ the separate recordings per input and recordings with an editing profile always 
 (they take only a division of the rate), as a smaller size on those would cost processor time. When the
 processor composes, every output is made at the project's size, and only the frame rate division applies.
 
-**Show tools.** Instant replay with events and tags and marks that stay exact when frames are dropped, playlists, triggers, data sources from CSV,
+**Show tools.** Instant replay with events and tags and marks that stay exact when frames are dropped, driven
+from the window, a control surface or a script, and exported by function as one MP4 per angle; playlists, triggers, data sources from CSV,
 scripts, VISCA PTZ control, a telestrator, video delays that show an input again with its sound up to
 ten seconds later, and a web controller for phones and tablets.
 

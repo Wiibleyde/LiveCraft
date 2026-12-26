@@ -310,7 +310,16 @@ pub(super) fn draw_overlay<C: Canvas>(out: &mut C, pic: &C::Pic, o: &OverlayDraw
     let p = if o.cfg.pip { o.cfg.placement } else { Placement::FULL };
     let (mut x, mut y) = (fw * p.x, fh * p.y);
     let (mut w, mut h) = (fw * p.scale, fh * p.scale);
-    let mut crop = [0.0; 4];
+    let mut crop = if o.cfg.pip { o.cfg.crop } else { [0.0; 4] };
+    // What the crop leaves of the source, in width and height.
+    let (across, down) = (1.0 - crop[0] - crop[1], 1.0 - crop[2] - crop[3]);
+    if across <= 0.0 || down <= 0.0 {
+        return;
+    }
+    x += crop[0] * w;
+    y += crop[2] * h;
+    w *= across;
+    h *= down;
     let mut opacity = 255.0;
     let t = o.t;
     match o.cfg.effect {
@@ -322,11 +331,11 @@ pub(super) fn draw_overlay<C: Canvas>(out: &mut C, pic: &C::Pic, o: &OverlayDraw
             h *= t;
         }
         TransKind::Wipe | TransKind::WipeReverse => {
-            crop[1] = 1.0 - t;
+            crop[1] += across * (1.0 - t);
             w *= t;
         }
         TransKind::VerticalWipe | TransKind::VerticalWipeReverse | TransKind::RollerDoor => {
-            crop[3] = 1.0 - t;
+            crop[3] += down * (1.0 - t);
             h *= t;
         }
         TransKind::Slide | TransKind::SlideReverse => x -= (x + w) * (1.0 - t),

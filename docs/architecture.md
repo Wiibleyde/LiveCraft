@@ -45,7 +45,8 @@ a minute; sound lost on the way is not made up for. A burst of a quarter of a se
 cut back as it lands. A block of sound is made at the start of the time it stands for and a picture after it
 is composed, so at any moment the sound is ahead. A stopped recording therefore keeps being fed, out of sight,
 until both reach the first picture boundary after the stop; only what fails to come within a second is padded.
-Closing the program waits for that, and for every file still being finished. Streams stop at once.
+Closing the program waits for that, and for every file still being finished; replay exports get 15 seconds, then
+what is not whole is removed. Streams stop at once.
 
 ## Files
 
@@ -80,7 +81,7 @@ Closing the program waits for that, and for every file still being finished. Str
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
 | `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` sends the program |
-| `replay.rs` | Instant replay |
+| `replay.rs`, `replay_functions.rs`, `replay_export.rs` | Instant replay: the session, its moments and what playing one shows; its named functions and its part of the XML state; moments as files, one angle at a time, encoded again so each begins on its first picture |
 | `script_lines.rs` | Line scripts (`API.Function(...)`, `Sleep`, loops); a failed call is reported and ends the script |
 | `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash; the stop and sleep both script languages share |
 | `datasource.rs` | Titles linked to a CSV or text file, each file read once a second |

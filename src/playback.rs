@@ -670,15 +670,19 @@ pub fn run_replay(rt: &Arc<InputRt>, w: usize, h: usize, fps: u32) {
     let mut starts = std::collections::HashMap::new();
     while !rt.stopped() {
         let Some(play) = rt.take_replay() else {
+            // Stopped before it was taken.
+            if rt.replay_loaded() {
+                rt.end_replay();
+            }
             thread::sleep(Duration::from_millis(30));
             continue;
         };
-        rt.control(Transport::Play);
         rt.set_position(0);
         rt.set_duration((play.span_s.max(0.0) * 1000.0) as u64);
-        play_clip(rt, &play, w, h, fps, &mut starts);
-        rt.completed();
-        rt.control(Transport::Pause);
+        if play_clip(rt, &play, w, h, fps, &mut starts) {
+            rt.completed();
+        }
+        rt.end_replay();
     }
 }
 
@@ -698,7 +702,7 @@ fn first_pts(framecrc: &str) -> Option<f64> {
 }
 
 /// When a file's first picture is stamped, in seconds, or None before it has one.
-fn first_picture_s(file: &str) -> std::io::Result<Option<f64>> {
+pub(crate) fn first_picture_s(file: &str) -> std::io::Result<Option<f64>> {
     let probe = crate::ffmpeg::command()
         .args(["-v", "error", "-copyts", "-i", file, "-map", "0:v:0", "-c", "copy"])
         .args(["-frames:v", "1", "-f", "framecrc", "-"])
@@ -747,6 +751,7 @@ struct Tile {
     ended: bool,
 }
 
+/// Whether the clip came to its end, not cut short by a stop or another clip.
 fn play_clip(
     rt: &Arc<InputRt>,
     play: &ReplayPlay,
@@ -754,16 +759,17 @@ fn play_clip(
     h: usize,
     fps: u32,
     starts: &mut std::collections::HashMap<String, f64>,
-) {
+) -> bool {
     let quad = play.clips.len() > 1;
     let (cw, ch) = if quad { (w / 2, h / 2) } else { (w, h) };
+    let cut_short = || rt.stopped() || rt.replay_waiting() || rt.replay_stopped();
     let mut tiles = Vec::new();
     for clip in play.clips.iter().take(4) {
         // Probing a file takes a while: give up if the show is closing or
         // another moment was asked for meanwhile.
-        if rt.stopped() || rt.replay_waiting() {
+        if cut_short() {
             rt.kill_children();
-            return;
+            return false;
         }
         let first = match starts.get(&clip.file) {
             Some(s) => Ok(Some(*s)),
@@ -779,7 +785,7 @@ fn play_clip(
         let out = match decoder {
             Err(_) => {
                 rt.set_status(ffmpeg_missing());
-                return;
+                return true;
             }
             Ok(None) => None,
             Ok(Some(mut child)) => {
@@ -791,27 +797,26 @@ fn play_clip(
         tiles.push(Tile { ended: out.is_none(), out, picture: Frame::new(cw, ch), read: 0 });
     }
     let period = Duration::from_secs_f64(1.0 / fps as f64);
-    // Slow motion walks through the moment slower than the show's clock.
-    let step = play.speed.max(0.01) as f64 / fps as f64;
     let mut next = Instant::now();
-    let mut ticks = 0u64;
+    // Slow motion walks through the moment slower than the show's clock.
+    let mut walked = 0.0f64;
     let mut last_shown = false;
-    while !rt.stopped() {
-        if rt.replay_waiting() {
-            break;
+    let ended = loop {
+        if cut_short() {
+            break false;
         }
         if !rt.is_playing() {
             thread::sleep(Duration::from_millis(15));
             next = Instant::now();
             continue;
         }
-        let mut clock = ticks as f64 * step;
+        let mut clock = walked;
         if clock >= play.span_s {
             // Ticks rarely land on the out mark. The picture on screen at that
             // moment is the moment's last, so show it once before stopping
             // instead of ending a tick early on the picture before.
             if last_shown {
-                break;
+                break true;
             }
             last_shown = true;
             clock = play.span_s - 1e-6;
@@ -830,7 +835,7 @@ fn play_clip(
             }
         }
         if tiles.iter().all(|t| t.ended && t.read == 0) {
-            break;
+            break true;
         }
         let mut picture = Frame::solid(w, h, [0, 0, 0]);
         for (n, tile) in tiles.iter().enumerate() {
@@ -842,8 +847,8 @@ fn play_clip(
             }
         }
         rt.publish(picture);
-        ticks += 1;
-        rt.set_position((ticks as f64 * step * 1000.0) as u64);
+        walked += rt.replay_speed() as f64 / fps as f64;
+        rt.set_position((walked * 1000.0) as u64);
         next += period;
         let now = Instant::now();
         if next > now {
@@ -851,8 +856,9 @@ fn play_clip(
         } else {
             next = now;
         }
-    }
+    };
     rt.kill_children();
+    ended
 }
 
 #[cfg(test)]

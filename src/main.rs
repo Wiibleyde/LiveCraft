@@ -60,6 +60,8 @@ mod plugins;
 mod production_clock;
 mod ptz;
 mod replay;
+mod replay_export;
+mod replay_functions;
 mod script_lines;
 mod scripting;
 mod secret;

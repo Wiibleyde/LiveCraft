@@ -521,6 +521,7 @@ windows.overlays_title = Incrustations et stingers
 windows.overlay_n = Incrustation {n}
 windows.full_frame = Plein cadre
 windows.pip = Image dans l'image
+windows.pip_hint = Glisser pour déplacer, Maj + glisser pour redimensionner. Dessiné sur la sortie.
 windows.effect = Effet
 windows.closes_after = Se ferme après
 windows.zero_stays = 0 : reste
@@ -819,6 +820,16 @@ extras.ptz_missing_address = Adresse de la caméra manquante
 replay.encoder_label = Ralenti : {name}
 replay.choose_camera = Choisissez au moins une caméra
 replay.input_name = Ralenti
+replay.not_recording = Le ralenti n'enregistre pas
+replay.no_mark_in = Marquez d'abord l'entrée
+replay.no_event = Aucun moment sur lequel agir
+replay.no_input = Le projet n'a pas d'entrée Ralenti
+replay.too_many = {max} caméras au maximum
+replay.export_folder = Donnez le nom d'un dossier dans celui des enregistrements, pas un chemin : {value}
+replay.export_no_picture = son enregistrement n'a aucune image
+replay.export_no_answer = FFmpeg n'a pas terminé le fichier
+replay.export_short = l'enregistrement s'arrête avant la fin du moment
+replay.export_failed = Export du ralenti échoué : {reason}
 
 # src/vmix_import.rs
 import.effect_skipped = {title} : effet « {effect} » non repris

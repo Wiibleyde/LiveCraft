@@ -882,9 +882,7 @@ impl App {
                 RichText::new(t!("input_settings.layers.layer_n", n = self.selected_layer + 1)).strong(),
             );
             placement_editor(ui, &mut l.placement);
-            for (n, name) in crop_names().into_iter().enumerate() {
-                ui.add(egui::Slider::new(&mut l.crop[n], 0.0..=0.9).text(name));
-            }
+            crop_editor(ui, &mut l.crop);
             border_editor(ui, &mut l.border);
         }
     }
@@ -1073,16 +1071,6 @@ fn delay_editor(ui: &mut egui::Ui, id: u64, source: &mut Option<u64>, ms: &mut u
     let gb = |bytes: usize| format!("{:.1}", bytes as f64 / 1e9);
     note(ui, &t!("input_settings.delay.memory", used = gb(used), limit = gb(crate::delay::BUDGET)));
     note(ui, t!("input_settings.delay.sound"));
-}
-
-/// Labels of the four crop sliders: left, right, top, bottom.
-fn crop_names() -> [&'static str; 4] {
-    [
-        t!("input_settings.crop_left"),
-        t!("input_settings.crop_right"),
-        t!("input_settings.crop_top"),
-        t!("input_settings.crop_bottom"),
-    ]
 }
 
 pub(super) fn category_name(c: &Category) -> String {

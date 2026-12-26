@@ -269,6 +269,32 @@ fn overlay_picture_in_picture_stays_in_its_box() {
     assert_eq!(out.data[(10 * 100 + 10) * 4 + 1], 0);
 }
 
+#[test]
+fn a_cropped_overlay_keeps_its_place_as_it_wipes_on() {
+    // Red on the left half of the source, green on the right.
+    let mut pic = Frame::solid(100, 100, [255, 0, 0]);
+    pic.fill_round(50.0, 0.0, 50.0, 100.0, 0.0, [0, 255, 0], 255);
+    let pic = Arc::new(pic);
+    let cfg = OverlayCfg {
+        pip: true,
+        placement: Placement { x: 0.2, y: 0.2, scale: 0.6 },
+        crop: [0.5, 0.0, 0.0, 0.5],
+        effect: TransKind::Wipe,
+        ..OverlayCfg::default()
+    };
+    let shown = |t: f32| {
+        let mut out = Frame::solid(100, 100, [0, 0, 0]);
+        draw_overlay(&mut out, &pic, &OverlayDraw { id: 1, t, cfg });
+        [(30, 30), (55, 30), (75, 30), (55, 60)].map(|(x, y)| {
+            let i = (y * 100 + x) * 4;
+            [out.data[i], out.data[i + 1]]
+        })
+    };
+    let (black, green) = ([0, 0], [0, 255]);
+    assert_eq!(shown(1.0), [black, green, green, black], "only the top right quarter is left");
+    assert_eq!(shown(0.5), [black, green, black, black], "half of what is left, from its own edge");
+}
+
 /// Someone in front of a green screen, standing in the middle.
 fn presenter(w: usize, h: usize) -> Frame {
     let mut f = Frame::solid(w, h, [0, 255, 0]);

@@ -521,6 +521,7 @@ windows.overlays_title = Overlays and stingers
 windows.overlay_n = Overlay {n}
 windows.full_frame = Full frame
 windows.pip = Picture in picture
+windows.pip_hint = Drag to move, Shift + drag to resize. Drawn over the output.
 windows.effect = Effect
 windows.closes_after = Closes after
 windows.zero_stays = 0: stays
@@ -819,6 +820,16 @@ extras.ptz_missing_address = Camera address missing
 replay.encoder_label = Replay: {name}
 replay.choose_camera = Choose at least one camera
 replay.input_name = Replay
+replay.not_recording = The replay is not recording
+replay.no_mark_in = Mark in first
+replay.no_event = No moment to act on
+replay.no_input = The project has no Replay input
+replay.too_many = At most {max} cameras
+replay.export_folder = Give the name of a folder in the recordings folder, not a path: {value}
+replay.export_no_picture = its recording holds no picture
+replay.export_no_answer = FFmpeg did not finish the file
+replay.export_short = the recording stops before the end of the moment
+replay.export_failed = Replay export failed: {reason}
 
 # src/vmix_import.rs
 import.effect_skipped = {title}: effect “{effect}” not imported

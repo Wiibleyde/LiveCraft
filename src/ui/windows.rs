@@ -61,7 +61,14 @@ impl App {
                     ui.label(RichText::new(t!("windows.zero_stays")).small().color(DIM));
                 });
                 if c.pip {
+                    ui.label(RichText::new(t!("windows.pip_hint")).small().color(DIM));
+                    let shown = current.and_then(|id| project.inputs.iter().find(|i| i.id == id));
+                    let shown = shown.map_or(t!("windows.overlay_n", n = n + 1), |i| i.name.clone());
+                    let output = self.program_tex.as_ref().map(|t| t.id());
+                    let aspect = project.out_w as f32 / project.out_h.max(1) as f32;
+                    placement_canvas(ui, output, &mut c.placement, c.crop, &shown, aspect);
                     placement_editor(ui, &mut c.placement);
+                    crop_editor(ui, &mut c.crop);
                     border_editor(ui, &mut c.border);
                 }
             } else {

@@ -464,7 +464,7 @@ impl Show {
     }
 
     fn replay_input(&self) -> Option<u64> {
-        self.engine.replay.lock().unwrap().input
+        self.engine.replay_input()
     }
 
     /// One minute of replay recording per cycle: sessions start and stop as
@@ -534,7 +534,7 @@ impl Show {
                 "liste en coupe, élément suivant".into()
             }
             7 => {
-                self.engine.replay_mark_last(4.0);
+                self.engine.replay_mark_last(4.0)?;
                 let last = self.engine.replay.lock().unwrap().events.len().checked_sub(1);
                 let input = last.and_then(|i| self.engine.replay_play(i)).ok_or("ralenti impossible")?;
                 self.replay_check = Some(self.engine.rt(input).map_or(0, |r| r.completions()));
