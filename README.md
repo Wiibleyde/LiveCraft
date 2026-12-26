@@ -100,8 +100,8 @@ rectangle, ellipse), and a second mixer as an input.
 **Picture.** Colour correction, chroma, luma and colour keys, LUTs (`.cube` and PNG), blur, sharpen
 and alpha masks from an image or a shape, plus scopes and safe areas.
 
-**Audio.** Master and buses A to G, per-input gate, compressor, ten-band EQ, delay, solo and
-headphones, with several output devices. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
+**Audio.** Master and buses A to G, noise suppression on any of them or on an input, per-input gate,
+compressor, ten-band EQ, delay, solo and headphones, with several output devices. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
 or Master, with their own windows and their settings saved in the project. LiveCraft looks for them
 in the standard CLAP folders and in `CLAP_PATH`.
 

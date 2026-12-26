@@ -7,6 +7,7 @@ LiveCraft stands on other people's work.
 | Component | Used for | License |
 | --- | --- | --- |
 | Ubuntu Light font, through `epaint_default_fonts` | Text in titles and the clock when no installed font is chosen | Ubuntu Font Licence 1.0 |
+| RNNoise by the Xiph.Org Foundation, through its Rust port [`nnnoiseless`](https://github.com/jneem/nnnoiseless), trained network included | Noise suppression | BSD-3-Clause, [below](#rnnoise-and-nnnoiseless) |
 | Other egui default fonts, through `eframe` | The interface | OFL 1.1 and Ubuntu Font Licence 1.0 |
 
 ## In the Windows installer
@@ -45,6 +46,12 @@ cargo metadata --format-version 1
 | [MediaMTX](https://github.com/bluenviron/mediamtx) | The local streaming server of `--livecheck` | MIT. Downloaded by `scripts/livecheck-tools.ps1`; not shipped. |
 | [VB-CABLE](https://vb-audio.com/Cable/) | The virtual microphone of `--livecheck` | Donationware by VB-Audio, installed separately; not shipped. |
 
+## In the source only, for tests
+
+| Component | Used for | License |
+| --- | --- | --- |
+| `fixtures/speech.wav`: three seconds of "After Love" by Sara Teasdale, read for [LibriVox](https://archive.org/details/spc266_2508_librivox) | The test of the noise suppression | Public domain |
+
 ## Design references
 
 - The public vMix documentation, for what the features do and for the names of
@@ -52,3 +59,40 @@ cargo metadata --format-version 1
 - [OBS Studio](https://github.com/obsproject/obs-studio), for ideas on doing less
   for what nobody is watching. OBS is GPL-2.0: ideas only, no code came from it,
   and none may. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## RNNoise and nnnoiseless
+
+```text
+Copyright (c) 2020, Joe Neeman
+Copyright (c) 2017, Mozilla
+Copyright (c) 2007-2017, Jean-Marc Valin
+Copyright (c) 2005-2017, Xiph.Org Foundation
+Copyright (c) 2003-2004, Mark Borgerding
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of the Xiph.Org Foundation nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

@@ -38,8 +38,10 @@ fn older_files_keep_opening() {
     p.remove("multiviews");
     p.remove("hardware_decoding");
     p.remove("master_plugins");
+    p.remove("master_noise");
     for bus in p["buses"].as_array_mut().unwrap() {
         bus.as_object_mut().unwrap().remove("plugins");
+        bus.as_object_mut().unwrap().remove("noise");
     }
     p.remove("ndi_out");
     p.remove("omt_out");
@@ -62,6 +64,7 @@ fn older_files_keep_opening() {
         let audio = i["audio"].as_object_mut().unwrap();
         audio.remove("delay_ms");
         audio.remove("plugins");
+        audio.remove("noise");
         if let Some(title) = i["kind"].get_mut("Title").and_then(|t| t.as_object_mut()) {
             title.remove("font");
             title.remove("size");
@@ -72,6 +75,8 @@ fn older_files_keep_opening() {
     assert!(back.hardware_decoding, "the card helps unless someone turned it off");
     assert_eq!(back.ndi_out, NetOutCfg::default(), "les sorties réseau restent éteintes");
     assert!(!back.omt_out.enabled);
+    let noise = back.inputs.iter().map(|i| i.audio.noise).chain(back.buses.iter().map(|b| b.noise));
+    assert!(noise.chain([back.master_noise]).all(|n| !n.enabled), "the sound is left as it was");
     assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
     let [first, second] = &back.multiviews;
     assert_eq!(

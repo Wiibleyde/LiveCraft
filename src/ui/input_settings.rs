@@ -1312,6 +1312,8 @@ fn tab_audio(ui: &mut egui::Ui, input: &mut Input) {
         ui.checkbox(&mut a.pfl, t!("input_settings.audio.pfl"));
     });
     ui.separator();
+    noise_editor(ui, &mut a.noise);
+    ui.separator();
     ui.label(RichText::new(t!("input_settings.audio.compressor")).strong());
     ui.add(egui::Slider::new(&mut a.comp_ratio, 1.0..=20.0).text(t!("input_settings.audio.ratio")));
     ui.add(

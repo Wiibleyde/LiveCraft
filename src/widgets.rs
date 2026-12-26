@@ -1,7 +1,7 @@
 //! Small drawing helpers and window content that holds no state of its own.
 
 use crate::frame::Frame;
-use crate::model::{Border, Input, Layer, Placement, Project, Shape, ShapeKind};
+use crate::model::{Border, Input, Layer, NoiseCfg, Placement, Project, Shape, ShapeKind};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
@@ -472,6 +472,15 @@ pub fn shape_editor(ui: &mut egui::Ui, s: &mut Shape, none: &str, aspect: f32) {
 /// The shape of what a crop leaves of a picture.
 pub fn cropped_aspect(aspect: f32, crop: [f32; 4]) -> f32 {
     aspect * (1.0 - crop[0] - crop[1]).max(0.01) / (1.0 - crop[2] - crop[3]).max(0.01)
+}
+
+pub fn noise_editor(ui: &mut egui::Ui, n: &mut NoiseCfg) {
+    ui.checkbox(&mut n.enabled, RichText::new(t!("widgets.noise")).strong());
+    let ms = crate::dsp::NOISE_FRAMES * 1000 / crate::clock::AUDIO_RATE;
+    ui.label(RichText::new(t!("widgets.noise_hint", ms = ms)).small().color(DIM));
+    if n.enabled {
+        ui.add(egui::Slider::new(&mut n.amount, 0.0..=1.0).text(t!("widgets.noise_amount")));
+    }
 }
 
 /// The box a picture is placed in: the output's shape, at a fixed width.

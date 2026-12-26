@@ -149,6 +149,24 @@ impl App {
         }
     }
 
+    fn bus_noise(&mut self, ui: &mut egui::Ui, owner: Owner, project: &Project) {
+        let Owner::Bus(b) = owner else { return };
+        let bus = (b as usize).checked_sub(1);
+        let before = bus.map_or(project.master_noise, |b| project.buses[b].noise);
+        let mut noise = before;
+        noise_editor(ui, &mut noise);
+        if noise.enabled && bus.is_some_and(|b| project.buses[b].send_to_master) {
+            let ms = crate::dsp::NOISE_FRAMES * 1000 / crate::clock::AUDIO_RATE;
+            ui.label(RichText::new(t!("plugin_chain.noise_twice", ms = ms)).small().color(DIM));
+        }
+        if noise != before {
+            self.with(|s| match bus {
+                Some(b) => s.project.buses[b].noise = noise,
+                None => s.project.master_noise = noise,
+            });
+        }
+    }
+
     fn plugin_params(
         &mut self,
         ui: &mut egui::Ui,
@@ -184,7 +202,7 @@ impl App {
             });
     }
 
-    /// The chain of a bus or Master, in its own window.
+    /// The treatment of a bus or Master, in its own window.
     pub(super) fn bus_plugins_window(&mut self, ctx: &egui::Context, project: &Project) {
         let Some(owner) = self.plugins_for else { return };
         let Some(slots) = plugins::chain(project, owner) else {
@@ -194,11 +212,13 @@ impl App {
         let mut open = true;
         egui::Window::new(t!("plugin_chain.window_title", name = owner_name(owner)))
             .open(&mut open)
-            .default_size([440.0, 260.0])
+            .default_size([440.0, 340.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(460.0)
-                    .show(ui, |ui| self.plugin_chain(ui, owner, slots));
+                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                    self.bus_noise(ui, owner, project);
+                    ui.separator();
+                    self.plugin_chain(ui, owner, slots);
+                });
             });
         if !open {
             self.plugins_for = None;
