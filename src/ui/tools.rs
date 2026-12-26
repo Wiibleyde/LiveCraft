@@ -15,7 +15,9 @@ impl App {
         let mut open = true;
         let mut clocks = project.clocks.clone();
         let running = self.with(|s| s.clock.running());
+        let shown_message = self.with(|s| s.clock_message.clone());
         let mut action = None;
+        let mut message = None;
         egui::Window::new(t!("tools.clocks_title"))
             .id(egui::Id::unique("Horloges de production"))
             .open(&mut open)
@@ -97,10 +99,32 @@ impl App {
                         ui.separator();
                     });
                 }
+                ui.label(RichText::new(t!("tools.presenter_message")).strong());
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut self.clock_message_draft)
+                        .hint_text(t!("tools.presenter_message_hint"))
+                        .desired_width(220.0);
+                    let typed = named(ui.add(edit), t!("tools.presenter_message_field"));
+                    let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if named(ui.button(t!("tools.presenter_send")), t!("tools.presenter_send")).clicked()
+                        || entered
+                    {
+                        message = Some(self.clock_message_draft.clone());
+                    }
+                    if named(ui.button(t!("tools.presenter_clear")), t!("tools.presenter_clear")).clicked() {
+                        message = Some(String::new());
+                    }
+                });
+                if !shown_message.is_empty() {
+                    ui.label(RichText::new(t!("tools.presenter_shown", message = shown_message)).color(DIM));
+                }
             });
         self.clocks_open = open;
         if let Some(name) = action {
             self.call(name, &Args::new());
+        }
+        if let Some(text) = message {
+            self.call("SetClockMessage", &Args::new().value(&text));
         }
         if clocks != project.clocks {
             self.with(|s| s.project.clocks = clocks);

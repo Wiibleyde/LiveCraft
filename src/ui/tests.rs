@@ -208,6 +208,34 @@ fn a_production_clock_can_show_the_show_and_its_buttons_start_pause_and_reset_it
     end(h);
 }
 
+/// Added from the menu, a production clock opens its settings, where the
+/// clock it shows is picked; the message typed in the Clocks window reaches
+/// the desk, and is cleared from there.
+#[test]
+fn a_production_clock_is_added_from_the_menu_and_the_clocks_window_sends_the_message() {
+    let mut h = desk(small_project());
+    click(&mut h, "Ajouter une entrée");
+    click(&mut h, "Couleur et mires");
+    click(&mut h, "Horloge de production");
+    let id = project(&h).inputs.iter().find(|i| matches!(i.kind, Kind::ProductionClock { .. })).map(|i| i.id);
+    let id = id.expect("the menu adds a production clock");
+    assert_eq!(h.state().editing, Some(id), "its settings open at once");
+    click(&mut h, "Afficher l'horloge de production 2");
+    let kind = project(&h).inputs.iter().find(|i| i.id == id).unwrap().kind.clone();
+    assert_eq!(kind, Kind::ProductionClock { clock: 1 });
+    click(&mut h, "Horloges et message…");
+    h.get_by_label("Texte du message").focus();
+    h.run_steps(2);
+    h.get_by_label("Texte du message").type_text("2 minutes");
+    h.run_steps(2);
+    click(&mut h, "Envoyer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "2 minutes");
+    assert!(h.query_by_label_contains("Affiché : 2 minutes").is_some(), "the window says what is shown");
+    click(&mut h, "Effacer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "");
+    end(h);
+}
+
 #[test]
 fn loading_a_project_does_not_reset_a_running_show_clock() {
     let h = desk(small_project());
@@ -1565,6 +1593,74 @@ fn a_presentation_is_added_and_its_card_buttons_turn_the_slides() {
     click(&mut h, "Diapositive précédente Conférence");
     until(&mut h, "retour à la deuxième", 5, 1);
     assert!(h.query_by_label("2/3").is_some());
+    end(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A presentation shows the slide going on air next beside the one on air,
+/// on its card and in its settings; any slide can be chosen as the next one,
+/// and sending it puts that slide on air. Needs PowerPoint or LibreOffice.
+#[test]
+fn a_presentation_shows_the_next_slide_and_sends_the_one_chosen() {
+    if crate::slides::Converter::find().is_none() {
+        eprintln!("ni PowerPoint ni LibreOffice : essai sauté");
+        return;
+    }
+    const COLOURS: [[u8; 3]; 5] =
+        [[230, 20, 20], [20, 200, 40], [30, 40, 220], [230, 200, 20], [200, 30, 200]];
+    let dir = std::env::temp_dir().join(format!("livecraft-ui-next-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let deck = dir.join("Culte.pptx");
+    crate::slides::write_test_deck(&deck, &COLOURS);
+    let mut p = Project::blank();
+    p.out_w = 320;
+    p.out_h = 180;
+    let mut h = desk(p);
+    h.state_mut().add_file(&deck);
+    h.run_steps(2);
+    let id = project(&h).inputs.last().unwrap().id;
+    let rt = h.state().engine.rt(id).unwrap();
+    let centre_is = |f: Option<Arc<crate::frame::Frame>>, want: usize| {
+        f.is_some_and(|f| {
+            let at = (f.h / 2 * f.w + f.w / 2) * 4;
+            f.data[at..at + 3].iter().zip(COLOURS[want]).all(|(a, b)| a.abs_diff(b) < 12)
+        })
+    };
+    let until = |h: &mut Harness<'static, App>, what: &str, secs: u64, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !ok() {
+            let failed = rt.status().filter(|s| s.contains("illisible") || s.contains("arrêté"));
+            assert!(failed.is_none(), "{what} : {failed:?}");
+            assert!(Instant::now() < deadline, "{what} : {:?}", rt.status());
+            wait(h, 50);
+        }
+    };
+    let on_air = |want: usize| rt.item() as usize == want && centre_is(rt.latest(), want);
+    let up_next = |want: usize| centre_is(rt.next_picture().1, want);
+    until(&mut h, "première diapositive et la suivante", 180, &|| {
+        on_air(0) && up_next(1) && rt.items() == 5
+    });
+    wait(&mut h, 100);
+    assert!(h.query_by_label("À suivre Culte").is_some(), "the card shows the next slide");
+    h.state_mut().editing = Some(id);
+    h.run_steps(3);
+    assert!(h.query_by_label("Diapositive à l'antenne").is_some());
+    assert!(h.query_by_label("Diapositive à suivre").is_some(), "the settings show the next slide");
+
+    click(&mut h, "Suivante : diapositive 1");
+    assert_eq!(rt.chosen_next(), None, "the slide on air cannot be the next one");
+    click(&mut h, "Suivante : diapositive 4");
+    assert_eq!(rt.chosen_next(), Some(3));
+    until(&mut h, "la 4 à suivre", 5, &|| up_next(3));
+    assert!(on_air(0), "choosing the next slide leaves the one on air");
+    click(&mut h, "Envoyer la suivante");
+    until(&mut h, "la 4 à l'antenne", 5, &|| on_air(3));
+    until(&mut h, "la 5 à suivre ensuite", 5, &|| up_next(4));
+    assert_eq!(rt.chosen_next(), None, "the choice is spent once on air");
+
+    click(&mut h, "Envoyer la suivante");
+    until(&mut h, "la dernière", 5, &|| on_air(4));
+    until(&mut h, "plus rien à suivre", 5, &|| rt.next_picture().1.is_none());
     end(h);
     let _ = std::fs::remove_dir_all(dir);
 }

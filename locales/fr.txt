@@ -31,7 +31,7 @@ bars.pause_inputs = Pause entrées
 bars.fullscreen = Plein écran
 bars.route_output = Sortie
 bars.route_preview = Aperçu
-bars.route_multiview2 = MultiView 2 (entrées)
+bars.route_multiview2 = MultiView 2
 bars.projects_filter = Projets
 bars.unreadable_project = Projet non ouvert : {file} : {error}
 bars.last_session_shown = {notice}. La dernière session est affichée à la place.
@@ -354,6 +354,8 @@ input_settings.layers.add = Ajouter une couche
 input_settings.layers.save_template = Enregistrer comme modèle
 input_settings.layers.template_name = Modèle {n}
 input_settings.layers.layer_n = Couche {n}
+input_settings.layers.widescreen = Dispositions 16:9
+input_settings.layers.vertical = Dispositions verticales
 input_settings.crop_left = Coupe gauche
 input_settings.crop_right = Coupe droite
 input_settings.crop_top = Coupe haut
@@ -658,6 +660,12 @@ tools.rgb = RVB
 tools.luma = Luminance
 tools.parade = Parade
 tools.vectorscope = Vectorscope
+tools.presenter_message = Message pour le présentateur
+tools.presenter_message_field = Texte du message
+tools.presenter_message_hint = 2 minutes, on conclut…
+tools.presenter_send = Envoyer le message
+tools.presenter_clear = Effacer le message
+tools.presenter_shown = Affiché : {message}
 
 # src/ui/audio_panel.rs
 audio_panel.outputs = SORTIES
@@ -998,12 +1006,19 @@ input_settings.net_source = Source
 input_settings.net_exact_name = Nom exact
 input_settings.net_searching = Recherche des sources…
 input_settings.net_none_yet = Aucune source {name} trouvée pour l'instant
+input_settings.production_clock_n = Afficher l'horloge de production {n}
+input_settings.production_clock_open = Horloges et message…
+input_settings.production_clock_tip = Le type d'horloge et le message pour le présentateur se règlent dans la fenêtre Horloges de production.
 settings.net_title = Sorties NDI et OMT : le programme avec le son Général
 settings.net_name = Nom
 settings.net_connections = {net} « {name} » : {count} connexion(s)
 settings.net_stop = Arrêter NDI / OMT
 settings.net_start = Démarrer NDI / OMT
 settings.net_rename_note = Un nouveau nom s'applique au prochain démarrage
+settings.multiview_on_top = Aperçu et Sortie en haut
+settings.multiview_cells = {n} entrées
+settings.multiview_in_order = Les entrées dans leur ordre
+settings.multiview_chosen = Choisies case par case
 settings.about_ndi = NDI® est une marque déposée de Vizrt NDI AB (ndi.video). Le runtime NDI et la bibliothèque OMT (Open Media Transport) s'installent séparément.
 
 # src/slides.rs
@@ -1028,6 +1043,14 @@ slides.next_named = Diapositive suivante {name}
 slides.change = Changer de présentation…
 slides.position = Diapositive {at} sur {count}
 slides.converted_by = Diapositives converties par PowerPoint, sinon par LibreOffice
+slides.up_next = À suivre
+slides.up_next_named = À suivre {name}
+slides.on_air = À l'antenne
+slides.on_air_picture = Diapositive à l'antenne
+slides.up_next_picture = Diapositive à suivre
+slides.choose_next = Choisir la diapositive suivante :
+slides.choose_next_n = Suivante : diapositive {n}
+slides.send_next = Envoyer la suivante
 
 # src/sets.rs, src/ui/virtual_set.rs (virtual sets)
 model.kind.virtual_set = Plateau virtuel
@@ -1061,6 +1084,8 @@ functions.not_a_set = Cette entrée n'est pas un plateau virtuel
 functions.not_a_list = Cette entrée n'est pas une liste
 functions.no_such_item = La liste n'a pas d'élément {n}
 functions.camera_not_found = Caméra introuvable : {name}
+functions.layout_not_found = Disposition introuvable : {name}
+functions.no_layers = Cette entrée n'a pas de couches
 
 # src/dvd.rs
 dvd.not_video_ifo = VIDEO_TS.IFO n'est pas une table DVD-Video
@@ -1108,6 +1133,7 @@ settings.rate_part = 1/{n} de la cadence du projet ({fps} i/s)
 
 # src/delay.rs, src/ui/input_settings.rs (Video Delay)
 model.kind.video_delay = Retard vidéo
+model.kind.production_clock = Horloge de production
 inputs.add_video_delay = Retard vidéo
 inputs.add_video_delay_tip = Montre une autre entrée un peu plus tard, avec son son
 inputs.video_delay_name = Retard vidéo
@@ -1120,7 +1146,10 @@ input_settings.delay.sound = Le son est celui de l'entrée retardée, après ses
 functions.not_a_delay = Cette entrée n'est pas un retard vidéo
 functions.delay_loops = Ce retard se montrerait lui-même : choisissez une autre entrée
 functions.edit_loops = Changement refusé : le retard vidéo « {name} » se montrerait lui-même
+functions.unknown_clock_type = Type d'horloge inconnu : {value} (Clock, Event, Recording, Streaming, TimeRemaining ou Show)
+functions.not_a_production_clock = Cette entrée n'est pas une horloge de production
 inputs.undo_unlinked = Laissé sans source, car il se serait montré lui-même : {names}
+inputs.production_clock = Horloge de production
 
 # src/ui/updates.rs
 update.available = LiveCraft {version} est disponible
@@ -1135,3 +1164,15 @@ update.up_to_date = Vérifié le {when} : LiveCraft est à jour.
 update.found = Vérifié le {when} : LiveCraft {version} est disponible.
 update.check_now = Vérifier maintenant
 update.what_is_sent = Une seule demande à l'API publique de GitHub, quelques secondes après le démarrage et au plus une fois par jour. Elle ne porte que le nom et la version du programme, rien sur vos projets. GitHub voit votre adresse IP, comme pour toute page web ; Windows peut aussi vérifier le certificat de GitHub auprès de son émetteur.
+
+# src/layouts.rs
+layouts.side_by_side = Côte à côte
+layouts.three_across = Trois de front
+layouts.two_by_two = Deux par deux
+layouts.pip_top_left = Incrustation en haut à gauche
+layouts.pip_top_right = Incrustation en haut à droite
+layouts.pip_bottom_left = Incrustation en bas à gauche
+layouts.pip_bottom_right = Incrustation en bas à droite
+layouts.split_top_bottom = Partagé haut et bas
+layouts.three_stacked = Trois empilés
+layouts.face_over_screen = Un visage au-dessus d'un écran

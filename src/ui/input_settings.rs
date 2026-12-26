@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dsp::EQ_BANDS;
+use crate::layouts::{BUILTINS, Group};
 use crate::plugins::Owner;
 
 fn tab_names() -> [&'static str; 10] {
@@ -197,6 +198,18 @@ impl App {
                     ui.label(t!("input_settings.colour"));
                     ui.color_edit_button_srgb(color);
                 });
+            }
+            Kind::ProductionClock { clock } => {
+                ui.horizontal(|ui| {
+                    for n in 0..project.clocks.len() {
+                        let r = ui.selectable_value(clock, n, t!("tools.clock_n", n = n + 1));
+                        named(r, t!("input_settings.production_clock_n", n = n + 1));
+                    }
+                });
+                if ui.button(t!("input_settings.production_clock_open")).clicked() {
+                    self.clocks_open = true;
+                }
+                ui.label(RichText::new(t!("input_settings.production_clock_tip")).small().color(DIM));
             }
             Kind::Title {
                 text,
@@ -528,6 +541,7 @@ impl App {
                             ui.label(t!("slides.position", at = at, count = count));
                         }
                     });
+                    self.next_slide_editor(ui, id, rt, &number);
                     // The card has room for the start of it only.
                     if let Some(msg) = rt.status() {
                         ui.label(RichText::new(msg).color(ORANGE));
@@ -631,6 +645,52 @@ impl App {
             other => {
                 ui.label(RichText::new(other.label()).color(DIM));
             }
+        }
+    }
+
+    /// The slide on air beside the one going next, which any other slide can
+    /// be chosen as before it is sent.
+    fn next_slide_editor(&mut self, ui: &mut egui::Ui, id: u64, rt: &crate::sources::InputRt, number: &str) {
+        let ctx = ui.ctx().clone();
+        let on_air = self.thumb(&ctx, id);
+        let next = self.next_slide(&ctx, id);
+        let size = vec2(200.0, 112.5);
+        ui.horizontal(|ui| {
+            for (picture, caption, name) in [
+                (on_air, t!("slides.on_air"), t!("slides.on_air_picture")),
+                (next, t!("slides.up_next"), t!("slides.up_next_picture")),
+            ] {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(caption).small().color(DIM));
+                    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                    if let Some((t, aspect)) = picture {
+                        ui.painter().image(t, fit(rect, aspect), full_uv(), Color32::WHITE);
+                    }
+                    named(r, name);
+                });
+            }
+        });
+        let count = rt.items();
+        if count == 0 {
+            return;
+        }
+        ui.label(t!("slides.choose_next"));
+        let chosen = rt.chosen_next();
+        ui.horizontal_wrapped(|ui| {
+            let on_air = rt.item();
+            for n in 0..count {
+                let label = egui::Button::selectable(chosen == Some(n), format!("{}", n + 1));
+                let r = ui.add_enabled(n != on_air, label);
+                if named(r, t!("slides.choose_next_n", n = n + 1)).clicked() {
+                    rt.choose_next((chosen != Some(n)).then_some(n));
+                }
+            }
+        });
+        let ready = rt.next_item().is_some();
+        let send = ui.add_enabled(ready, egui::Button::new(t!("slides.send_next")));
+        if send.clicked() {
+            self.call("NextPicture", &Args::new().input(number));
         }
     }
 
@@ -796,13 +856,24 @@ impl App {
             }
             for t in &project.layer_templates {
                 if ui.button(&t.name).clicked() {
-                    // A template brings the layout, not the pictures in it.
-                    for (l, m) in input.layers.iter_mut().zip(&t.layers) {
-                        l.placement = m.placement;
-                        l.crop = m.crop;
-                        l.border = m.border;
-                    }
+                    take_places(&mut input.layers, &t.layers);
                 }
+            }
+        });
+        ui.horizontal(|ui| {
+            let groups = [
+                (Group::Widescreen, t!("input_settings.layers.widescreen")),
+                (Group::Vertical, t!("input_settings.layers.vertical")),
+            ];
+            for (group, label) in groups {
+                ui.menu_button(label, |ui| {
+                    for b in BUILTINS.iter().filter(|b| b.group == group) {
+                        if ui.button(b.label()).clicked() {
+                            take_places(&mut input.layers, &b.layers());
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
         if let Some(l) = input.layers.get_mut(self.selected_layer) {
@@ -816,6 +887,15 @@ impl App {
             }
             border_editor(ui, &mut l.border);
         }
+    }
+}
+
+/// A template brings the layout, not the pictures in it.
+fn take_places(layers: &mut [Layer], places: &[Layer]) {
+    for (l, m) in layers.iter_mut().zip(places) {
+        l.placement = m.placement;
+        l.crop = m.crop;
+        l.border = m.border;
     }
 }
 

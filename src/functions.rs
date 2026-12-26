@@ -148,6 +148,7 @@ macro_rules! named_functions {
 
 named_functions! {
     ActiveInput,
+    ApplyLayerTemplate,
     Audio,
     AudioAuto,
     AudioAutoOff,
@@ -195,6 +196,8 @@ named_functions! {
     SelectIndex,
     SetAlpha,
     SetBalance,
+    SetClockMessage,
+    SetClockType,
     SetCountdown,
     SetFader,
     SetGain,
@@ -319,6 +322,25 @@ impl Engine {
         a.target(&self.state.lock().unwrap())
     }
 
+    /// The type of the production clock a Production Clock input shows.
+    fn set_clock_type(&self, a: &Args) -> Result<(), String> {
+        let value = a.value.as_deref().unwrap_or_default();
+        let kind = crate::production_clock::type_named(value)
+            .ok_or_else(|| t!("functions.unknown_clock_type", value = value).to_string())?;
+        let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
+        let Some(Kind::ProductionClock { clock }) = s.input(id).map(|i| i.kind.clone()) else {
+            return Err(t!("functions.not_a_production_clock").into());
+        };
+        let c = s.project.clocks.get_mut(clock).ok_or(t!("functions.not_a_production_clock"))?;
+        c.kind = kind;
+        // At minutes a running show clock would look frozen, as in the Clocks window.
+        if kind == ClockType::Show && c.precision == 0 {
+            c.precision = 1;
+        }
+        Ok(())
+    }
+
     fn with_input(&self, a: &Args, f: impl FnOnce(&mut Input)) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
         let id = a.target(&s)?;
@@ -388,6 +410,12 @@ impl Engine {
                 return self.countdown_function(function.named().unwrap_or_default(), a);
             }
             F::SetText => return self.set_text(a),
+            // Without a value, the message is cleared.
+            F::SetClockMessage => {
+                let message = a.value.as_deref().unwrap_or_default().trim().to_string();
+                self.state.lock().unwrap().clock_message = message;
+            }
+            F::SetClockType => return self.set_clock_type(a),
             F::SetInputName => {
                 let v = a.value.clone().unwrap_or_default();
                 self.with_input(a, |i| i.name = v)?;
@@ -417,6 +445,7 @@ impl Engine {
             F::LayerOn | F::LayerOff | F::LayerOnOff => return self.layer_function(function, a),
             F::ListItemOn | F::ListItemOff | F::ListItemOnOff => return self.list_item_function(function, a),
             F::VirtualSet => return self.virtual_set_function(a),
+            F::ApplyLayerTemplate => return self.layout_function(a),
             // Milliseconds, held to what memory allows at the project's size.
             F::SetVideoDelay => {
                 let mut s = self.state.lock().unwrap();
@@ -651,7 +680,8 @@ impl Engine {
                     Some(Kind::PowerPoint { .. })
                 );
                 let to = if slides { at.clamp(0, count - 1) } else { (at + count) % count };
-                rt.control(Transport::Select(to as u64));
+                let chosen = rt.chosen_next().filter(|_| slides && step > 0);
+                rt.control(Transport::Select(chosen.unwrap_or(to as u64)));
             }
             _ => {
                 {
@@ -768,6 +798,21 @@ impl Engine {
         s.set_camera(id, n, a.duration, Instant::now());
         Ok(())
     }
+
+    /// Moves an input's layers to a built-in layout (`SideBySide`...) or to
+    /// one of the operator's templates by name, gliding over a Duration.
+    fn layout_function(&self, a: &Args) -> Result<(), String> {
+        let wanted = a.value.as_deref().unwrap_or("").trim();
+        let mut s = self.state.lock().unwrap();
+        let id = a.target(&s)?;
+        let layout = crate::layouts::find(wanted, &s.project.layer_templates)
+            .ok_or_else(|| t!("functions.layout_not_found", name = wanted))?;
+        if s.input(id).is_none_or(|i| i.layers.is_empty()) {
+            return Err(t!("functions.no_layers").into());
+        }
+        s.apply_layout(id, &layout, a.duration.unwrap_or(0), Instant::now());
+        Ok(())
+    }
 }
 
 fn default_record_dir() -> String {
@@ -847,6 +892,54 @@ mod tests {
         engine.shutdown();
     }
 
+    /// The presenter's message is set and cleared by function, and the
+    /// Production Clock input's picture changes with it; the clock's type is
+    /// set by function too, and the XML state carries both.
+    #[test]
+    fn the_presenter_message_and_the_clock_type_are_set_by_function() {
+        let mut p = Project::blank();
+        (p.out_w, p.out_h) = (320, 180);
+        p.inputs = vec![
+            Input::new(1, "Horloge", Kind::ProductionClock { clock: 0 }),
+            Input::new(2, "Caméra", Kind::Bars),
+        ];
+        let engine = Engine::start(p);
+        let rt = engine.rt(1).unwrap();
+        let under_the_clock = || {
+            rt.latest().map(|f| {
+                let (w, rows) = (f.w, f.h * 66 / 100..f.h * 84 / 100);
+                rows.flat_map(|y| (0..w).map(move |x| (y * w + x) * 4)).filter(|&i| f.data[i] > 100).count()
+            })
+        };
+        let until = |what: &str, ok: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        until("the clock is drawn", &|| under_the_clock().is_some());
+        assert_eq!(under_the_clock(), Some(0), "no message yet");
+
+        engine.call("SetClockMessage", &Args::new().value("Wrap up")).unwrap();
+        until("the message is drawn", &|| under_the_clock().is_some_and(|n| n > 50));
+        assert!(engine.xml_state().contains("<clocks message=\"Wrap up\">"));
+
+        engine.call("setclocktype", &Args::new().input("Horloge").value("show")).unwrap();
+        assert_eq!(engine.state.lock().unwrap().project.clocks[0].kind, ClockType::Show);
+        assert!(engine.xml_state().contains("<clock number=\"1\" type=\"Show\">"));
+        assert!(
+            engine.call("SetClockType", &Args::new().input("Caméra").value("Show")).is_err(),
+            "not a clock"
+        );
+        assert!(engine.call("SetClockType", &Args::new().input("Horloge").value("Sablier")).is_err());
+
+        engine.call("SetClockMessage", &Args::new()).unwrap();
+        until("the message is cleared", &|| under_the_clock() == Some(0));
+        assert!(engine.xml_state().contains("<clocks message=\"\">"));
+        engine.shutdown();
+    }
+
     #[test]
     fn a_video_delay_is_pointed_and_timed_by_name() {
         let mut p = Project::blank();
@@ -868,6 +961,43 @@ mod tests {
         assert_eq!(kind(), Kind::VideoDelay { source: Some(1), ms: 10_000 }, "held to ten seconds");
         call("SetVideoDelaySource", "2", "").unwrap();
         assert_eq!(kind(), Kind::VideoDelay { source: None, ms: 10_000 });
+        engine.shutdown();
+    }
+
+    /// A built-in layout or one of the operator's, by name, at once or gliding.
+    #[test]
+    fn a_layout_is_applied_by_name_with_an_optional_glide() {
+        let mut p = Project::blank();
+        p.inputs = vec![
+            Input::new(1, "Caméra", Kind::Bars),
+            Input::new(2, "Écran", Kind::Bars),
+            Input::new(3, "Scène", Kind::Scene)
+                .with_layers(vec![Layer::new(1, Placement::FULL), Layer::new(2, Placement::FULL)]),
+        ];
+        p.layer_templates = vec![LayerTemplate {
+            name: "Coin".into(),
+            layers: vec![Layer::new(0, Placement { x: 0.5, y: 0.5, scale: 0.5 })],
+        }];
+        let engine = Engine::start(p);
+        let call = |value: &str, duration: Option<u32>| {
+            let mut a = Args::new().input("Scène").value(value);
+            a.duration = duration;
+            engine.call("ApplyLayerTemplate", &a)
+        };
+        call("splittopbottom", None).unwrap();
+        let layers = || engine.state.lock().unwrap().input(3).unwrap().layers.clone();
+        assert_eq!(
+            layers()[1].crop,
+            crate::layouts::Builtin::named("SplitTopBottom").unwrap().layers()[1].crop
+        );
+        assert_eq!((layers()[0].input, layers()[1].input), (1, 2), "the pictures stay");
+        assert!(engine.state.lock().unwrap().layer_glides.is_empty(), "no Duration, no glide");
+        call("Coin", Some(60_000)).unwrap();
+        assert_eq!(layers()[0].placement, Placement { x: 0.5, y: 0.5, scale: 0.5 });
+        assert!(engine.state.lock().unwrap().layer_glides.contains_key(&3));
+        assert!(call("Nulle part", None).is_err());
+        let bare = Args::new().input("Caméra").value("SideBySide");
+        assert!(engine.call("ApplyLayerTemplate", &bare).is_err(), "no layers");
         engine.shutdown();
     }
 

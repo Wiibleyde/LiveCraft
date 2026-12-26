@@ -35,6 +35,7 @@ fn older_files_keep_opening() {
     let p = v.as_object_mut().unwrap();
     p.remove("overlay_last");
     p.remove("layer_templates");
+    p.remove("multiviews");
     p.remove("hardware_decoding");
     p.remove("master_plugins");
     for bus in p["buses"].as_array_mut().unwrap() {
@@ -67,6 +68,13 @@ fn older_files_keep_opening() {
     assert!(back.hardware_decoding, "the card helps unless someone turned it off");
     assert_eq!(back.ndi_out, NetOutCfg::default(), "les sorties réseau restent éteintes");
     assert!(!back.omt_out.enabled);
+    let [first, second] = &back.multiviews;
+    assert_eq!(
+        (first.on_top, first.size(), second.on_top, second.size()),
+        (true, 8, false, 16),
+        "the two layouts of before"
+    );
+    assert!(!first.chosen && !second.chosen);
     assert!(
         back.inputs.iter().all(|i| i.deinterlace.is_none()),
         "a file saved before the setting chose nothing"

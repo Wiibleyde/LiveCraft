@@ -337,6 +337,14 @@ impl Engine {
             flag(!net.is_empty()),
         ));
         x.push_str(&format!("<stats lateTicks=\"{}\"/>", self.stats.late_ticks.load(Ordering::Relaxed)));
+        let readings = self.clock_readings(&s, std::time::Instant::now());
+        x.push_str(&format!("<clocks message=\"{}\">", esc(&s.clock_message)));
+        for (n, c) in p.clocks.iter().enumerate() {
+            let (shown, _) = crate::production_clock::text_of(c, &readings);
+            let kind = crate::production_clock::type_name(c.kind);
+            x.push_str(&format!("<clock number=\"{}\" type=\"{kind}\">{}</clock>", n + 1, esc(&shown)));
+        }
+        x.push_str("</clocks>");
         x.push_str(&outputs_xml(&outputs));
         // Why an output stopped by itself, until recording or streaming
         // starts again. Stream keys are masked, as on screen.

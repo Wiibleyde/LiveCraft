@@ -87,6 +87,8 @@ struct Plan {
     fades: HashMap<u64, (Option<u64>, f32)>,
     /// Virtual set cameras part way through a move.
     set_views: HashMap<u64, SetView>,
+    /// Layers part way through a glide to a layout.
+    layer_views: HashMap<u64, Vec<Layer>>,
     /// Every input someone can see or hear right now, however deep.
     showing: HashSet<u64>,
     /// Each Video Delay as it runs, in the order to feed them.
@@ -137,6 +139,8 @@ impl State {
             .collect();
         let set_views =
             self.set_moves.keys().filter_map(|id| Some((*id, self.set_view(*id, now)?))).collect();
+        let layer_views =
+            self.layer_glides.keys().filter_map(|id| Some((*id, self.layer_view(*id, now)?))).collect();
         let mut seen = self.on_air();
         seen.extend(self.project.preview);
         seen.extend(watched);
@@ -153,6 +157,7 @@ impl State {
             preview: self.project.preview,
             fades,
             set_views,
+            layer_views,
         }
     }
 }
@@ -246,6 +251,10 @@ fn sig(id: u64, c: &Ctx, depth: u8) -> u64 {
         && let Some(v) = c.plan.set_views.get(&id)
     {
         [v.zoom, v.x, v.y].map(f32::to_bits).hash(&mut h);
+    }
+    for l in c.plan.layer_views.get(&id).into_iter().flatten() {
+        [l.placement.x, l.placement.y, l.placement.scale].map(f32::to_bits).hash(&mut h);
+        l.crop.map(f32::to_bits).hash(&mut h);
     }
     h.finish()
 }
