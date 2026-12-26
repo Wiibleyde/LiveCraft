@@ -67,10 +67,11 @@ impl LayerGlide {
     }
 }
 
-/// `from` part way to `to`: place and crop move, the rest is the layer's own.
+/// `from` part way to `to`: place, crop and shape move, the rest is the layer's own.
 fn layer_between(from: &Layer, to: &Layer, t: f32) -> Layer {
     let mut l = *to;
     l.placement = from.placement.lerp(to.placement, t);
+    l.shape = from.shape.lerp(to.shape, t);
     for k in 0..4 {
         l.crop[k] = from.crop[k] + (to.crop[k] - from.crop[k]) * t;
     }
@@ -672,6 +673,7 @@ impl State {
             l.placement = place.placement;
             l.crop = place.crop;
             l.border = place.border;
+            l.shape = place.shape;
         }
         let moved = input.layers != from;
         if ms > 0 && moved {

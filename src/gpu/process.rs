@@ -116,7 +116,7 @@ impl Painter {
         let out = self.work.texture(w, h, FORMAT);
         self.work.clear(&out);
         match fx::placement(w, h, &input.position, input.mirror) {
-            Placed::Box { crop, x, y, w, h } => self.work.blit(&out, cur, crop, x, y, w, h, 255, 0.0),
+            Placed::Box { crop, x, y, w, h } => self.work.blit(&out, cur, crop, [x, y, w, h], 255, 0.0, None),
             Placed::Turned(t) => self.work.turn(&out, cur, &t, 255),
         }
         out
@@ -133,6 +133,16 @@ impl Painter {
                     ..Params::default()
                 };
                 Some(self.effect(cur, e.crop, Pass::Lut, &params, None, Some(&table)))
+            }
+            EffectKind::AlphaMask if e.shape.is_on() => {
+                let (mask, border) = fx::shape_masks(e, cur.w, cur.h);
+                let mut params = Params { shape: mask.shape, edge: mask.edge, ..Params::default() };
+                if let Some(border) = border {
+                    let [r, g, b] = e.border.color.map(f32::from);
+                    params.colour = [r, g, b, 1.0];
+                    (params.turn, params.centre) = (border.shape, border.edge);
+                }
+                Some(self.effect(cur, e.crop, Pass::Shape, &params, None, None))
             }
             EffectKind::AlphaMask => {
                 let (w, h) = (cur.w, cur.h);

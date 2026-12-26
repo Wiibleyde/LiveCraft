@@ -94,11 +94,11 @@ LiveCraft itself; any image or video can replace them.
 transition slots, a T-bar, fade to black and Quick Play.
 
 **Layers and overlays.** Scenes with layers, eight overlay channels that remember what they showed,
-picture-in-picture placed by dragging it over the output, with crop and borders, and a second mixer as an
-input.
+picture-in-picture placed by dragging it over the output, with crop, borders and shapes (rounded
+rectangle, ellipse), and a second mixer as an input.
 
 **Picture.** Colour correction, chroma, luma and colour keys, LUTs (`.cube` and PNG), blur, sharpen
-and alpha masks, plus scopes and safe areas.
+and alpha masks from an image or a shape, plus scopes and safe areas.
 
 **Audio.** Master and buses A to G, per-input gate, compressor, ten-band EQ, delay, solo and
 headphones, with several output devices. [CLAP](https://cleveraudio.org) plug-ins on any input, bus

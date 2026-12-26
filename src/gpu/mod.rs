@@ -8,6 +8,7 @@ use crate::frame::{Frame, ROWS};
 use crate::fx::{self, Placed, Step, Turn};
 use crate::model::{Effect, EffectKind, Input, KeyMode, Position};
 use crate::nv12::Nv12;
+use crate::shape::Mask;
 use rayon::prelude::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -58,6 +59,8 @@ struct Params {
     key: [f32; 4],
     key_colour: [f32; 4],
     flags: [u32; 4],
+    shape: [f32; 4],
+    edge: [f32; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -72,6 +75,7 @@ enum Pass {
     Process,
     Lut,
     Mask,
+    Shape,
     Luma,
     Chroma,
     /// An input's NV12 planes into RGBA.
@@ -79,7 +83,7 @@ enum Pass {
 }
 
 impl Pass {
-    const ALL: [Pass; 13] = [
+    const ALL: [Pass; 14] = [
         Pass::Blit,
         Pass::Fill,
         Pass::Mix,
@@ -90,6 +94,7 @@ impl Pass {
         Pass::Process,
         Pass::Lut,
         Pass::Mask,
+        Pass::Shape,
         Pass::Luma,
         Pass::Chroma,
         Pass::FromNv12,
@@ -107,6 +112,7 @@ impl Pass {
             Pass::Process => "fs_process",
             Pass::Lut => "fs_lut",
             Pass::Mask => "fs_mask",
+            Pass::Shape => "fs_shape",
             Pass::Luma => "fs_luma",
             Pass::Chroma => "fs_chroma",
             Pass::FromNv12 => "fs_nv12",

@@ -12,6 +12,7 @@ use crate::model::*;
 use crate::nv12::{self, Nv12};
 use crate::outsize;
 use crate::sets;
+use crate::shape::{Mask, border_size};
 use crate::sources::{InputPicture, InputRt};
 use crate::text;
 use crate::transitions;
@@ -255,6 +256,8 @@ fn sig(id: u64, c: &Ctx, depth: u8) -> u64 {
     for l in c.plan.layer_views.get(&id).into_iter().flatten() {
         [l.placement.x, l.placement.y, l.placement.scale].map(f32::to_bits).hash(&mut h);
         l.crop.map(f32::to_bits).hash(&mut h);
+        let s = l.shape;
+        [s.x, s.y, s.w, s.h, s.rounding, s.softness].map(f32::to_bits).hash(&mut h);
     }
     h.finish()
 }

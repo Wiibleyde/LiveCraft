@@ -59,6 +59,7 @@ what is not whole is removed. Streams stop at once.
 | `triggers.rs` | What the desk asks of the running inputs, and the triggers: on an event or a playing time, each after its delay; one that fails says why |
 | `canvas.rs` | The steps of composing, which the processor and the graphics card both follow |
 | `frame.rs`, `fx.rs`, `transitions.rs` | Pixels on the processor: blending, scaling, colour, keys, effects. `fx.rs` also lists an input's processing steps and a key's settings, which the card follows too |
+| `shape.rs` | Shape masks: what a rounded rectangle or an ellipse keeps of a picture, and where its border lies. `gpu.wgsl` repeats its sums |
 | `gpu/`, `gpu.wgsl` | Pixels on the graphics card, with the same arithmetic. `mod.rs` is the painter; `device.rs` opens the card; `work.rs` gathers its commands, pictures and uploads; `readback.rs` brings pictures back; `canvas.rs` composes; `process.rs` applies an input's settings |
 | `cache.rs` | Small caches: keys by a shared value's address, and maps that start afresh when full |
 | `nv12.rs` | Pictures as encoders take them: NV12 planes in BT.709, made on the card or the processor |

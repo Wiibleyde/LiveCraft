@@ -45,6 +45,7 @@ fn older_files_keep_opening() {
     p.remove("omt_out");
     for overlay in p["overlay_cfg"].as_array_mut().unwrap() {
         overlay.as_object_mut().unwrap().remove("crop");
+        overlay.as_object_mut().unwrap().remove("shape");
     }
     // Outputs saved before they had a size and rate of their own.
     for list in ["records", "streams", "srt"] {
@@ -88,6 +89,20 @@ fn older_files_keep_opening() {
     assert!(back.records.iter().all(|r| own(&r.size, r.rate_div) == (true, 1)));
     assert!(back.streams.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
     assert!(back.srt.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
+}
+
+/// Layers, overlays and masks saved before there were shapes stay as they were.
+#[test]
+fn older_layers_and_masks_have_no_shape() {
+    let layer = r#"{"input":1,"visible":true,"placement":{"x":0.1,"y":0.1,"scale":0.5},
+        "crop":[0.0,0.0,0.0,0.0],"border":{"color":[1,2,3],"thickness":4.0,"radius":5.0}}"#;
+    let layer: Layer = serde_json::from_str(layer).unwrap();
+    assert_eq!((layer.shape, layer.border.radius), (Shape::default(), 5.0));
+    let mask =
+        r#"{"kind":"AlphaMask","enabled":true,"strength":0.4,"path":"m.png","crop":[0.0,0.0,0.0,0.0]}"#;
+    let mask: Effect = serde_json::from_str(mask).unwrap();
+    assert!(!mask.shape.is_on() && mask.path == "m.png");
+    assert!(!OverlayCfg::default().shape.is_on());
 }
 
 /// A camera's pictures carry no flag, so Auto looks at every one of them and

@@ -295,6 +295,88 @@ fn a_cropped_overlay_keeps_its_place_as_it_wipes_on() {
     assert_eq!(shown(0.5), [black, green, black, black], "half of what is left, from its own edge");
 }
 
+/// A round camera bubble with its border, over what is behind.
+#[test]
+fn a_layer_is_cut_to_a_circle_with_its_border_around_it() {
+    let pic = Arc::new(Frame::solid(1920, 1080, [0, 0, 255]));
+    let mut l = Layer::new(1, Placement { x: 0.25, y: 0.25, scale: 0.5 });
+    l.border = Border { color: [255, 0, 0], thickness: 20.0, radius: 0.0 };
+    l.shape = Shape { kind: ShapeKind::Ellipse, w: 9.0 / 16.0, ..Shape::default() };
+    let seen = |l: &Layer, x: usize, y: usize| {
+        let mut out = Frame::solid(1920, 1080, [0, 90, 0]);
+        draw_layer(&mut out, &pic, l, 255);
+        let i = (y * 1920 + x) * 4;
+        [out.data[i], out.data[i + 1], out.data[i + 2]]
+    };
+    let (under, border, picture) = ([0, 90, 0], [255, 0, 0], [0, 0, 255]);
+    // 540 across, centred on 960, 540; the border is 10 thick at half size.
+    assert_eq!(seen(&l, 960, 540), picture);
+    for reach in [(270, 0), (0, 270), (191, 191)] {
+        let at = |by: f32| {
+            let long = ((reach.0 * reach.0 + reach.1 * reach.1) as f32).sqrt();
+            let k = (270.0 + by) / long;
+            (960 + (reach.0 as f32 * k) as usize, 540 + (reach.1 as f32 * k) as usize)
+        };
+        let [inside, on, outside] = [-4.0, 5.0, 14.0].map(|by| {
+            let (x, y) = at(by);
+            seen(&l, x, y)
+        });
+        assert_eq!([inside, on, outside], [picture, border, under], "towards {reach:?}");
+    }
+
+    l.shape.inverted = true;
+    let corner = seen(&l, 500, 290);
+    assert_eq!([seen(&l, 960, 540), corner, seen(&l, 470, 540)], [under, picture, under]);
+    assert_eq!(seen(&l, 960 + 265, 540), border, "the border lies inside the hole");
+}
+
+/// The shape stays where it is while a wipe uncovers it.
+#[test]
+fn a_wipe_uncovers_an_overlays_shape_without_squeezing_it() {
+    let pic = Arc::new(Frame::solid(200, 200, [255, 255, 255]));
+    let cfg = OverlayCfg {
+        pip: true,
+        placement: Placement::FULL,
+        effect: TransKind::Wipe,
+        shape: Shape { kind: ShapeKind::Ellipse, w: 0.8, h: 0.8, ..Shape::default() },
+        border: Border { color: [90, 0, 0], thickness: 48.0, radius: 0.0 },
+        ..OverlayCfg::default()
+    };
+    let drawn = |t: f32| {
+        let mut out = Frame::solid(200, 200, [0, 0, 0]);
+        draw_overlay(&mut out, &pic, &OverlayDraw { id: 1, t, cfg });
+        out
+    };
+    let (half, whole) = (drawn(0.5), drawn(1.0));
+    let red = |f: &Frame, x: usize, y: usize| f.data[(y * 200 + x) * 4];
+    for y in 0..200 {
+        for x in 0..200 {
+            let expected = if x < 100 { red(&whole, x, y) } else { 0 };
+            assert_eq!(red(&half, x, y), expected, "{x}, {y}");
+        }
+    }
+    assert_eq!([red(&whole, 5, 5), red(&whole, 18, 100), red(&whole, 100, 100)], [0, 90, 255]);
+}
+
+/// From a full picture to a round bubble, the first and last moments look like
+/// what they leave and reach.
+#[test]
+fn a_shape_opens_and_closes_smoothly_between_two_layers() {
+    let none = Shape::default();
+    let round = Shape { kind: ShapeKind::Ellipse, w: 0.5, h: 0.8, softness: 0.2, ..none };
+    let box_ = [0.0, 0.0, 160.0, 90.0];
+    let corner = |s: Shape| Mask::of(&s, box_).cover(1.5, 1.5);
+    assert!(corner(none.lerp(round, 0.001)) > 0.9, "the whole picture at first");
+    assert_eq!(corner(none.lerp(round, 0.9)), 0.0);
+    assert!(corner(round.lerp(none, 0.999)) > 0.9, "the whole picture at last");
+    assert_eq!((none.lerp(round, 1.0), round.lerp(none, 1.0)), (round, none));
+    let small = Shape { w: 0.3, h: 0.6, softness: 0.0, ..round };
+    let half = round.lerp(small, 0.5);
+    assert!((half.w - 0.4).abs() < 1e-6 && (half.softness - 0.1).abs() < 1e-6, "{half:?}");
+    let square = Shape { kind: ShapeKind::Rectangle, ..none };
+    assert_eq!(round.lerp(square, 0.5), square, "nothing lies between two kinds");
+}
+
 /// Someone in front of a green screen, standing in the middle.
 fn presenter(w: usize, h: usize) -> Frame {
     let mut f = Frame::solid(w, h, [0, 255, 0]);

@@ -2,7 +2,7 @@
 //! Each slot fills the frame's width or height through its crop, so a layout
 //! fits whatever the frame's shape.
 
-use crate::model::{Border, Layer, LayerTemplate, Placement};
+use crate::model::{Layer, LayerTemplate, Placement};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
@@ -36,7 +36,7 @@ const PIP_SCALE: f32 = 0.3;
 const PIP_MARGIN: f32 = 0.03;
 
 fn slot(x: f32, y: f32, scale: f32, crop: [f32; 4]) -> Layer {
-    Layer { input: 0, visible: true, placement: Placement { x, y, scale }, crop, border: Border::default() }
+    Layer { crop, ..Layer::new(0, Placement { x, y, scale }) }
 }
 
 /// A full-height band from `from` to `to` across the frame, cut from the middle of its picture.

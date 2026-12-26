@@ -259,7 +259,7 @@ fn effects(input: Node, notes: &mut Vec<String>, title: &str) -> Vec<Effect> {
             }
         }
         let enabled = e.attribute("enabled") != Some("False");
-        out.push(Effect { kind, enabled, strength, path, crop });
+        out.push(Effect { kind, enabled, strength, path, crop, ..Effect::default() });
     }
     out
 }

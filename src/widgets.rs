@@ -1,7 +1,7 @@
 //! Small drawing helpers and window content that holds no state of its own.
 
 use crate::frame::Frame;
-use crate::model::{Border, Input, Layer, Placement, Project};
+use crate::model::{Border, Input, Layer, Placement, Project, Shape, ShapeKind};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
@@ -428,14 +428,50 @@ pub fn placement_editor(ui: &mut egui::Ui, p: &mut Placement) {
     ui.add(egui::Slider::new(&mut p.y, -1.0..=1.0).text(t!("widgets.vertical")));
 }
 
-pub fn border_editor(ui: &mut egui::Ui, b: &mut Border) {
+/// `rounding`: whether the border's own corners are used, not a shape's.
+pub fn border_editor(ui: &mut egui::Ui, b: &mut Border, rounding: bool) {
     ui.horizontal(|ui| {
         ui.label(t!("widgets.border"));
         ui.color_edit_button_srgb(&mut b.color);
         ui.add(egui::DragValue::new(&mut b.thickness).range(0.0..=40.0).suffix(" px"));
-        ui.label(t!("widgets.rounding"));
-        ui.add(egui::DragValue::new(&mut b.radius).range(0.0..=200.0).suffix(" px"));
+        if rounding {
+            ui.label(t!("widgets.rounding"));
+            ui.add(egui::DragValue::new(&mut b.radius).range(0.0..=200.0).suffix(" px"));
+        }
     });
+}
+
+/// The shape a picture is cut to. `none` names the choice of no shape, and
+/// `aspect` is the picture's own, once cropped.
+pub fn shape_editor(ui: &mut egui::Ui, s: &mut Shape, none: &str, aspect: f32) {
+    ui.horizontal(|ui| {
+        ui.label(t!("widgets.shape"));
+        ui.selectable_value(&mut s.kind, ShapeKind::None, none);
+        ui.selectable_value(&mut s.kind, ShapeKind::Rectangle, t!("widgets.shape_rectangle"));
+        ui.selectable_value(&mut s.kind, ShapeKind::Ellipse, t!("widgets.shape_ellipse"));
+        if s.kind == ShapeKind::Ellipse && ui.button(t!("widgets.shape_circle")).clicked() {
+            // Both sides stay within the sliders below.
+            let across = (s.w * aspect).min(s.h).max(0.05 * aspect.max(1.0)).min(aspect.min(1.0));
+            (s.w, s.h) = (across / aspect, across);
+        }
+    });
+    if !s.is_on() {
+        return;
+    }
+    ui.checkbox(&mut s.inverted, t!("widgets.shape_inverted"));
+    ui.add(egui::Slider::new(&mut s.x, 0.0..=1.0).text(t!("widgets.shape_x")));
+    ui.add(egui::Slider::new(&mut s.y, 0.0..=1.0).text(t!("widgets.shape_y")));
+    ui.add(egui::Slider::new(&mut s.w, 0.05..=1.0).text(t!("widgets.shape_width")));
+    ui.add(egui::Slider::new(&mut s.h, 0.05..=1.0).text(t!("widgets.shape_height")));
+    if s.kind == ShapeKind::Rectangle {
+        ui.add(egui::Slider::new(&mut s.rounding, 0.0..=1.0).text(t!("widgets.shape_rounding")));
+    }
+    ui.add(egui::Slider::new(&mut s.softness, 0.0..=1.0).text(t!("widgets.shape_softness")));
+}
+
+/// The shape of what a crop leaves of a picture.
+pub fn cropped_aspect(aspect: f32, crop: [f32; 4]) -> f32 {
+    aspect * (1.0 - crop[0] - crop[1]).max(0.01) / (1.0 - crop[2] - crop[3]).max(0.01)
 }
 
 /// The box a picture is placed in: the output's shape, at a fixed width.
