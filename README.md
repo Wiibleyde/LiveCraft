@@ -109,7 +109,8 @@ in the standard CLAP folders and in `CLAP_PATH`.
 
 **Outputs.** Two recorders, up to five stream destinations (RTMP or SRT) sharing one encode, with sound and picture
 kept on one shared clock over long recordings, separate recordings per
-input, SRT output, the program with sound as an NDI or OMT source, fullscreen and external windows,
+input, SRT output, up to eight NDI or OMT sources, each with its own picture (program, preview, multiview or an
+input) and sound (Master, a bus or the input's own), fullscreen and external windows,
 multiview. New recordings and streams use the graphics card's H.264 encoder by default (NVENC, Quick Sync or
 AMF, the first that passes a test encode), and libx264 when none does. A saved project keeps the codec it had. A recording can be set by quality (0 to 100) instead of a bitrate, which gives a steady picture
 quality at a size that follows the picture; streams and replay buffers keep their bitrate.
