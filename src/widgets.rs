@@ -3,6 +3,7 @@
 use crate::frame::Frame;
 use crate::model::{Border, Input, Layer, NoiseCfg, Placement, Project, Shape, ShapeKind};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
+use std::sync::Arc;
 
 pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 29);
@@ -467,6 +468,25 @@ pub fn shape_editor(ui: &mut egui::Ui, s: &mut Shape, none: &str, aspect: f32) {
         ui.add(egui::Slider::new(&mut s.rounding, 0.0..=1.0).text(t!("widgets.shape_rounding")));
     }
     ui.add(egui::Slider::new(&mut s.softness, 0.0..=1.0).text(t!("widgets.shape_softness")));
+}
+
+/// The picture an eyedropper is used on, and the colour clicked in it. `tex`
+/// may be smaller than `picture`, which is only asked for on a click.
+pub fn pick_colour(
+    ui: &mut egui::Ui,
+    tex: egui::TextureId,
+    size: egui::Vec2,
+    picture: impl FnOnce() -> Option<Arc<Frame>>,
+) -> Option<[u8; 3]> {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    ui.painter().image(tex, rect, full_uv(), Color32::WHITE);
+    let r = named(r, t!("widgets.eyedropper_picture")).on_hover_cursor(egui::CursorIcon::Crosshair);
+    let pos = r.interact_pointer_pos().filter(|_| r.clicked())?;
+    let f = picture()?;
+    let x = (((pos.x - rect.left()) / rect.width() * f.w as f32) as usize).min(f.w - 1);
+    let y = (((pos.y - rect.top()) / rect.height() * f.h as f32) as usize).min(f.h - 1);
+    let i = (y * f.w + x) * 4;
+    Some([f.data[i], f.data[i + 1], f.data[i + 2]])
 }
 
 /// The shape of what a crop leaves of a picture.

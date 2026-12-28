@@ -1,5 +1,5 @@
 //! Tool windows: production clocks, statistics, MultiCorder, Instant Replay,
-//! PTZ, Telestrator, title designer and picture scopes.
+//! PTZ, Telestrator and picture scopes.
 
 use super::settings::audio_pick;
 use super::*;
@@ -499,105 +499,6 @@ impl App {
             });
         if !open {
             self.telestrator_for = None;
-        }
-    }
-
-    pub(super) fn designer_window(&mut self, ctx: &egui::Context, project: &Project) {
-        let Some(id) = self.designer_for else { return };
-        let Some(Kind::Designed { objects, anim_ms }) =
-            project.inputs.iter().find(|i| i.id == id).map(|i| i.kind.clone())
-        else {
-            self.designer_for = None;
-            return;
-        };
-        let mut list = objects.clone();
-        let mut open = true;
-        egui::Window::new(t!("tools.designer_title"))
-            .id(egui::Id::unique("Titre personnalise"))
-            .open(&mut open)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                let mut remove = None;
-                for (n, o) in list.iter_mut().enumerate() {
-                    ui.push_id(n, |ui| {
-                        match o {
-                            TitleObject::Text { text, x, y, size, color, bold } => {
-                                ui.horizontal(|ui| {
-                                    ui.text_edit_singleline(text);
-                                    ui.color_edit_button_srgb(color);
-                                    ui.checkbox(bold, t!("tools.bold"));
-                                });
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(size, 0.01..=0.4).text(t!("tools.size")));
-                            }
-                            TitleObject::Rect { x, y, w, h, color, alpha } => {
-                                ui.horizontal(|ui| {
-                                    ui.label(t!("tools.shape"));
-                                    ui.color_edit_button_srgb(color);
-                                    ui.add(egui::Slider::new(alpha, 0..=255).text(t!("tools.opacity")));
-                                });
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(w, 0.0..=1.0).text(t!("tools.width")));
-                                ui.add(egui::Slider::new(h, 0.0..=1.0).text(t!("tools.height")));
-                            }
-                            TitleObject::Image { path, x, y, w, h } => {
-                                ui.add(egui::Label::new(RichText::new(path.as_str()).small()).truncate());
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(w, 0.0..=1.0).text(t!("tools.width")));
-                                ui.add(egui::Slider::new(h, 0.0..=1.0).text(t!("tools.height")));
-                            }
-                        }
-                        if ui.small_button(t!("tools.remove")).clicked() {
-                            remove = Some(n);
-                        }
-                        ui.separator();
-                    });
-                }
-                if let Some(n) = remove {
-                    list.remove(n);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(t!("tools.add_text")).clicked() {
-                        list.push(TitleObject::Text {
-                            text: t!("tools.default_text").into(),
-                            x: 0.1,
-                            y: 0.75,
-                            size: 0.07,
-                            color: [255, 255, 255],
-                            bold: true,
-                        });
-                    }
-                    if ui.button(t!("tools.add_shape")).clicked() {
-                        list.push(TitleObject::Rect {
-                            x: 0.08,
-                            y: 0.72,
-                            w: 0.5,
-                            h: 0.14,
-                            color: [20, 24, 34],
-                            alpha: 220,
-                        });
-                    }
-                    if ui.button(t!("tools.add_image")).clicked()
-                        && let Some(p) = FileDialog::new().pick_file()
-                    {
-                        let path = p.to_string_lossy().into_owned();
-                        list.push(TitleObject::Image { path, x: 0.8, y: 0.05, w: 0.15, h: 0.15 });
-                    }
-                });
-            });
-        if !open {
-            self.designer_for = None;
-        }
-        if list != objects {
-            self.with(|s| {
-                if let Some(i) = s.input_mut(id) {
-                    i.kind = Kind::Designed { objects: list, anim_ms };
-                }
-            });
-            self.queue_restart(id, true);
         }
     }
 

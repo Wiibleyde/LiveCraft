@@ -779,18 +779,10 @@ impl App {
         {
             ui.label(RichText::new(t!("input_settings.key.pick_hint")).small().color(DIM));
             let size = vec2(320.0, 320.0 / aspect);
-            let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-            ui.painter().image(tex, rect, full_uv(), Color32::WHITE);
-            if let (true, Some(pos)) = (r.clicked(), r.interact_pointer_pos()) {
-                let u = (pos.x - rect.left()) / rect.width();
-                let v = (pos.y - rect.top()) / rect.height();
-                if let Some(f) = self.engine.rt(input.id).and_then(|rt| rt.latest()) {
-                    let x = ((u * f.w as f32) as usize).min(f.w - 1);
-                    let y = ((v * f.h as f32) as usize).min(f.h - 1);
-                    let i = (y * f.w + x) * 4;
-                    input.key.color = [f.data[i], f.data[i + 1], f.data[i + 2]];
-                    self.picking_colour = false;
-                }
+            let picture = || self.engine.rt(input.id).and_then(|rt| rt.latest());
+            if let Some(c) = pick_colour(ui, tex, size, picture) {
+                input.key.color = c;
+                self.picking_colour = false;
             }
         }
     }
