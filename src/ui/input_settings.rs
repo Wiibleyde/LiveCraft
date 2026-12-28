@@ -64,7 +64,8 @@ impl App {
                                 6 => self.tab_layers(ui, &mut input, project),
                                 7 => tab_triggers(ui, &mut input),
                                 8 => {
-                                    tab_audio(ui, &mut input);
+                                    let channels = self.engine.rt(id).and_then(|rt| rt.channels());
+                                    tab_audio(ui, &mut input, channels);
                                     if input.kind.has_audio() {
                                         ui.separator();
                                         self.plugin_chain(ui, Owner::Input(id), &before.audio.plugins);
@@ -1284,16 +1285,59 @@ fn tab_triggers(ui: &mut egui::Ui, input: &mut Input) {
     }
 }
 
-fn tab_audio(ui: &mut egui::Ui, input: &mut Input) {
+/// Which of its source's channels an input plays, and how many there are to
+/// choose from once `channels` is known.
+fn channel_picker(ui: &mut egui::Ui, pick: &mut Option<ChannelPick>, channels: Option<usize>) {
+    let mut chosen = pick.is_some();
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut chosen, t!("input_settings.audio.choose_channels"))
+            .on_hover_text(t!("input_settings.audio.choose_channels_tip"));
+        if let Some(n) = channels {
+            ui.label(RichText::new(t!("input_settings.audio.source_channels", count = n)).color(DIM));
+        }
+    });
+    if chosen != pick.is_some() {
+        *pick = chosen.then(ChannelPick::default);
+    }
+    let Some(p) = pick else { return };
+    ui.horizontal(|ui| {
+        for (salt, name, side) in [
+            ("channel-left", t!("input_settings.audio.left"), &mut p.left),
+            ("channel-right", t!("input_settings.audio.right"), &mut p.right),
+        ] {
+            let label = ui.label(name).id;
+            egui::ComboBox::from_id_salt(salt)
+                .width(60.0)
+                .selected_text(side.to_string())
+                .show_ui(ui, |ui| {
+                    for n in 1..=ChannelPick::MOST {
+                        ui.selectable_value(side, n, n.to_string());
+                    }
+                })
+                .response
+                .labelled_by(label);
+        }
+    });
+    if let Some(n) = channels.filter(|n| p.sides().iter().any(|s| *s as usize > *n)) {
+        ui.label(RichText::new(t!("input_settings.audio.channel_missing", count = n)).small().color(ORANGE));
+    }
+    ui.label(RichText::new(t!("input_settings.audio.channels_then_sides")).small().color(DIM));
+}
+
+fn tab_audio(ui: &mut egui::Ui, input: &mut Input, channels: Option<usize>) {
     if !input.kind.has_audio() {
         ui.label(RichText::new(t!("input_settings.audio.no_audio")).color(DIM));
         return;
     }
+    let has_channels = input.kind.has_channels();
     let a = &mut input.audio;
     ui.add(egui::Slider::new(&mut a.gain_db, -20.0..=30.0).text(t!("input_settings.audio.gain_db")));
     ui.add(egui::Slider::new(&mut a.balance, -1.0..=1.0).text(t!("input_settings.audio.balance")));
     ui.add(egui::Slider::new(&mut a.delay_ms, 0.0..=1000.0).text(t!("input_settings.audio.delay_ms")));
     ui.add(egui::Slider::new(&mut a.headphones, 0.0..=1.0).text(t!("input_settings.audio.headphones")));
+    if has_channels {
+        channel_picker(ui, &mut a.source, channels);
+    }
     ui.horizontal(|ui| {
         ui.selectable_value(&mut a.channel, 0, t!("input_settings.audio.stereo"));
         ui.selectable_value(&mut a.channel, 1, t!("input_settings.audio.left_only"));

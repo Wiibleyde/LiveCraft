@@ -67,6 +67,8 @@ what is not whole is removed. Streams stop at once.
 | `sources/` | Live inputs. `mod.rs` starts one and picks how it runs, and keeps a source that panics from freezing silently; `rt.rs` is what an input shares with the mixer, and `Transport`, how the desk asks it to play, pause, move or jump; `ring.rs` its sound queue; `pipe.rs` what ffmpeg pipes and the filters that fit it; `decoder.rs` one ffmpeg run of an input and reading its pictures; `ffmpeg_log.rs` reading ffmpeg's log; `capture.rs` cameras, cards and streams through ffmpeg, restarted when lost; `synth.rs` the generated inputs (tone, clock, photos, ticker, countdown, titles, telestrator, system sound) and the item viewer photos and slides share; `audio_in.rs` sound devices |
 | `playback.rs`, `browser.rs`, `dvd.rs` | Where pictures and sound come from |
 | `capture_mode.rs` | The video modes a DirectShow camera lists (Windows only): which one to open at the show's size and rate, the picker's list, and the retry with no options |
+| `file_sound.rs` | A file's sound, decoded by an ffmpeg of its own; choosing other channels starts that one again alone, at the place being heard |
+| `channels.rs` | Which channels of its source an input plays: picking two among all, ffmpeg's filters for it, and how many the source has. NDI, OMT and system sound come with every channel; a stream or a device is read with 16 once channels are chosen, so that changing them opens nothing again |
 | `decode.rs` | Which files and streams the graphics card decodes |
 | `deinterlace.rs` | Deinterlacing cameras, streams and files: off, on, or only the pictures found or said to be interlaced |
 | `call.rs` | Video calls: the guest's link and page, and the call received in the windowless browser |
@@ -98,7 +100,7 @@ what is not whole is removed. Streams stop at once.
 | `instance.rs` | One window per person: a later start, such as a double-clicked project, hands its project to the window already open and ends |
 | `ui.rs`, `ui/`, `widgets.rs` | The window |
 | `i18n.rs`, `locales/` | Interface text: `t!("key")` reads it from one catalog per language |
-| `selftest.rs`, `playtest.rs`, `calltest.rs`, `delaytest.rs` | `--selftest`: real end-to-end checks |
+| `selftest.rs`, `playtest.rs`, `calltest.rs`, `delaytest.rs`, `channeltest.rs` | `--selftest`: real end-to-end checks |
 | `soak.rs` | `--soak`: a whole show left running, with memory, timing and outputs watched |
 | `livecheck.rs` | `--livecheck`: a virtual camera and microphone streamed to a local server and read back |
 

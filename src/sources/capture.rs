@@ -161,6 +161,24 @@ pub(super) fn run_camera(rt: &Arc<InputRt>, device: &str, mode: &str, w: usize, 
     run_capture_with(rt, with_mode, Some(plain), plan.note, w, h, fps, None, Some(Origin::Capture));
 }
 
+/// The sound of a live source, as ffmpeg is asked for it: laid on one clock
+/// with the pictures when `timed`, with every channel when `wide`.
+pub(super) fn live_sound_args(timed: bool, wide: bool) -> Vec<String> {
+    let mut args = vec!["-map".to_string(), "0:a:0?".into()];
+    let every = wide.then(channels::every_filter);
+    let clocked = timed.then(|| "aresample=async=1:first_pts=0".to_string());
+    let filters: Vec<String> = every.into_iter().chain(clocked).collect();
+    if !filters.is_empty() {
+        args.extend(["-af".into(), filters.join(",")]);
+    }
+    if wide {
+        args.extend(crate::pcm::s16_every_args());
+    } else {
+        args.extend(crate::pcm::s16_args());
+    }
+    args
+}
+
 pub(crate) fn run_capture(
     rt: &Arc<InputRt>,
     input_args: Vec<String>,
@@ -244,12 +262,10 @@ pub(super) fn run_capture_with(
             _ => None,
         };
         let sends_audio = audio_port.is_some();
+        let mut reopen = Reopen::new(rt);
+        let wide = reopen.wide();
         if let Some(port) = audio_port.as_ref().and_then(|(l, _)| l.local_addr().ok()).map(|a| a.port()) {
-            cmd.args(["-map", "0:a:0?"]);
-            if timed {
-                cmd.args(["-af", "aresample=async=1:first_pts=0"]);
-            }
-            cmd.args(crate::pcm::s16_args());
+            cmd.args(live_sound_args(timed, wide));
             cmd.arg(format!("tcp://127.0.0.1:{port}"));
         }
         let no_audio_seen = Arc::new(AtomicBool::new(false));
@@ -263,30 +279,39 @@ pub(super) fn run_capture_with(
         let over = Arc::new(AtomicBool::new(false));
         let stalled = session_card.map(|_| stall_guard(rt, over.clone()));
         let began = Instant::now();
+        let hold = Arc::new(AtomicBool::new(false));
+        let mut pump = None;
         if let Some((listener, ring)) = audio_port {
-            let worker = rt.clone();
-            thread::spawn(move || {
+            let (worker, held) = (rt.clone(), hold.clone());
+            pump = Some(thread::spawn(move || {
                 let _ = listener.set_nonblocking(true);
                 let deadline = Instant::now() + Duration::from_secs(20);
-                while Instant::now() < deadline && !worker.stopped() {
+                while Instant::now() < deadline && !worker.stopped() && !held.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((sock, _)) => {
                             let _ = sock.set_nonblocking(false);
-                            pump_audio(&worker, &ring, sock, None);
+                            let until = || held.load(Ordering::Relaxed);
+                            pump_audio(&worker, &ring, sock, Pumping { until, wide, from: None });
                             return;
                         }
                         Err(_) => thread::sleep(Duration::from_millis(50)),
                     }
                 }
-            });
+            }));
         }
         let mut pictures = Pictures::new(pipe, Follow::Live, w, h);
-        let mut switched = false;
+        let (mut switched, mut rechosen) = (false, false);
         let mut tail = QuietTail::new();
         while !rt.stopped() && pictures.next(rt, &mut session.out) {
             tail.picture(clock_ms());
             if pictures.stale(rt) {
                 switched = true;
+                break;
+            }
+            if let Some(ring) = rt.audio.as_ref().filter(|_| sends_audio)
+                && reopen.due(rt, ring)
+            {
+                rechosen = true;
                 break;
             }
         }
@@ -298,6 +323,16 @@ pub(super) fn run_capture_with(
             return;
         }
         if switched {
+            continue;
+        }
+        if rechosen {
+            // Its last sound must not land after the ring is cleared.
+            hold.store(true, Ordering::Relaxed);
+            join_within(pump, Duration::from_millis(500));
+            // The ring of one played by stream time is cleared with its playout.
+            if let Some(ring) = rt.audio.as_ref().filter(|_| !timed) {
+                ring.clear();
+            }
             continue;
         }
         if let Some(at) = tail.stopped_at(fps) {

@@ -12,6 +12,8 @@ mod call;
 mod calltest;
 mod canvas;
 mod capture_mode;
+mod channels;
+mod channeltest;
 mod clap;
 mod clock;
 mod datasource;
@@ -26,6 +28,7 @@ mod dvd;
 mod engine;
 mod fault;
 mod ffmpeg;
+mod file_sound;
 mod frame;
 mod functions;
 mod fx;
@@ -74,8 +77,6 @@ mod sources;
 mod srt;
 mod text;
 mod titles;
-// Only the live check (Windows) and tests listen for the tone.
-#[cfg(any(windows, test))]
 mod tone_check;
 mod transitions;
 mod triggers;

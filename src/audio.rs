@@ -298,6 +298,7 @@ impl Engine {
                     lines.entry(strip.id).or_default().step(fresh, skipped as usize, frames, &mut tmp);
                 } else {
                     let Some(rt) = &rt else { continue };
+                    rt.set_pick(strip.cfg.source);
                     let Some(ring) = &rt.audio else { continue };
                     if !rt.is_playing() && !strip.always_on {
                         rt.set_peak(0.0);
@@ -1070,7 +1071,7 @@ mod tests {
             let n = mono.len();
             let sound =
                 crate::netvideo::Sound { data: &planes, channels: 2, samples: n, plane: n, rate: 44_100 };
-            crate::netvideo::hear(&sound, &mut resampler, &mut stereo, ring);
+            crate::netvideo::hear(&sound, None, &mut resampler, &mut stereo, ring);
         })
     }
 

@@ -66,6 +66,7 @@ fn older_files_keep_opening() {
         audio.remove("delay_ms");
         audio.remove("plugins");
         audio.remove("noise");
+        audio.remove("source");
         if let Some(title) = i["kind"].get_mut("Title").and_then(|t| t.as_object_mut()) {
             title.remove("font");
             title.remove("size");
@@ -79,6 +80,7 @@ fn older_files_keep_opening() {
     let noise = back.inputs.iter().map(|i| i.audio.noise).chain(back.buses.iter().map(|b| b.noise));
     assert!(noise.chain([back.master_noise]).all(|n| !n.enabled), "the sound is left as it was");
     assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
+    assert!(back.inputs.iter().all(|i| i.audio.source.is_none()), "each input keeps the sound it had");
     let [first, second] = &back.multiviews;
     assert_eq!(
         (first.on_top, first.size(), second.on_top, second.size()),
@@ -137,6 +139,26 @@ fn a_project_saved_before_deinterlacing_opens_with_its_cameras_off() {
     let chosen = r#"{"inputs":[{"id":1,"name":"Cam","kind":{"Camera":{"device":"x","ptz_host":""}},"deinterlace":"Auto"}]}"#;
     let p: Project = serde_json::from_str(chosen).unwrap();
     assert_eq!(p.inputs[0].deinterlacing(), Deinterlace::Auto);
+}
+
+/// Channels are written only once chosen, and kept in range whatever a file
+/// edited by hand says.
+#[test]
+fn the_channels_chosen_are_saved_and_nothing_is_written_until_then() {
+    let old = r#"{"inputs":[{"id":1,"name":"NDI","kind":{"Ndi":{"source":"x"}},"audio":{"volume":0.5,"channel":1}}]}"#;
+    let mut p: Project = serde_json::from_str(old).unwrap();
+    assert_eq!((p.inputs[0].audio.source, p.inputs[0].audio.channel), (None, 1));
+    assert!(!serde_json::to_string(&p).unwrap().contains(r#""source":null"#));
+    p.inputs[0].audio.source = Some(ChannelPick { left: 5, right: 6 });
+    let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.inputs[0].audio.source, Some(ChannelPick { left: 5, right: 6 }));
+    let odd = old.replace(r#""channel":1"#, r#""source":{"left":0,"right":99}"#);
+    let p: Project = serde_json::from_str(&odd).unwrap();
+    assert_eq!(p.inputs[0].audio.source.unwrap().sides(), [1, 16]);
+    assert!(p.inputs[0].kind.has_channels());
+    for k in [Kind::Tone, Kind::Bars, Kind::VideoDelay { source: None, ms: 0 }] {
+        assert!(!k.has_channels(), "{k:?}");
+    }
 }
 
 #[test]

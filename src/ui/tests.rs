@@ -2603,6 +2603,54 @@ fn the_deinterlace_choice_is_picked_saved_and_reaches_the_source() {
     end(h);
 }
 
+/// The channels an input plays, with real clicks: nothing chosen at first, then
+/// a pair, saved with the input and told to its running source, with how many
+/// the source has beside it and a word on the ones it lacks.
+#[test]
+fn the_channels_of_a_source_are_picked_saved_and_reach_it() {
+    let mut p = small_project();
+    p.inputs.push(Input::new(100, "Pupitre", Kind::Ndi { source: String::new() }));
+    let mut h = desk(p);
+    h.state_mut().editing = Some(100);
+    h.state_mut().edit_tab = 8;
+    h.run_steps(3);
+    let source =
+        |h: &Harness<'static, App>| project(h).inputs.iter().find(|i| i.id == 100).unwrap().audio.source;
+    let rt = h.state().engine.rt(100).unwrap();
+    assert_eq!((source(&h), rt.pick()), (None, None), "nothing chosen yet");
+    assert_eq!(h.query_all_by_label_contains("Canaux de la source").count(), 0, "not known yet");
+    rt.set_channels(8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Canaux de la source : 8").is_some());
+
+    h.get_by_label("Choisir les canaux de la source").click();
+    h.run_steps(3);
+    assert_eq!(source(&h), Some(ChannelPick { left: 1, right: 2 }), "the first pair to begin with");
+    for (now, then) in [("1", "5"), ("2", "9")] {
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| c.value().as_deref() == Some(now))
+            .expect("a side's picker");
+        combo.click();
+        h.run_steps(3);
+        h.get_by_label(then).click();
+        h.run_steps(3);
+    }
+    assert_eq!(source(&h), Some(ChannelPick { left: 5, right: 9 }));
+    assert_eq!(h.query_all_by_label_contains("reste muet").count(), 1, "the source has no channel 9");
+    let deadline = Instant::now() + LIMIT;
+    while rt.pick() != Some(ChannelPick { left: 5, right: 9 }) {
+        assert!(Instant::now() < deadline, "the source never took the choice");
+        wait(&mut h, 20);
+    }
+    assert!(Arc::ptr_eq(&rt, &h.state().engine.rt(100).unwrap()), "the source was not started again");
+
+    h.get_by_label("Choisir les canaux de la source").click();
+    h.run_steps(3);
+    assert_eq!(source(&h), None);
+    end(h);
+}
+
 /// The reported bug: an autosave that could not write said nothing, and the
 /// person believed their desk was kept.
 #[test]

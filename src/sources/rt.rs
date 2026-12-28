@@ -131,6 +131,11 @@ pub struct InputRt {
     /// Counts each time playback or a countdown reached its end.
     completions: AtomicU64,
     pub audio: Option<Arc<Ring>>,
+    /// The source's channels to play, as `pick` reads them: left and right in
+    /// a byte each, 0 when nothing is chosen.
+    pick: AtomicU32,
+    /// How many channels its source has, 0 until known.
+    channels: AtomicU32,
     peak: AtomicU32,
     replay: Mutex<Option<ReplayPlay>>,
     /// A replay clip is asked for, playing or paused, until it ends.
@@ -241,6 +246,8 @@ impl InputRt {
             end_ms: AtomicU64::new(0),
             completions: AtomicU64::new(0),
             audio: audio.map(Arc::new),
+            pick: AtomicU32::new(0),
+            channels: AtomicU32::new(0),
             peak: AtomicU32::new(0),
             replay: Mutex::new(None),
             replay_loaded: AtomicBool::new(false),
@@ -325,6 +332,31 @@ impl InputRt {
             DEINTERLACE_OFF => Deinterlace::Off,
             _ => Deinterlace::Auto,
         }
+    }
+
+    /// The channels to play, told by the sound loop as they are chosen. The
+    /// source follows at its next step, without losing its place.
+    pub(crate) fn set_pick(&self, pick: Option<ChannelPick>) {
+        let kept = pick.map_or(0, |p| {
+            let [left, right] = p.sides().map(u32::from);
+            left << 8 | right
+        });
+        self.pick.store(kept, Ordering::Relaxed);
+    }
+
+    pub(crate) fn pick(&self) -> Option<ChannelPick> {
+        let kept = self.pick.load(Ordering::Relaxed);
+        (kept != 0).then_some(ChannelPick { left: (kept >> 8) as u8, right: kept as u8 })
+    }
+
+    /// How many channels its source has, once known.
+    pub fn channels(&self) -> Option<usize> {
+        Some(self.channels.load(Ordering::Relaxed) as usize).filter(|n| *n > 0)
+    }
+
+    /// 0 when it is not known.
+    pub(crate) fn set_channels(&self, n: usize) {
+        self.channels.store(n as u32, Ordering::Relaxed);
     }
 
     /// Whether the mixer composes on the card, as it last told this input.
@@ -824,11 +856,20 @@ impl InputRt {
     }
 
     pub(crate) fn kill_children(&self) {
-        for mut c in lock(&self.children).drain(..) {
-            thread::spawn(move || {
-                crate::platform::end_process_tree(&mut c);
-                let _ = c.wait();
-            });
-        }
+        lock(&self.children).drain(..).for_each(end_child);
     }
+
+    /// Ends the child with this id alone: a file's sound is decoded apart
+    /// from its pictures.
+    pub(crate) fn kill_child(&self, pid: u32) {
+        lock(&self.children).extract_if(.., |c| c.id() == pid).for_each(end_child);
+    }
+}
+
+/// Ends a child on the side, as that can take a moment.
+fn end_child(mut c: Child) {
+    thread::spawn(move || {
+        crate::platform::end_process_tree(&mut c);
+        let _ = c.wait();
+    });
 }

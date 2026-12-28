@@ -7,8 +7,9 @@ pub(crate) enum Log {
     Read,
     /// The same, each line also shown to the closure as it arrives.
     Noting(Box<dyn Fn(&str) + Send>),
-    /// Not at all: a second decoder of a file whose first one reads it.
-    Ignored,
+    /// For the channels of its sound alone: a second decoder of a file whose
+    /// first one reads the rest.
+    Sound,
 }
 
 /// One ffmpeg run for an input: started, its log read on the side, and
@@ -27,8 +28,7 @@ impl Session {
     /// Starts `cmd` piping to this program. When ffmpeg cannot be started the
     /// input says so, and there is no session.
     pub(crate) fn start(rt: &Arc<InputRt>, mut cmd: Command, log: Log) -> Option<Session> {
-        let stderr = if matches!(log, Log::Ignored) { Stdio::null() } else { Stdio::piped() };
-        let mut child = match cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr).spawn() {
+        let mut child = match cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(_) => {
                 rt.set_status(ffmpeg_missing());
@@ -38,7 +38,10 @@ impl Session {
         let (log, reader) = match log {
             Log::Read => watch_log(rt, &mut child, |_| {}),
             Log::Noting(note) => watch_log(rt, &mut child, note),
-            Log::Ignored => (Arc::default(), None),
+            Log::Sound => {
+                watch_channels(rt, &mut child);
+                Default::default()
+            }
         };
         let (out, pid) = (child.stdout.take(), child.id());
         // Adopted first: a child given up on is still ended with the input.
