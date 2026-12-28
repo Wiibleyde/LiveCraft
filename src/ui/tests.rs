@@ -912,6 +912,96 @@ fn the_replay_window_shares_its_choices_with_the_functions() {
     end(h);
 }
 
+/// Sixteen cameras are ticked, some given an offset and one a place among the
+/// angles shown together, a moment is set on the last; saved and opened again,
+/// a camera keeps its offset wherever it now is in the list.
+#[test]
+fn the_replay_window_takes_sixteen_angles_and_keeps_their_offsets() {
+    use egui::accesskit::Role;
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (160, 90);
+    let solid = |id: u64| Input::new(id, format!("Cam {id}"), Kind::Solid { color: [id as u8; 3] });
+    p.inputs = (1..=17).map(solid).collect();
+    let mut h = desk(p);
+    let engine = h.state().engine.clone();
+    h.state_mut().replay_open = true;
+    h.run_steps(3);
+    for n in 1..=17 {
+        h.get_by_role_and_label(Role::CheckBox, &format!("Cam {n}")).click();
+        h.run_steps(3);
+    }
+    assert_eq!(engine.replay.lock().unwrap().chosen, (1..=16).collect::<Vec<u64>>(), "and no seventeenth");
+    assert!(h.query_by_label("Encodeurs du processeur au démarrage : 16, un par caméra").is_some());
+
+    let set = |h: &mut Harness<'static, App>, name: &str, by: &str| {
+        click(h, &format!("Décalage {name}"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(by.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    set(&mut h, "Cam 5", "7");
+    set(&mut h, "Cam 16", "-4");
+    set(&mut h, "Cam 3", "9999");
+    {
+        let r = engine.replay.lock().unwrap();
+        assert_eq!((r.offset(5), r.offset(16), r.offset(3)), (7, -4, crate::replay::MAX_OFFSET));
+    }
+
+    let event = crate::replay::Event {
+        end_s: 5.0,
+        files: (1..=16).map(|n| format!("cam{n}.ts")).collect(),
+        inputs: (1..=16).collect(),
+        ..Default::default()
+    };
+    engine.replay.lock().unwrap().events.push(event);
+    h.run_steps(3);
+    click(&mut h, "Quatre angles");
+    click(&mut h, "Angle montré à la place 2");
+    click(&mut h, "12. Cam 12");
+    let inputs: Vec<u64> = (1..=16).collect();
+    assert_eq!(engine.replay.lock().unwrap().shown_together(&inputs, 16), [0, 11, 2, 3]);
+    click(&mut h, "Quatre angles");
+    let list = |h: &Harness<'static, App>| h.get_by_role(Role::ComboBox).rect().center();
+    let at = list(&h);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(4);
+    h.get_by_label("16. Cam 16").scroll_to_me();
+    h.run_steps(5);
+    click(&mut h, "16. Cam 16");
+    assert_eq!(engine.replay.lock().unwrap().events[0].camera, 15);
+
+    let dir = std::env::temp_dir().join(format!("livecraft-ui-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("angles.livecraft").to_string_lossy().into_owned();
+    h.state_mut().current_file = Some(file.clone());
+    // The window lies over the top bar's buttons.
+    h.state_mut().replay_open = false;
+    h.run_steps(3);
+    h.get_all_by_label("Enregistrer")
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    let mut saved: Project = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved.inputs.reverse();
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    engine.load_project(Project::blank());
+    assert_eq!(engine.replay.lock().unwrap().offset(5), 0, "another project has none of them");
+    h.state_mut().open_path(file);
+    h.run_steps(3);
+    {
+        let r = engine.replay.lock().unwrap();
+        assert_eq!((r.offset(5), r.offset(16)), (7, -4), "with the cameras in another order");
+        assert_eq!(r.shown_together(&inputs, 16), [0, 11, 2, 3]);
+    }
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The settings say what composes the picture, and unticking the card really
 /// moves the work to the processor without the output stopping.
 #[test]

@@ -66,6 +66,8 @@ mod ptz;
 mod replay;
 mod replay_export;
 mod replay_functions;
+#[cfg(test)]
+mod replay_tests;
 mod script_lines;
 mod scripting;
 mod secret;

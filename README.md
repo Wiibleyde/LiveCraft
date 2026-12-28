@@ -121,8 +121,8 @@ the separate recordings per input and recordings with an editing profile always 
 (they take only a division of the rate), as a smaller size on those would cost processor time. When the
 processor composes, every output is made at the project's size, and only the frame rate division applies.
 
-**Show tools.** Instant replay with events and tags and marks that stay exact when frames are dropped, driven
-from the window, a control surface or a script, and exported by function as one MP4 per angle; playlists, triggers, data sources from CSV,
+**Show tools.** Instant replay on up to 16 angles, each with its own offset in frames, with events and tags and
+marks that stay exact when frames are dropped, driven from the window, a control surface or a script, and exported by function as one MP4 per angle; playlists, triggers, data sources from CSV,
 scripts, VISCA PTZ control, a telestrator, video delays that show an input again with its sound up to
 ten seconds later, and a web controller for phones and tablets.
 

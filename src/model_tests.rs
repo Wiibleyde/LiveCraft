@@ -44,6 +44,7 @@ fn older_files_keep_opening() {
         bus.as_object_mut().unwrap().remove("noise");
     }
     p.remove("net_outs");
+    p.remove("replay");
     p.remove("ndi_out");
     p.remove("omt_out");
     for overlay in p["overlay_cfg"].as_array_mut().unwrap() {
@@ -81,6 +82,7 @@ fn older_files_keep_opening() {
     assert!(noise.chain([back.master_noise]).all(|n| !n.enabled), "the sound is left as it was");
     assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
     assert!(back.inputs.iter().all(|i| i.audio.source.is_none()), "each input keeps the sound it had");
+    assert_eq!(back.replay, Default::default(), "no angle is moved");
     let [first, second] = &back.multiviews;
     assert_eq!(
         (first.on_top, first.size(), second.on_top, second.size()),

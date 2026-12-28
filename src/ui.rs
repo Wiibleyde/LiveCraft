@@ -10,6 +10,7 @@ mod input_settings;
 mod inputs;
 mod net_outs;
 mod plugin_chain;
+mod replay_window;
 mod settings;
 mod switcher;
 #[cfg(test)]
@@ -946,7 +947,7 @@ impl App {
     }
 
     /// Keeps the session safe from a crash without touching the live threads.
-    fn autosave(&mut self, project: &Project) {
+    fn autosave(&mut self) {
         let failure = self.autosave_failure.lock().unwrap().take();
         if let Some(e) = failure {
             self.say(t!("app.session_save_failed", error = e));
@@ -956,7 +957,7 @@ impl App {
             return;
         }
         self.last_autosave = Instant::now();
-        self.saved.project = project.clone();
+        self.saved.project = self.engine.project_to_save();
         let snapshot = self.saved.clone();
         let failure = self.autosave_failure.clone();
         std::thread::spawn(move || {
@@ -1077,7 +1078,7 @@ impl eframe::App for App {
         self.screen_windows(&ctx, &project);
         self.run_pending_restart();
         self.follow_update_check();
-        self.autosave(&project);
+        self.autosave();
         if secret::take_dropped() {
             self.say(t!("secret.not_saved"));
         }
@@ -1088,7 +1089,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(path) = self.session_file.clone() {
-            self.saved.project = self.with(|s| s.project.clone());
+            self.saved.project = self.engine.project_to_save();
             if let Err(e) = self.saved.store(&path) {
                 eprintln!("{}", t!("app.session_save_failed", error = e));
             }
