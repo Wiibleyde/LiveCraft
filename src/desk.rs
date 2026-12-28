@@ -220,10 +220,12 @@ impl State {
         self.project.inputs.iter_mut().find(|i| i.id == id)
     }
 
-    /// The stream keys of the project, trimmed as they are sent, for hiding
-    /// them wherever a text may hold one (`outputs::mask_keys`).
+    /// The stream keys of the project, trimmed as they are sent, and the SRT
+    /// passphrases and stream ids, for hiding them wherever a text may hold
+    /// one (`outputs::mask_keys`).
     pub fn stream_keys(&self) -> Vec<String> {
-        self.project.streams.iter().map(|d| d.key.trim().to_string()).collect()
+        let streams = self.project.streams.iter().flat_map(StreamCfg::secrets);
+        streams.chain(self.project.srt.iter().flat_map(|o| crate::srt::secrets(&o.url))).collect()
     }
 
     /// For sound-only changes: the picture has nothing to redo.

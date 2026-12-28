@@ -55,6 +55,7 @@ fn older_files_keep_opening() {
             let o = output.as_object_mut().unwrap();
             o.remove("size");
             o.remove("rate_div");
+            o.remove("passphrase");
         }
     }
     for input in p["inputs"].as_array_mut().unwrap() {
@@ -93,6 +94,7 @@ fn older_files_keep_opening() {
     let own = |size: &str, div: u32| (size.is_empty(), div);
     assert!(back.records.iter().all(|r| own(&r.size, r.rate_div) == (true, 1)));
     assert!(back.streams.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
+    assert!(back.streams.iter().all(|s| s.passphrase.is_empty()));
     assert!(back.srt.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
 }
 
@@ -179,13 +181,43 @@ fn an_editor_only_writes_what_it_changed() {
 fn a_project_file_leaves_its_secrets_behind() {
     let mut p = Project::blank();
     p.streams[0].key = "cle".into();
+    p.streams[1].url = "srt://h:9000?StreamID=abc&latency=200&passphrase=abc".into();
+    p.streams[2].passphrase = "abc".into();
     p.srt[0].url = "srt://h:9000?mode=caller&passphrase=abc&latency=200".into();
     let url = "srt://h:1?passphrase=abc".to_string();
     p.inputs.push(Input::new(1, "N", Kind::Network { url, buffer_ms: 0 }));
     let p = p.without_secrets();
     assert_eq!(p.streams[0].key, "");
+    assert_eq!(p.streams[1].url, "srt://h:9000?latency=200");
+    assert!(p.streams.iter().all(|s| s.key.is_empty() && s.passphrase.is_empty()));
     assert_eq!(p.srt[0].url, "srt://h:9000?mode=caller&latency=200");
     assert_eq!(p.inputs[0].kind, Kind::Network { url: "srt://h:1".into(), buffer_ms: 0 });
+}
+
+/// The key and passphrase of an srt:// destination are put in its address in
+/// place, wherever they were typed, and those of the address win: it was
+/// pasted whole.
+#[test]
+fn an_srt_destination_is_addressed_with_its_key_and_passphrase() {
+    let dest = |url: &str, key: &str, passphrase: &str| StreamCfg {
+        url: url.into(),
+        key: key.into(),
+        passphrase: passphrase.into(),
+        ..StreamCfg::default()
+    };
+    let whole = "srt://h:9000?latency=200&streamid=publish%3Aa%20b&passphrase=0123%2F56789";
+    assert_eq!(dest(" SRT://h:9000?latency=200 ", " publish:a b ", "0123/56789").address(), whole);
+    let pasted = "srt://h:9000?passphrase=0123%2f56789&latency=200&streamid=publish:a%20b";
+    let mut c = dest(pasted, "old", "");
+    assert_eq!(c.address(), whole);
+    assert_eq!(c.secrets(), ["old", "publish:a b", "0123/56789"]);
+    c.take_secrets();
+    assert_eq!(c, dest("srt://h:9000?latency=200", "publish:a b", "0123/56789"));
+    // One that holds none is left as it is being typed.
+    let mut typed = dest("SRT://h:9000?", "k", "");
+    typed.take_secrets();
+    assert_eq!(typed.url, "SRT://h:9000?");
+    assert_eq!(dest("rtmp://h/app/", " k ", "unused").address(), "rtmp://h/app/k");
 }
 
 #[test]

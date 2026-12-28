@@ -1178,6 +1178,60 @@ fn a_stream_destination_picks_its_own_size_and_rate() {
     end(h);
 }
 
+/// An srt:// address pasted whole gives its stream id and passphrase to their
+/// own hidden fields at once, and nothing on screen says them.
+#[test]
+fn an_srt_address_pasted_into_a_destination_hides_its_secrets() {
+    let mut p = small_project();
+    p.streams[0].url = "srt://".into();
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 4;
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Phrase secrète").count(), 1, "only for SRT");
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| egui_kittest::kittest::NodeT::accesskit_node(n).value().as_deref() == Some("srt://"))
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    let rest = "h:9000?streamid=publish:studio&latency=200&passphrase=hunter2hunter2";
+    h.event(egui::Event::Paste(rest.into()));
+    h.run_steps(2);
+    let s = project(&h).streams[0].clone();
+    assert_eq!(
+        (s.url.as_str(), s.key.as_str(), s.passphrase.as_str()),
+        ("srt://h:9000?latency=200", "publish:studio", "hunter2hunter2")
+    );
+    h.get_by_label("ID du flux");
+    let screen = format!("{:?}", h.root());
+    assert!(screen.contains("srt://h:9000?latency=200"), "{screen}");
+    assert!(!screen.contains("hunter2") && !screen.contains("publish:studio"), "{screen}");
+    end(h);
+}
+
+/// The session holds neither the stream id nor the passphrase in clear,
+/// wherever they were written, and gives them back.
+#[test]
+fn the_session_seals_the_secrets_of_an_srt_destination() {
+    let dir = std::env::temp_dir().join(format!("livecraft-srt-session-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = dir.join("session.json");
+    let mut p = small_project();
+    p.streams[0].url = "srt://h:9000?StreamID=publish%3Astudio&PassPhrase=hunter2hunter2".into();
+    p.streams[1].url = "srt://h:9001".into();
+    p.streams[1].passphrase = "hunter2hunter2".into();
+    saved(p).store(&session).unwrap();
+    let text = std::fs::read_to_string(&session).unwrap().to_lowercase();
+    assert!(!text.contains("hunter2") && !text.contains("studio"), "{text}");
+    let streams = Saved::load_from(&session).0.project.streams;
+    // Elsewhere than on Windows a secret may be left out, never written.
+    if cfg!(windows) {
+        assert_eq!(streams[0].address(), "srt://h:9000?streamid=publish%3Astudio&passphrase=hunter2hunter2");
+        assert_eq!(streams[1].address(), "srt://h:9001?passphrase=hunter2hunter2");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The compact row of an SRT output offers only the rate: the card does not
 /// scale it, so it stays at the project's size.
 #[test]

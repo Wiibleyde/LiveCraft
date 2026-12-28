@@ -26,14 +26,25 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 pub enum Target {
     /// `split_minutes` above 0 rolls to a new numbered file.
-    File {
-        path: String,
-        split_minutes: u32,
-    },
-    Rtmp(Vec<String>),
+    File { path: String, split_minutes: u32 },
+    /// The rtmp:// and srt:// destinations sharing one encode.
+    Stream(Vec<String>),
+    /// A point-to-point output, its address used as it was typed.
     Srt(String),
     /// A file meant to be read while it is still growing.
     Growing(String),
+}
+
+impl Target {
+    /// The secrets in the addresses, to be hidden in what ffmpeg says. `None`
+    /// for a file, whose log holds no address.
+    fn secrets(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Stream(urls) => Some(urls.iter().flat_map(|u| crate::srt::secrets(u)).collect()),
+            Self::Srt(url) => Some(crate::srt::secrets(url)),
+            Self::File { .. } | Self::Growing(_) => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -489,15 +500,32 @@ fn add_file_target(cmd: &mut Command, path: &str, split_minutes: u32, editing: b
     }
 }
 
-/// Tee addresses need their own separators protected.
+/// Tee addresses need their own separators protected, and quotes, which tee
+/// would take away. What stands after the brackets is otherwise read as it is.
 pub fn tee_list(urls: &[String]) -> String {
     urls.iter()
         .map(|u| {
-            let safe = u.replace('\\', "\\\\").replace('|', "\\|");
-            format!("[f=flv:onfail=ignore:flvflags=no_duration_filesize]{safe}")
+            let safe = u.replace('\\', "\\\\").replace('|', "\\|").replace('\'', "\\'");
+            let made = if crate::srt::is_srt(u) {
+                "f=mpegts:onfail=ignore"
+            } else {
+                "f=flv:onfail=ignore:flvflags=no_duration_filesize"
+            };
+            format!("[{made}]{safe}")
         })
         .collect::<Vec<_>>()
         .join("|")
+}
+
+/// FLV wants the encoder's headers apart (`+global_header`). The MPEG-TS muxer
+/// writes them again at every keyframe by itself, and AAC as ADTS, so a leg to
+/// an srt:// address can be joined at any time without a bitstream filter.
+fn add_stream_target(cmd: &mut Command, urls: &[String]) {
+    match urls {
+        [url] if crate::srt::is_srt(url) => cmd.args(["-f", "mpegts"]).arg(url),
+        [url] => cmd.args(["-f", "flv", "-flvflags", "no_duration_filesize"]).arg(url),
+        _ => cmd.args(["-flags", "+global_header", "-f", "tee"]).arg(tee_list(urls)),
+    };
 }
 
 impl Encoder {
@@ -556,12 +584,7 @@ impl Encoder {
             Target::File { path, split_minutes } => {
                 add_file_target(&mut cmd, path, *split_minutes, is_editing(&s.codec))
             }
-            Target::Rtmp(urls) if urls.len() == 1 => {
-                cmd.args(["-f", "flv", "-flvflags", "no_duration_filesize"]).arg(&urls[0]);
-            }
-            Target::Rtmp(urls) => {
-                cmd.args(["-flags", "+global_header", "-f", "tee"]).arg(tee_list(urls));
-            }
+            Target::Stream(urls) => add_stream_target(&mut cmd, urls),
             Target::Srt(url) => {
                 cmd.args(["-f", "mpegts"]).arg(url);
             }
@@ -591,9 +614,15 @@ impl Encoder {
             let (sink, warn, fault, done) =
                 (log.clone(), warning.clone(), hardware_fault.clone(), log_done.clone());
             let hardware = retry.is_some();
+            let secrets = s.target.secrets();
             thread::spawn(move || {
                 let mut cause = Cause::default();
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    // ffmpeg names the address it failed on, secrets included.
+                    let line = match &secrets {
+                        Some(secrets) => crate::outputs::mask_keys(&line, secrets),
+                        None => line,
+                    };
                     // One tee destination dropping out leaves the others running.
                     if line.contains("Slave") && line.to_lowercase().contains("fail") {
                         *warn.lock().unwrap() = Some(t!("output.destination_not_responding").to_string());
@@ -629,7 +658,7 @@ impl Encoder {
         // only push it further behind. A file keeps every repeat, so that
         // its sound stays whole.
         let most = match s.target {
-            Target::Rtmp(_) | Target::Srt(_) => (s.fps / 2).max(1) as u64,
+            Target::Stream(_) | Target::Srt(_) => (s.fps / 2).max(1) as u64,
             Target::File { .. } | Target::Growing(_) => u64::MAX,
         };
         let mut pipe = child.stdin.take().unwrap();
@@ -1232,7 +1261,7 @@ pub(crate) mod tests {
     }
 
     fn rtmp() -> Target {
-        Target::Rtmp(vec!["rtmp://a/live/k".into()])
+        Target::Stream(vec!["rtmp://a/live/k".into()])
     }
 
     fn file() -> Target {
@@ -1549,6 +1578,26 @@ pub(crate) mod tests {
         assert_eq!(list.matches("onfail=ignore").count(), 2);
         assert!(list.starts_with("[f=flv:onfail=ignore:flvflags=no_duration_filesize]rtmp://a/live/k1|["));
         assert!(list.contains("k\\|2"));
+    }
+
+    #[test]
+    fn an_srt_destination_is_sent_as_mpeg_ts_beside_the_others() {
+        let args = |urls: &[&str]| -> Vec<String> {
+            let mut cmd = Command::new("ffmpeg");
+            add_stream_target(&mut cmd, &urls.iter().map(|u| u.to_string()).collect::<Vec<_>>());
+            cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        let srt = "srt://[::1]:9000?latency=1&streamid=a%7Cb";
+        assert_eq!(args(&[srt]), ["-f", "mpegts", srt]);
+        assert_eq!(args(&["rtmp://a/k"]), ["-f", "flv", "-flvflags", "no_duration_filesize", "rtmp://a/k"]);
+        let both = args(&["rtmp://a/k", srt, "srt://h:1/it's|\\"]);
+        assert!(has(&both, ["-flags", "+global_header"]) && has(&both, ["-f", "tee"]), "{both:?}");
+        assert_eq!(
+            both.last().unwrap(),
+            "[f=flv:onfail=ignore:flvflags=no_duration_filesize]rtmp://a/k|\
+             [f=mpegts:onfail=ignore]srt://[::1]:9000?latency=1&streamid=a%7Cb|\
+             [f=mpegts:onfail=ignore]srt://h:1/it\\'s\\|\\\\"
+        );
     }
 
     #[test]

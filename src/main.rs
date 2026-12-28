@@ -71,6 +71,7 @@ mod shape;
 mod slides;
 mod soak;
 mod sources;
+mod srt;
 mod text;
 mod titles;
 // Only the live check (Windows) and tests listen for the tone.

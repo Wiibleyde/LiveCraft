@@ -2,8 +2,9 @@
 //! that are real to Windows. A virtual camera (Softcam) shows a counting
 //! pattern and a virtual cable (VB-CABLE) carries a tone; LiveCraft takes them
 //! through its own camera and microphone inputs, streams program over RTMP and
-//! SRT to a local MediaMTX, and each stream is pulled back to read the count
-//! and hear the tone. `--break freeze|silence|drop` spoils one link on purpose,
+//! SRT to a local MediaMTX (two stream destinations sharing one encode, and an
+//! SRT output), and each stream is pulled back to read the count and hear the
+//! tone. `--break freeze|silence|drop` spoils one link on purpose,
 //! to show that the check notices.
 
 use crate::engine::Engine;
@@ -32,6 +33,11 @@ const CAM_W: usize = 640;
 const CAM_H: usize = 360;
 const CAM_FPS: f32 = 30.0;
 const TONE_LEVEL: f32 = 0.25;
+
+/// What the server asks of whoever publishes to the SRT destination's path,
+/// with characters an address and ffmpeg's tee each give a meaning to.
+const SRT_PATH: &str = "livecheck-destination";
+const SRT_PASSPHRASE: &str = "live|check &+%/[1]";
 
 /// Bottom band of the pattern: a white cell, 13 bits of frame count, an even
 /// parity bit, a black cell. Wide cells survive scaling and compression.
@@ -106,6 +112,11 @@ fn check(dir: &str, sabotage: Sabotage) -> Result<String, String> {
     project.streams[0].enabled = true;
     project.streams[0].url = format!("rtmp://127.0.0.1:{}/live", server.rtmp);
     project.streams[0].key = "livecheck".into();
+    // Left at "same quality as destination 1", so it shares that encode.
+    project.streams[1].enabled = true;
+    project.streams[1].url = format!("srt://127.0.0.1:{}", server.srt);
+    project.streams[1].key = format!("publish:{SRT_PATH}");
+    project.streams[1].passphrase = SRT_PASSPHRASE.into();
     project.srt[0].enabled = true;
     project.srt[0].url =
         format!("srt://127.0.0.1:{}?streamid=publish:livecheck-srt&pkt_size=1316", server.srt);
@@ -172,6 +183,12 @@ fn on_air(
 
     engine.start_streaming()?;
     engine.start_srt()?;
+    let encoders = engine.outputs.read(|l| l.encoders(crate::outputs::List::Streamers).count());
+    if encoders != 1 {
+        return Err(format!(
+            "{encoders} encodages pour deux destinations de mêmes réglages, un seul attendu"
+        ));
+    }
     // Publishers connect, then the server holds a keyframe for readers.
     sleep(Duration::from_secs(3));
     if let Some(e) = engine.output_error.lock().unwrap().clone() {
@@ -183,9 +200,11 @@ fn on_air(
         sleep(Duration::from_secs(1));
     }
     let rtmp = format!("rtmp://127.0.0.1:{}/live/livecheck", server.rtmp);
+    let destination = format!("srt://127.0.0.1:{}?streamid=read:{SRT_PATH}", server.srt);
     let srt = format!("srt://127.0.0.1:{}?streamid=read:livecheck-srt", server.srt);
     let jobs: Vec<(&'static str, JoinHandle<Result<String, String>>)> = vec![
         ("RTMP", spawn_pull(dir.to_string(), "rtmp", rtmp)),
+        ("destination SRT", spawn_pull(dir.to_string(), "srt-destination", destination)),
         ("SRT", spawn_pull(dir.to_string(), "srt", srt)),
     ];
     let results = jobs
@@ -578,7 +597,8 @@ impl Server {
         let text = format!(
             "logLevel: info\napi: false\nmetrics: false\npprof: false\nplayback: false\nrtsp: false\n\
              hls: false\nwebrtc: false\nmoq: false\nrtmp: true\nrtmpAddress: 127.0.0.1:{rtmp}\n\
-             srt: true\nsrtAddress: 127.0.0.1:{srt}\npaths:\n  all_others:\n"
+             srt: true\nsrtAddress: 127.0.0.1:{srt}\npaths:\n  \
+             {SRT_PATH}:\n    srtPublishPassphrase: '{SRT_PASSPHRASE}'\n  all_others:\n"
         );
         std::fs::write(&config, text).map_err(|e| e.to_string())?;
         let log = std::fs::File::create(format!("{dir}/mediamtx.log")).map_err(|e| e.to_string())?;

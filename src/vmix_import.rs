@@ -62,7 +62,7 @@ fn argb(v: &str) -> Option<[u8; 4]> {
 }
 
 /// Keeps an address readable by ffmpeg whatever the passphrase holds.
-fn percent_encode(v: &str) -> String {
+pub fn percent_encode(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

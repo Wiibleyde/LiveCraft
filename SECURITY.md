@@ -12,7 +12,7 @@ as we can, and credit you if you wish.
   network access is turned on in the settings. Requests caused by foreign web pages are refused.
 - **On a network,** set a password. The HTTP interface then asks for it. The TCP interface has no way
   to give one, so it closes to other computers. HTTP traffic is not encrypted: use a network you trust.
-- **Secrets.** Stream keys, the remote password, SRT passphrases, call links and TURN passwords are sealed in the session file,
+- **Secrets.** Stream keys, the remote password, SRT passphrases, the stream ids of SRT destinations, call links and TURN passwords are sealed in the session file,
   and are left out of `.livecraft` project files. Windows seals them with your account (DPAPI). Linux
   and macOS seal them with a random key kept in the Secret Service keyring or the Keychain. Where no
   keyring answers, such as a Linux server, that key lives in `LiveCraft/secret.key` in the settings
