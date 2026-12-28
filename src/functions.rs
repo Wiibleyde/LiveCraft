@@ -596,25 +596,15 @@ impl Engine {
                 self.start_srt()?;
             }
             F::StopSRTOutput => self.stop_srt(),
-            // Value: NDI, OMT or both ("NDI,OMT") to tick before starting, so
-            // a show can be put on the network without the settings. Without
-            // one, what is ticked in the project starts. Already sending, it
-            // changes nothing: a tick then would only start at the next start.
+            // Value: nothing for all that is ticked; NDI, OMT or both
+            // ("NDI,OMT"), which are ticked first; or one output by its number
+            // in the settings or its name, several with commas, which leaves
+            // the others alone.
             F::StartNetOutput => {
-                if !self.is_net() {
-                    self.tick_net_outputs(a.value.as_deref())?;
-                    self.start_net()?;
-                }
+                self.start_net_named(a.value.as_deref())?;
             }
-            F::StopNetOutput => self.stop_net(),
-            F::StartStopNetOutput => {
-                if self.is_net() {
-                    self.stop_net();
-                } else {
-                    self.tick_net_outputs(a.value.as_deref())?;
-                    self.start_net()?;
-                }
-            }
+            F::StopNetOutput => self.stop_net_named(a.value.as_deref())?,
+            F::StartStopNetOutput => self.toggle_net_named(a.value.as_deref())?,
             F::ReplayChangeSpeed
             | F::ReplayExportAllEvents
             | F::ReplayExportLastEvent

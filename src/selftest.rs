@@ -1,7 +1,8 @@
 //! `--selftest <folder>`: drives the real engine without a window. Plays a
 //! generated video, delays it, picks channels of one, runs transitions, records, streams, replays and
 //! answers remote control, then checks the files it made. Last, it sends its program
-//! out over NDI and OMT and takes it back in, where those runtimes are installed.
+//! and an input out over NDI and OMT and takes them back in, where those runtimes
+//! are installed.
 
 use crate::api::ApiConfig;
 use crate::engine::{Compositor, Engine};
@@ -22,7 +23,7 @@ pub fn run(dir: &str) -> i32 {
         .and_then(|media| Ok(format!("{media}\nOK: {}", crate::channeltest::check(dir)?)))
         .and_then(|media| Ok(format!("{media}\nOK: {}", check(dir)?)))
         .and_then(|done| Ok(format!("{done}\nOK: {}", editing_profiles(dir)?)))
-        .and_then(|done| Ok(format!("{done}\nOK: {}", net_loopback()?)));
+        .and_then(|done| Ok(format!("{done}\nOK: {}", net_loopback(dir)?)));
     match all {
         Ok(msg) => {
             println!("OK: {msg}");
@@ -231,97 +232,233 @@ pub(crate) fn http_get(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// NDI and OMT out of LiveCraft and back into it: a red program with a tone
-/// must come back red and audible. A runtime that is not installed is
-/// reported, not failed, as LiveCraft never ships one.
-fn net_loopback() -> Result<String, String> {
+/// NDI and OMT out of LiveCraft and back into it, two outputs at once: the
+/// program, red with the 1 kHz tone, and an input off air and muted, blue with
+/// a 440 Hz tone of its own. Each must come back with its picture and its
+/// sound. A runtime that is not installed is reported, not failed, as
+/// LiveCraft never ships one.
+fn net_loopback(dir: &str) -> Result<String, String> {
+    let clip = format!("{dir}/bleu.mp4");
     let mut notes = Vec::new();
     for net in Net::ALL {
         match net.available() {
-            Ok(()) => notes.push(loop_back(net)?),
+            Ok(()) => {
+                blue_clip(&clip)?;
+                notes.push(loop_back(net, &clip)?);
+            }
             Err(e) => notes.push(format!("{} NON TESTÉ : {e}", net.label())),
         }
     }
     Ok(notes.join(" | "))
 }
 
-fn loop_back(net: Net) -> Result<String, String> {
+fn blue_clip(path: &str) -> Result<(), String> {
+    let made = crate::ffmpeg::command()
+        .args(["-y", "-f", "lavfi", "-i", "color=c=0x1E1EDC:size=640x360:rate=30:duration=10"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if made.success() { Ok(()) } else { Err("impossible de créer la vidéo bleue".into()) }
+}
+
+/// The full name of the source sent as `name`, once it shows on the network.
+fn net_source(net: Net, name: &str) -> Result<String, String> {
+    let suffix = format!("({name})");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(s) = net.sources()?.into_iter().find(|s| s.ends_with(&suffix)) {
+            return Ok(s);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{} : la sortie « {name} » n'apparaît pas sur le réseau", net.label()));
+        }
+        sleep(Duration::from_millis(200));
+    }
+}
+
+/// The share of a source's sound at each of `pitches`, over a second received
+/// straight from the network, apart from any input.
+fn net_pitches<const N: usize>(net: Net, source: &str, pitches: [f32; N]) -> Result<[f32; N], String> {
+    use crate::netvideo::{Got, Resampler, to_stereo};
+    let mut receiver = net.receiver(source)?;
+    let (mut resampler, mut block, mut left) = (Resampler::default(), Vec::new(), Vec::new());
+    let rate = crate::clock::AUDIO_RATE;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    // The first half second may hold what waited for the connection.
+    while left.len() < rate * 3 / 2 {
+        if Instant::now() > deadline {
+            return Err(format!("{} : pas de son reçu de « {source} »", net.label()));
+        }
+        receiver.capture(100, &mut |got| {
+            if let Got::Sound(s) = got {
+                to_stereo(&s, &mut resampler, &mut block);
+                left.extend(block.iter().step_by(2));
+            }
+        });
+    }
+    let heard = &left[rate / 2..rate * 3 / 2];
+    let power = heard.iter().map(|v| v * v).sum::<f32>() / heard.len() as f32;
+    // Taken 50 ms at a time, so that a block lost on the way changes little.
+    let strength = |hz: f32| {
+        let pieces = heard.chunks_exact(rate / 20);
+        let count = pieces.len() as f32;
+        let of = |piece: &[f32]| {
+            let (mut re, mut im) = (0f32, 0f32);
+            for (n, v) in piece.iter().enumerate() {
+                let turn = std::f32::consts::TAU * hz * n as f32 / rate as f32;
+                re += v * turn.cos();
+                im += v * turn.sin();
+            }
+            2.0 * (re * re + im * im) / (piece.len() as f32).powi(2)
+        };
+        pieces.map(of).sum::<f32>() / count
+    };
+    if power < 1e-6 {
+        return Err(format!("{} : « {source} » est muet", net.label()));
+    }
+    Ok(pitches.map(|hz| strength(hz) / power))
+}
+
+fn loop_back(net: Net, clip: &str) -> Result<String, String> {
     let label = net.label();
     let mut project = Project::blank();
     project.out_w = 640;
     project.out_h = 360;
-    project.inputs =
-        vec![Input::new(1, "Rouge", Kind::Solid { color: [220, 30, 30] }), Input::new(2, "Son", Kind::Tone)];
+    let video = Kind::Video { path: clip.into(), looped: true, mark_in: 0, mark_out: 0, rate: 1.0 };
+    let mut blue = Input::new(3, "Bleu", video);
+    blue.audio.muted = true;
+    project.inputs = vec![
+        Input::new(1, "Rouge", Kind::Solid { color: [220, 30, 30] }),
+        Input::new(2, "Son", Kind::Tone),
+        blue,
+    ];
     project.program = Some(1);
-    let name = format!("LiveCraft essai {}", std::process::id());
-    let cfg = NetOutCfg { enabled: true, name: name.clone() };
-    match net {
-        Net::Ndi => project.ndi_out = cfg,
-        Net::Omt => project.omt_out = cfg,
-    }
+    let name = |what: &str| format!("LiveCraft essai {what} {}", std::process::id());
+    let output =
+        |what, route, sound| NetOutCfg { enabled: true, route, sound, ..NetOutCfg::new(net, &name(what)) };
+    project.net_outs.clear();
+    project.net_outs.push(output("programme", Route::Output, NetSound::Master));
+    project.net_outs.push(output("entrée", Route::Input(3), NetSound::Input));
     let engine = Engine::start(project);
     let result = (|| {
+        engine.call("Play", &Args::new().input("Bleu"))?;
         engine.start_net()?;
-        let suffix = format!("({name})");
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let source = loop {
-            if let Some(s) = net.sources()?.into_iter().find(|s| s.ends_with(&suffix)) {
-                break s;
-            }
-            if Instant::now() > deadline {
-                return Err(format!("{label} : la sortie « {name} » n'apparaît pas sur le réseau"));
-            }
-            sleep(Duration::from_millis(200));
-        };
-        let id = engine.new_id();
-        let mut input = Input::new(id, "Retour", net.input(source.clone()));
-        // Heard on the meter only: sent back out, it would loop forever.
-        input.audio.muted = true;
-        let asked = Instant::now();
-        engine.add_input(input);
-        let rt = engine.rt(id).ok_or("entrée absente")?;
-        let colour = |f: &crate::frame::Frame, x: usize, y: usize| {
-            let at = (y * f.w + x) * 4;
-            [f.data[at], f.data[at + 1], f.data[at + 2], f.data[at + 3]]
-        };
-        let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] < 80 && p[3] == 255;
-        let mut seen_at = None;
-        loop {
-            let picture = rt.latest();
-            let red = picture.as_ref().is_some_and(|f| {
-                (f.w, f.h) == (640, 360) && is_red(colour(f, 320, 180)) && is_red(colour(f, 2, 2))
-            });
-            if red && seen_at.is_none() {
-                seen_at = Some(asked.elapsed());
-            }
-            if red && rt.peak() > 0.03 {
-                break;
-            }
-            if asked.elapsed() > Duration::from_secs(15) {
-                let middle = picture.as_ref().map(|f| colour(f, f.w / 2, f.h / 2));
+        let mut told = Vec::new();
+        let expected: [(&str, [u8; 3], usize); 2] =
+            [("programme", [220, 30, 30], 0), ("entrée", [30, 30, 220], 1)];
+        for (what, colour, pitch) in expected {
+            let source = net_source(net, &name(what))?;
+            told.push(comes_back(&engine, net, &source, colour)?);
+            let shares = net_pitches(net, &source, [1000.0, 440.0])?;
+            if shares[pitch] < 0.8 || shares[1 - pitch] > 0.05 {
                 return Err(format!(
-                    "{label} : retour de « {source} » incorrect, image {middle:?}, crête son {:.3}, état {:?}",
-                    rt.peak(),
-                    rt.status()
+                    "{label} : « {source} » n'a pas le bon son, 1 kHz {:.2}, 440 Hz {:.2}",
+                    shares[0], shares[1]
                 ));
             }
-            sleep(Duration::from_millis(50));
+            told.push(format!("1 kHz {:.0} %, 440 Hz {:.0} %", shares[0] * 100.0, shares[1] * 100.0));
         }
-        let waiting = least_waiting(&rt, Duration::from_secs(3))
-            .map_err(|e| format!("{label} : son de « {source} » {e}"))?;
-        let connections = engine.net.lock().unwrap().first().map_or(0, |o| o.connections());
-        if connections == 0 {
-            return Err(format!("{label} : la sortie ne compte aucune connexion"));
+        if let Some(o) = engine.net_status().iter().find(|o| o.connections == 0) {
+            return Err(format!("{label} : la sortie « {} » ne compte aucune connexion", o.name));
         }
-        Ok(format!(
-            "{label} : « {source} » revient rouge en {} ms, crête son {:.2}, attente {waiting} ms au plus bas, \
-             {connections} connexion(s)",
-            seen_at.unwrap_or_default().as_millis(),
-            rt.peak()
-        ))
+        told.push(sees_itself(&engine, net, &name("multiview"))?);
+        Ok(format!("{label} : {}", told.join(", ")))
     })();
     engine.shutdown();
     result
+}
+
+/// Takes `source` back in as an input: its picture must come back in
+/// `colour`, with sound, and in step.
+fn comes_back(engine: &Engine, net: Net, source: &str, colour: [u8; 3]) -> Result<String, String> {
+    let label = net.label();
+    let id = engine.new_id();
+    let mut input = Input::new(id, "Retour", net.input(source.to_string()));
+    // Heard on the meter only: sent back out, it would loop forever.
+    input.audio.muted = true;
+    let asked = Instant::now();
+    engine.add_input(input);
+    let rt = engine.rt(id).ok_or("entrée absente")?;
+    let at = |f: &crate::frame::Frame, x: usize, y: usize| {
+        let at = (y * f.w + x) * 4;
+        [f.data[at], f.data[at + 1], f.data[at + 2], f.data[at + 3]]
+    };
+    let is_right = |p: [u8; 4]| p[3] == 255 && (0..3).all(|k| p[k].abs_diff(colour[k]) < 40);
+    let mut seen_at = None;
+    loop {
+        let picture = rt.latest();
+        let right = picture
+            .as_ref()
+            .is_some_and(|f| (f.w, f.h) == (640, 360) && is_right(at(f, 320, 180)) && is_right(at(f, 2, 2)));
+        if right && seen_at.is_none() {
+            seen_at = Some(asked.elapsed());
+        }
+        if right && rt.peak() > 0.03 {
+            break;
+        }
+        if asked.elapsed() > Duration::from_secs(15) {
+            let middle = picture.as_ref().map(|f| at(f, f.w / 2, f.h / 2));
+            return Err(format!(
+                "{label} : retour de « {source} » incorrect, image {middle:?}, crête son {:.3}, état {:?}",
+                rt.peak(),
+                rt.status()
+            ));
+        }
+        sleep(Duration::from_millis(50));
+    }
+    let waiting = least_waiting(&rt, Duration::from_secs(3))
+        .map_err(|e| format!("{label} : son de « {source} » {e}"))?;
+    Ok(format!(
+        "« {source} » revient {colour:?} en {} ms, crête son {:.2}, attente {waiting} ms au plus bas",
+        seen_at.unwrap_or_default().as_millis(),
+        rt.peak()
+    ))
+}
+
+/// The multiview sent out and taken back in as one of the inputs it shows,
+/// started while the others send: pictures keep going round, the show keeps
+/// its rate, and the outputs already sending are the same ones.
+fn sees_itself(engine: &Engine, net: Net, name: &str) -> Result<String, String> {
+    let label = net.label();
+    let ids = || engine.net_routes().iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let before = ids();
+    let cfg = NetOutCfg { route: Route::MultiView, ..NetOutCfg::new(net, name) };
+    let number = {
+        let mut s = engine.state.lock().unwrap();
+        s.project.net_outs.push(cfg);
+        s.project.net_outs.len()
+    };
+    engine.start_net_named(Some(&number.to_string()))?;
+    if !ids().starts_with(&before) {
+        return Err(format!("{label} : démarrer une sortie a touché celles qui envoyaient"));
+    }
+    let id = engine.new_id();
+    let mut input = Input::new(id, "Miroir", net.input(net_source(net, name)?));
+    input.audio.muted = true;
+    engine.add_input(input);
+    let rt = engine.rt(id).ok_or("entrée absente")?;
+    let asked = Instant::now();
+    while rt.seq() == 0 {
+        if asked.elapsed() > Duration::from_secs(15) {
+            return Err(format!("{label} : le multiview ne revient pas, état {:?}", rt.status()));
+        }
+        sleep(Duration::from_millis(50));
+    }
+    let (from, started) = (rt.seq(), Instant::now());
+    sleep(Duration::from_secs(3));
+    let received = (rt.seq() - from) as f64 / started.elapsed().as_secs_f64();
+    let ticks = engine.stats.ticks_per_sec.load(Ordering::Relaxed);
+    if received < 10.0 || ticks < 20 {
+        return Err(format!(
+            "{label} : multiview vu par lui-même, {received:.0} images/s, cadence {ticks}/s"
+        ));
+    }
+    Ok(format!("multiview vu par lui-même à {received:.0} images/s, cadence {ticks}/s"))
 }
 
 /// The least sound waiting at a live input over `span`, in ms. The sound loop

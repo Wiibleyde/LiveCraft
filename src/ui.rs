@@ -8,6 +8,7 @@ mod bars;
 mod designer;
 mod input_settings;
 mod inputs;
+mod net_outs;
 mod plugin_chain;
 mod settings;
 mod switcher;

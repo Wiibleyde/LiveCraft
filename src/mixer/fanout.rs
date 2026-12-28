@@ -18,6 +18,15 @@ pub(super) struct Fanout {
     /// the picture it came from (held, so that it is found by itself), the
     /// size, the scaled one, and whether this tick asked for it.
     pub(super) fitted: Vec<(Arc<Frame>, (usize, usize), Arc<Frame>, bool)>,
+    /// What each route shows in this tick, made once however many screens and
+    /// outputs show it.
+    shown: Vec<(Route, Option<Arc<Frame>>)>,
+    /// The multiviews as network outputs were last sent them, and whether this
+    /// tick is one to redo them in.
+    multiviews: Vec<(Route, Option<Arc<Frame>>)>,
+    redo_multiviews: bool,
+    /// Sent by a network output whose route shows nothing.
+    black: Option<Arc<Frame>>,
     /// The picture each screen route was last given.
     routes: [Option<Arc<Frame>>; ROUTES],
     /// The encoders due a picture this tick, and the pictures made for them:
@@ -74,6 +83,12 @@ impl Fanout {
         let scaled = Arc::new(outsize::scale(&f, size.0, size.1));
         self.fitted.push((f, size, scaled.clone(), true));
         scaled
+    }
+
+    /// Black, opaque, the size of the project.
+    fn black(&mut self, w: usize, h: usize) -> Arc<Frame> {
+        self.black.take_if(|f| (f.w, f.h) != (w, h));
+        self.black.get_or_insert_with(|| Arc::new(Frame::solid(w, h, [0, 0, 0]))).clone()
     }
 
     /// Lets go of the pictures nobody asked for in this tick, and readies the
@@ -140,16 +155,58 @@ impl Engine {
     }
 
     pub(super) fn route_frame(&self, route: Route, m: &mut Mixer, c: &Ctx) -> Option<Arc<Frame>> {
-        match route {
+        if let Some((_, frame)) = m.fanout.shown.iter().find(|(r, _)| *r == route) {
+            return frame.clone();
+        }
+        let frame = match route {
             Route::Output => Some(self.program.lock().unwrap().clone()),
             Route::Preview => self.preview.lock().unwrap().clone(),
             Route::Input(id) => m.picture(id, c, 0),
             Route::MultiView => Some(Arc::new(multiview(m, c, false))),
             Route::MultiView2 => Some(Arc::new(multiview(m, c, true))),
+        };
+        m.fanout.shown.push((route, frame.clone()));
+        frame
+    }
+
+    /// Each network output's picture. One showing an empty Preview or an input
+    /// with no picture sends black: a receiver would otherwise keep the last
+    /// one, or take the source for lost. A multiview is redone as often as on
+    /// a screen: composed for every picture, two of them hold up the show.
+    fn feed_net_outputs(&self, m: &mut Mixer, c: &Ctx) {
+        let routes = self.net_routes();
+        if routes.is_empty() {
+            m.fanout.black = None;
+            m.fanout.multiviews.clear();
+            return;
         }
+        let (w, h) = (c.plan.snap.w, c.plan.snap.h);
+        m.fanout.multiviews.retain(|(kept, _)| routes.iter().any(|(_, r)| r == kept));
+        let mut made = Vec::with_capacity(routes.len());
+        for (id, route) in routes {
+            // Closed since this tick was planned: the next shows the program.
+            if matches!(route, Route::Input(i) if !c.plan.snap.inputs.contains_key(&i)) {
+                continue;
+            }
+            let kept = m.fanout.multiviews.iter().position(|(r, _)| *r == route);
+            let frame = match kept {
+                Some(n) if !m.fanout.redo_multiviews => m.fanout.multiviews[n].1.clone(),
+                _ => self.route_frame(route, m, c),
+            };
+            if matches!(route, Route::MultiView | Route::MultiView2) {
+                match kept {
+                    Some(n) => m.fanout.multiviews[n].1.clone_from(&frame),
+                    None => m.fanout.multiviews.push((route, frame.clone())),
+                }
+            }
+            let picture = frame.unwrap_or_else(|| m.fanout.black(w, h));
+            made.push((id, picture));
+        }
+        self.hand_net_pictures(made);
     }
 
     pub(super) fn update_routes(&self, m: &mut Mixer, c: &Ctx, refresh_multiview: bool) {
+        m.fanout.redo_multiviews = refresh_multiview;
         let routes = *self.routes.lock().unwrap();
         let mut changed = false;
         for (n, route) in routes.iter().enumerate() {
@@ -180,9 +237,7 @@ impl Engine {
     pub(super) fn feed_outputs(&self, m: &mut Mixer, c: &Ctx, at: u64) {
         let out = self.program.lock().unwrap().clone();
         m.fanout.forget_old_programs(&out);
-        for net in self.net.lock().unwrap().iter() {
-            net.push_video(out.clone());
-        }
+        self.feed_net_outputs(m, c);
         // Which encoders are due, then their pictures, then all handed over:
         // each picture goes to the encoder it was made for, by its number,
         // whatever the lists did meanwhile.
@@ -221,5 +276,6 @@ impl Engine {
             }
         }
         m.fanout.forget_unused_fits();
+        m.fanout.shown.clear();
     }
 }

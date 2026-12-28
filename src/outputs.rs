@@ -5,8 +5,6 @@
 use crate::engine::{Compositor, Engine};
 use crate::frame::Frame;
 use crate::model::*;
-use crate::net_out::NetOut;
-use crate::netvideo::Net;
 use crate::nv12::Nv12;
 use crate::output::{Encoder, Spec, StartError, Target};
 use crate::outsize::{self, Format};
@@ -19,21 +17,6 @@ use std::time::{Duration, Instant};
 /// Finishes encoders side by side, so several cost one wait, not the sum.
 fn finish_all(list: Vec<Encoder>, patience: Duration) -> Vec<thread::JoinHandle<bool>> {
     list.into_iter().map(|e| thread::spawn(move || e.finish(patience))).collect()
-}
-
-/// The network outputs a function's value names: empty for none, `None` for
-/// one it does not know.
-fn parse_net_outputs(value: &str) -> Option<Vec<Net>> {
-    value
-        .split([',', ' ', '+'])
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .map(|w| match w.to_ascii_uppercase().as_str() {
-            "NDI" => Some(Net::Ndi),
-            "OMT" => Some(Net::Omt),
-            _ => None,
-        })
-        .collect()
 }
 
 fn finish_later(list: Vec<Encoder>, patience: Duration) {
@@ -335,35 +318,6 @@ impl Outputs {
 /// write over the file still being closed.
 fn stamp() -> String {
     chrono::Local::now().format("livecraft-%Y%m%d-%H%M%S-%3f").to_string()
-}
-
-/// Network senders being destroyed in the background. Starting new ones waits
-/// for these, as a name stays taken until its sender is gone.
-pub(crate) struct Teardowns {
-    count: Mutex<usize>,
-    idle: std::sync::Condvar,
-}
-
-impl Teardowns {
-    fn begin(&self) {
-        *self.count.lock().unwrap() += 1;
-    }
-
-    fn end(&self) {
-        *self.count.lock().unwrap() -= 1;
-        self.idle.notify_all();
-    }
-
-    /// Returns when none is left, or after `limit`.
-    pub(crate) fn wait_idle(&self, limit: Duration) {
-        let guard = self.count.lock().unwrap();
-        drop(self.idle.wait_timeout_while(guard, limit, |n| *n > 0).unwrap());
-    }
-}
-
-pub(crate) fn net_teardowns() -> &'static Teardowns {
-    static T: Teardowns = Teardowns { count: Mutex::new(0), idle: std::sync::Condvar::new() };
-    &T
 }
 
 /// Waits before the first, second and later restarts of a dropped stream.
@@ -956,76 +910,6 @@ impl Engine {
         finish_later(list.into_iter().map(|e| e.encoder).collect(), SHORT_STOP);
     }
 
-    pub fn is_net(&self) -> bool {
-        !self.net.lock().unwrap().is_empty()
-    }
-
-    /// Ticks the NDI and OMT outputs named in `value` ("NDI", "OMT" or
-    /// "NDI,OMT", any case), leaving the others as they are. Nothing named
-    /// changes nothing; a name that is neither is refused before anything is
-    /// ticked.
-    pub(crate) fn tick_net_outputs(&self, value: Option<&str>) -> Result<(), String> {
-        let named = parse_net_outputs(value.unwrap_or_default())
-            .ok_or_else(|| t!("functions.unreadable_value", value = value.unwrap_or_default()).to_string())?;
-        let mut s = self.state.lock().unwrap();
-        for net in named {
-            match net {
-                Net::Ndi => s.project.ndi_out.enabled = true,
-                Net::Omt => s.project.omt_out.enabled = true,
-            }
-        }
-        Ok(())
-    }
-
-    /// Which network outputs are sending now.
-    pub fn net_running(&self) -> Vec<Net> {
-        self.net.lock().unwrap().iter().map(|o| o.net).collect()
-    }
-
-    /// Offers the program on the network as each enabled NDI or OMT source.
-    pub fn start_net(&self) -> Result<usize, String> {
-        if self.is_net() {
-            return Ok(0);
-        }
-        let (_, _, fps) = self.format();
-        let wanted: Vec<(Net, NetOutCfg)> = {
-            let p = &self.state.lock().unwrap().project;
-            [(Net::Ndi, p.ndi_out.clone()), (Net::Omt, p.omt_out.clone())]
-                .into_iter()
-                .filter(|(_, c)| c.enabled)
-                .collect()
-        };
-        if wanted.is_empty() {
-            return Err(t!("outputs.net_none_ticked").into());
-        }
-        // A sender just stopped may still hold its name; wait for it to let go.
-        net_teardowns().wait_idle(Duration::from_secs(5));
-        let mut started = Vec::new();
-        for (net, cfg) in wanted {
-            let name = cfg.name.trim();
-            let name = if name.is_empty() { "LiveCraft" } else { name };
-            // On failure, those already started stop as `started` is dropped.
-            started.push(NetOut::start(net, name, fps)?);
-        }
-        let n = started.len();
-        *self.net.lock().unwrap() = started;
-        Ok(n)
-    }
-
-    pub fn stop_net(&self) {
-        let list = std::mem::take(&mut *self.net.lock().unwrap());
-        // Each waits for its last picture to leave; the window does not.
-        if list.is_empty() {
-            return;
-        }
-        let pending = net_teardowns();
-        pending.begin();
-        thread::spawn(move || {
-            drop(list);
-            pending.end();
-        });
-    }
-
     /// An input closing ends whatever was recording it on its own.
     pub(crate) fn stop_outputs_of(&self, id: u64) {
         self.stop_multi_at_once(|i| i == id);
@@ -1034,6 +918,7 @@ impl Engine {
                 e.feed = Feed::Route(Route::Output);
             }
         }
+        self.net_forget_input(id);
     }
 
     /// For closing the program: waits for files to be complete.
@@ -1045,7 +930,13 @@ impl Engine {
         streams.extend(lists.take(List::Srt));
         drop(lists);
         let mut jobs = finish_all(streams.into_iter().map(|e| e.encoder).collect(), FILE_STOP);
-        drop(std::mem::take(&mut *self.net.lock().unwrap()));
+        let senders = std::mem::take(&mut *self.net.lock().unwrap());
+        jobs.extend(senders.into_iter().map(|out| {
+            thread::spawn(move || {
+                drop(out);
+                true
+            })
+        }));
         // Every file ends where it was stopped, while the loops still run to
         // bring it the picture under way. Those already ending stay to be fed
         // too, but the loops no longer hand them on: they are finished here.
@@ -1291,52 +1182,6 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::Args;
-
-    #[test]
-    fn a_function_value_names_the_network_outputs() {
-        assert_eq!(parse_net_outputs("NDI"), Some(vec![Net::Ndi]));
-        assert_eq!(parse_net_outputs("omt"), Some(vec![Net::Omt]));
-        assert_eq!(parse_net_outputs("NDI,OMT"), Some(vec![Net::Ndi, Net::Omt]));
-        assert_eq!(parse_net_outputs(" ndi + omt "), Some(vec![Net::Ndi, Net::Omt]));
-        assert_eq!(parse_net_outputs(""), Some(vec![]), "nothing named, nothing ticked");
-        assert_eq!(parse_net_outputs("NDI,SRT"), None);
-        assert_eq!(parse_net_outputs("1"), None);
-    }
-
-    /// The network output starts and stops through the API, ticked by the
-    /// function itself, and the XML says what is sending.
-    #[test]
-    fn the_network_output_starts_and_stops_through_the_api() {
-        let mut project = Project::blank();
-        project.ndi_out.name = format!("LiveCraft api test {}", std::process::id());
-        let engine = Engine::start(project);
-        // Nothing ticked and nothing named: it says what to do.
-        assert!(engine.call("StartNetOutput", &Args::new()).is_err());
-        // A name it does not know is refused, and ticks nothing.
-        assert!(engine.call("StartNetOutput", &Args::new().value("NDI,FOO")).is_err());
-        assert!(!engine.state.lock().unwrap().project.ndi_out.enabled);
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="False" omt="False">False</netOutput>"#));
-        if crate::netvideo::Net::Ndi.available().is_err() {
-            eprintln!("skipped the start: no NDI runtime on this computer");
-            engine.shutdown();
-            return;
-        }
-        engine.call("StartNetOutput", &Args::new().value("NDI")).unwrap();
-        assert!(engine.state.lock().unwrap().project.ndi_out.enabled, "ticked by the function");
-        assert!(!engine.state.lock().unwrap().project.omt_out.enabled, "OMT left as it was");
-        assert!(engine.is_net());
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="True" omt="False">True</netOutput>"#));
-        engine.call("StopNetOutput", &Args::new()).unwrap();
-        assert!(!engine.is_net());
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="False" omt="False">False</netOutput>"#));
-        // The toggle starts what is now ticked, then stops it.
-        engine.call("StartStopNetOutput", &Args::new()).unwrap();
-        assert!(engine.is_net());
-        engine.call("StartStopNetOutput", &Args::new()).unwrap();
-        assert!(!engine.is_net());
-        engine.shutdown();
-    }
 
     /// A recording whose encoder will not open, as h264_nvenc on a driver
     /// too old for the FFmpeg build, leaves no empty file, and its reason stays

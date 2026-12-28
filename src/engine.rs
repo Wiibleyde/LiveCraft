@@ -102,8 +102,10 @@ pub struct Engine {
     pub(crate) outputs: Outputs,
     /// Whether streaming is wanted, and the restarts waiting for a dropped stream.
     pub(crate) stream_wish: Mutex<crate::outputs::StreamWish>,
-    /// NDI and OMT senders of the program.
+    /// The NDI and OMT outputs sending, in the order of the project's list.
     pub net: Mutex<Vec<NetOut>>,
+    /// Held by a start, and by what moves the places in the list it works on.
+    pub(crate) net_starting: Mutex<()>,
     pub replay: Mutex<ReplayState>,
     pub(crate) exports: crate::replay_export::Exports,
     /// Failure message from an output that stopped by itself.
@@ -151,6 +153,7 @@ impl Engine {
             outputs: Outputs::default(),
             stream_wish: Mutex::new(Default::default()),
             net: Mutex::new(Vec::new()),
+            net_starting: Mutex::new(()),
             replay: Mutex::new(ReplayState::default()),
             exports: Default::default(),
             output_error: Mutex::new(None),
@@ -330,6 +333,8 @@ impl Engine {
         // that happens to carry the same number in the new project.
         self.stop_multi_at_once(|_| true);
         self.stop_srt();
+        let net_starting = self.net_starting.lock().unwrap();
+        self.stop_net_inputs();
         self.replay_stop();
         self.replay.lock().unwrap().chosen.clear();
         let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
@@ -350,6 +355,8 @@ impl Engine {
             s.clock_message = message;
             s.note_project_on_air();
         }
+        self.match_net_outs();
+        drop(net_starting);
         *self.program.lock().unwrap() = Arc::new(Frame::solid(w, h, [0, 0, 0]));
         self.program_seq.fetch_add(1, Ordering::Release);
         self.thumbs.lock().unwrap().clear();

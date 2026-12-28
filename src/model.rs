@@ -2,6 +2,7 @@
 //! transitions, audio routing. Everything here is plain data.
 
 use crate::desk::OVERLAYS;
+pub use crate::net_outs::{NetOutCfg, NetOuts, NetSound};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -1913,21 +1914,6 @@ impl Default for SrtOut {
     }
 }
 
-/// The program with Master sound, offered on the network as an NDI or OMT source.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-#[serde(default)]
-pub struct NetOutCfg {
-    pub enabled: bool,
-    /// What receivers see after the computer's name.
-    pub name: String,
-}
-
-impl Default for NetOutCfg {
-    fn default() -> Self {
-        Self { enabled: false, name: "LiveCraft".into() }
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct BusCfg {
@@ -2022,8 +2008,9 @@ pub struct Project {
     pub records: [RecordCfg; 2],
     pub streams: [StreamCfg; 5],
     pub srt: [SrtOut; 4],
-    pub ndi_out: NetOutCfg,
-    pub omt_out: NetOutCfg,
+    /// Flat, as it also reads and writes the two fields it replaced.
+    #[serde(flatten)]
+    pub net_outs: NetOuts,
     pub master_level: f32,
     pub master_muted: bool,
     pub buses: [BusCfg; BUSES],
@@ -2119,8 +2106,7 @@ impl Project {
             records: [RecordCfg::new(true, 25000), RecordCfg::new(false, 6000)],
             streams: Default::default(),
             srt: Default::default(),
-            ndi_out: NetOutCfg::default(),
-            omt_out: NetOutCfg::default(),
+            net_outs: NetOuts::default(),
             master_level: 1.0,
             master_muted: false,
             buses: Default::default(),

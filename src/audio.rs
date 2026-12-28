@@ -146,7 +146,8 @@ struct Strip {
     call: Option<ReturnSound>,
     /// A Video Delay: its source, and how many frames later it plays it.
     delay: Option<(Option<u64>, usize)>,
-    /// A Video Delay plays this input's sound later.
+    /// A Video Delay plays this input's sound later, or a network output
+    /// sends it as it is.
     tapped: bool,
 }
 
@@ -165,6 +166,7 @@ struct Mix {
 
 impl Engine {
     fn read_mix(&self) -> Mix {
+        let sent = self.net_own_sounds();
         let s = self.state.lock().unwrap();
         let p = &s.project;
         let air = s.on_air();
@@ -187,7 +189,7 @@ impl Engine {
                     _ => None,
                 },
                 delay: delays.iter().find(|d| d.id == i.id).map(|d| (d.source, delay::sound_frames(d.ms))),
-                tapped: delays.iter().any(|d| d.source == Some(i.id)),
+                tapped: sent.contains(&i.id) || delays.iter().any(|d| d.source == Some(i.id)),
             })
             .collect();
         // A delay takes its source's block of this turn: sources first, then
@@ -410,6 +412,7 @@ impl Engine {
             let phones = phones_source(&mix, &buses[0], &before_master, &solo);
             play_routes(&mix, &buses, phones, &mut devices, &default);
             self.feed_encoders(&buses, pace.stamp());
+            self.feed_net_sound(&buses, &taps);
             self.finish_ended();
             self.feed_calls(&mix, &buses, (&dry, &own), &mut back);
             rack.idle();
@@ -437,9 +440,6 @@ impl Engine {
     fn feed_encoders(&self, buses: &[Vec<f32>], at: u64) {
         let pcm = |pick: AudioPick| interleave(buses, pick);
         self.outputs.for_each_fed(|enc| enc.push_audio(pcm(enc.pick), at));
-        for out in self.net.lock().unwrap().iter() {
-            out.push_audio(&buses[0]);
-        }
         for cam in self.replay.lock().unwrap().cams.iter() {
             cam.encoder.push_audio(pcm(cam.encoder.pick), at);
         }
