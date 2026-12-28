@@ -631,6 +631,260 @@ fn shapes_are_chosen_on_overlays_layers_and_inputs() {
     end(h);
 }
 
+fn text_object(text: &str, x: f32, y: f32, size: f32, color: [u8; 3]) -> TitleObject {
+    let (text, mask) = (text.into(), TitleMask::Off);
+    TitleObject::Text { text, x, y, size, color, bold: false, spacing: 0.0, mask }
+}
+
+fn shape_object(x: f32, y: f32, color: [u8; 3]) -> TitleObject {
+    TitleObject::Rect { x, y, w: 0.5, h: 0.2, color, alpha: 200, mask: TitleMask::Off }
+}
+
+/// The title 50 open in the designer, over a red preview and a blue output.
+fn designing(objects: Vec<TitleObject>) -> Harness<'static, App> {
+    let mut p = small_project();
+    p.inputs.push(Input::new(50, "Titre", Kind::Designed { objects, anim_ms: 500 }));
+    p.inputs.push(Input::new(51, "Rouge", Kind::Solid { color: [200, 30, 30] }));
+    p.inputs.push(Input::new(52, "Bleu", Kind::Solid { color: [20, 40, 210] }));
+    (p.preview, p.program) = (Some(51), Some(52));
+    let mut h = desk(p);
+    h.state_mut().designer_for = Some(50);
+    h.run_steps(4);
+    h
+}
+
+fn designed(h: &Harness<'static, App>, id: u64) -> Vec<TitleObject> {
+    match project(h).inputs.into_iter().find(|i| i.id == id).map(|i| i.kind) {
+        Some(Kind::Designed { objects, .. }) => objects,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn click_holding(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, label: &str) {
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    click(h, label);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+}
+
+fn slide(h: &mut Harness<'static, App>, label: &str, value: f64) {
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, label).set_value_accesskit(value);
+    h.run_steps(3);
+}
+
+/// Several objects are chosen with Ctrl and Shift, or their boxes; a setting
+/// changes for all of them and nothing else does, and they move together.
+#[test]
+fn title_objects_are_chosen_and_set_together() {
+    let before = vec![
+        shape_object(0.05, 0.6, [20, 24, 34]),
+        text_object("Nom", 0.1, 0.65, 0.1, [255, 255, 255]),
+        text_object("Rôle", 0.3, 0.8, 0.05, [200, 200, 0]),
+    ];
+    let mut h = designing(before.clone());
+    let objects = |h: &Harness<'static, App>| designed(h, 50);
+    assert_eq!(objects(&h), before, "opening the window changes nothing");
+
+    click(&mut h, "2. Nom");
+    click_holding(&mut h, egui::Modifiers::COMMAND, "3. Rôle");
+    slide(&mut h, "Espacement des lettres", 0.25);
+    let mut expected = before.clone();
+    for o in &mut expected[1..] {
+        if let TitleObject::Text { spacing, .. } = o {
+            *spacing = 0.25;
+        }
+    }
+    assert_eq!(objects(&h), expected, "sizes, colours, texts and places stay as different as they were");
+
+    // Dragged with the pointer, over many frames.
+    let rail = h.get_by_role_and_label(egui::accesskit::Role::Slider, "X").rect();
+    let from = pos2(rail.left() + rail.height() / 2.0 + 0.125 * rail.width(), rail.center().y);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    for step in 1..=6 {
+        h.hover_at(from + vec2(6.0 * step as f32, 0.0));
+        h.run_steps(1);
+    }
+    h.drop_at(from + vec2(36.0, 0.0));
+    h.run_steps(2);
+    let place = |o: &TitleObject| match o {
+        TitleObject::Text { x, y, .. } | TitleObject::Rect { x, y, .. } | TitleObject::Image { x, y, .. } => {
+            (*x, *y)
+        }
+    };
+    let moved: Vec<_> = objects(&h).iter().map(place).collect();
+    assert_eq!(moved[0], (0.05, 0.6), "the shape was not chosen");
+    assert!(moved[1].0 > 0.2, "{moved:?}");
+    assert!((moved[2].0 - moved[1].0 - 0.2).abs() < 1e-5, "the gap is kept: {moved:?}");
+    assert_eq!((moved[1].1, moved[2].1), (0.65, 0.8));
+    slide(&mut h, "X", 1.0);
+    let moved: Vec<_> = objects(&h).iter().map(place).collect();
+    assert!(
+        (moved[2].0 - 1.0).abs() < 1e-5 && (moved[1].0 - 0.8).abs() < 1e-5,
+        "even at the edge: {moved:?}"
+    );
+
+    // The colours differ: the one shown is that of the object in front.
+    click(&mut h, "Égaliser : Couleur");
+    let colours = |h: &Harness<'static, App>| {
+        let colour = |o: &TitleObject| match o {
+            TitleObject::Text { color, .. } | TitleObject::Rect { color, .. } => *color,
+            TitleObject::Image { .. } => unreachable!(),
+        };
+        objects(h).iter().map(colour).collect::<Vec<_>>()
+    };
+    assert_eq!(colours(&h), [[20, 24, 34], [200, 200, 0], [200, 200, 0]]);
+    assert!(h.query_by_label("Égaliser : Couleur").is_none());
+
+    // Only what a shape and texts share is offered once all three are chosen.
+    click(&mut h, "Choisir 1. Forme");
+    assert!(h.query_by_label("Pipette").is_some());
+    let slider = |h: &Harness<'static, App>, label| {
+        h.query_by_role_and_label(egui::accesskit::Role::Slider, label).is_some()
+    };
+    assert!(slider(&h, "Y") && !slider(&h, "Taille") && !slider(&h, "Largeur"));
+    click(&mut h, "1. Forme");
+    assert!(slider(&h, "Largeur") && !slider(&h, "Taille"));
+    click_holding(&mut h, egui::Modifiers::SHIFT, "3. Rôle");
+    click(&mut h, "Retirer");
+    assert_eq!(objects(&h), []);
+    end(h);
+}
+
+/// Pasted settings leave each object its text, its place and its mask, and
+/// reach the objects of another title.
+#[test]
+fn copied_settings_are_pasted_on_other_objects() {
+    let mut model = text_object("Modèle", 0.1, 0.1, 0.2, [250, 120, 0]);
+    if let TitleObject::Text { bold, spacing, mask, .. } = &mut model {
+        (*bold, *spacing, *mask) = (true, 0.4, TitleMask::Inside);
+    }
+    let shape = shape_object(0.2, 0.3, [1, 2, 3]);
+    let image =
+        TitleObject::Image { path: "logo.png".into(), x: 0.8, y: 0.1, w: 0.1, h: 0.1, mask: TitleMask::Off };
+    let start = vec![model.clone(), text_object("Nom", 0.5, 0.6, 0.05, [9, 9, 9]), shape, image.clone()];
+    let mut h = designing(start);
+    click(&mut h, "1. Modèle (masque)");
+    click(&mut h, "Copier les réglages");
+    click(&mut h, "2. Nom");
+    click_holding(&mut h, egui::Modifiers::SHIFT, "4. Image logo");
+    click(&mut h, "Coller les réglages");
+    let mut name = text_object("Nom", 0.5, 0.6, 0.2, [250, 120, 0]);
+    if let TitleObject::Text { bold, spacing, .. } = &mut name {
+        (*bold, *spacing) = (true, 0.4);
+    }
+    // A shape takes the colour alone, and an image has nothing of a text's.
+    let expected = [model, name.clone(), shape_object(0.2, 0.3, [250, 120, 0]), image];
+    assert_eq!(designed(&h, 50), expected);
+
+    h.state().with(|s| {
+        let objects = vec![text_object("Ailleurs", 0.5, 0.6, 0.05, [9, 9, 9])];
+        s.project.inputs.push(Input::new(60, "Autre", Kind::Designed { objects, anim_ms: 500 }));
+    });
+    h.state_mut().designer_for = Some(60);
+    h.run_steps(3);
+    click(&mut h, "Coller les réglages");
+    if let TitleObject::Text { text, .. } = &mut name {
+        *text = "Ailleurs".into();
+    }
+    assert_eq!(designed(&h, 60), [name]);
+    end(h);
+}
+
+/// The eyedropper takes the colour clicked in the preview or the output.
+#[test]
+fn the_title_eyedropper_takes_a_colour_from_the_preview_or_the_output() {
+    let texts = ["Un", "Deux"].map(|t| text_object(t, 0.1, 0.1, 0.1, [255; 3]));
+    let mut h = designing(texts.to_vec());
+    let is = |p: Option<Arc<crate::frame::Frame>>, c: [u8; 3]| p.is_some_and(|f| f.data[..3] == c);
+    settle(&mut h, "both monitors show their colour", |h| {
+        let e = &h.state().engine;
+        let program = e.program.lock().unwrap().clone();
+        is(e.preview.lock().unwrap().clone(), [200, 30, 30]) && is(Some(program), [20, 40, 210])
+    });
+    let colours = |h: &Harness<'static, App>| {
+        let colour = |o: &TitleObject| match o {
+            TitleObject::Text { color, .. } => *color,
+            _ => unreachable!(),
+        };
+        designed(h, 50).iter().map(colour).collect::<Vec<_>>()
+    };
+    let window = |h: &mut Harness<'static, App>, label: &str| {
+        let button = h.get_all_by_label(label).last().unwrap();
+        button.click();
+        h.run_steps(3);
+    };
+    click(&mut h, "Pipette");
+    click_shown(&mut h, "Image de la pipette");
+    assert_eq!(colours(&h), [[255; 3], [200, 30, 30]], "only the object chosen");
+    assert!(h.query_by_label("Image de la pipette").is_none(), "one colour, then it is put away");
+    click(&mut h, "Choisir 1. Un");
+    click(&mut h, "Pipette");
+    window(&mut h, "Sortie");
+    click_shown(&mut h, "Image de la pipette");
+    assert_eq!(colours(&h), [[20, 40, 210]; 2]);
+    end(h);
+}
+
+/// An object made a mask cuts the title that is really drawn, and only what is
+/// under it: brought behind the others, it cuts nothing.
+#[test]
+fn a_title_object_becomes_a_mask_and_changes_places() {
+    let mut cut = shape_object(0.0, 0.0, [0, 0, 255]);
+    if let TitleObject::Rect { h, alpha, .. } = &mut cut {
+        (*h, *alpha) = (1.0, 255);
+    }
+    let mut full = cut.clone();
+    if let TitleObject::Rect { w, .. } = &mut full {
+        *w = 1.0;
+    }
+    let mut h = designing(vec![full, cut]);
+    let opaque = |h: &Harness<'static, App>, at: f32| {
+        let f = h.state().engine.rt(50).and_then(|rt| rt.latest())?;
+        Some(f.data[((f.h / 2) * f.w + (at * f.w as f32) as usize) * 4 + 3] == 255)
+    };
+    let shows = |left: bool, right: bool| {
+        move |h: &Harness<'static, App>| (opaque(h, 0.25), opaque(h, 0.75)) == (Some(left), Some(right))
+    };
+    settle(&mut h, "both shapes are drawn", shows(true, true));
+    click_shown(&mut h, "Oui");
+    settle(&mut h, "the left half is kept", shows(true, false));
+    click_shown(&mut h, "Inversé");
+    settle(&mut h, "the right half is kept", shows(false, true));
+    click_shown(&mut h, "Reculer");
+    assert_eq!(designed(&h, 50)[0].mask(), TitleMask::Outside);
+    settle(&mut h, "nothing under it to cut", shows(true, true));
+    click_shown(&mut h, "Avancer");
+    settle(&mut h, "over the other again", shows(false, true));
+    end(h);
+}
+
+/// Values no slider reaches, from a file written by hand, are left alone until
+/// moved; and a small window still reaches the last setting.
+#[test]
+fn the_designer_leaves_odd_values_alone_and_scrolls_on_a_small_window() {
+    let mut start: Vec<_> =
+        (0..12).map(|n| text_object(&format!("Ligne {n}"), 0.1, 0.05 * n as f32, 0.05, [9; 3])).collect();
+    start[0] = text_object("Hors cadre", -0.2, 1.3, 0.6, [255; 3]);
+    let mut h = designing(start.clone());
+    h.set_size(vec2(1100.0, 640.0));
+    h.run_steps(4);
+    click_shown(&mut h, "1. Hors cadre");
+    click_holding(&mut h, egui::Modifiers::SHIFT, "3. Ligne 2");
+    h.run_steps(3);
+    assert_eq!(designed(&h, 50), start);
+    click_shown(&mut h, "Pipette");
+    settle(&mut h, "the preview is shown", |h| h.query_by_label("Image de la pipette").is_some());
+    let last = h.get_by_label("Inversé").rect();
+    assert!(last.bottom() > 640.0, "nothing to scroll to: {last:?}");
+    click_shown(&mut h, "Inversé");
+    let shown = h.get_by_label("Inversé").rect();
+    assert!(shown.bottom() < 640.0 && shown.right() < 1100.0, "{shown:?}");
+    assert_eq!(designed(&h, 50)[2].mask(), TitleMask::Outside);
+    end(h);
+}
+
 /// A moment clicked in the replay window is the one the functions act on, and
 /// the cameras ticked there are those a control surface records.
 #[test]

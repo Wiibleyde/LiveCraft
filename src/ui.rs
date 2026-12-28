@@ -5,6 +5,7 @@
 
 mod audio_panel;
 mod bars;
+mod designer;
 mod input_settings;
 mod inputs;
 mod plugin_chain;
@@ -208,6 +209,7 @@ pub struct App {
     tele_size: f32,
     tele_points: Vec<(f32, f32)>,
     designer_for: Option<u64>,
+    designer: designer::Designer,
     scope_open: bool,
     scope_mode: u8,
     scope_tex: Option<egui::TextureHandle>,
@@ -663,6 +665,7 @@ impl App {
             tele_size: 0.012,
             tele_points: Vec::new(),
             designer_for: None,
+            designer: Default::default(),
             scope_open: open == "scope",
             scope_mode: 0,
             scope_tex: None,

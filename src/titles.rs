@@ -1,7 +1,7 @@
 //! Pictures made by the program itself: test charts, titles and drawings.
 
 use crate::frame::Frame;
-use crate::model::TitleObject;
+use crate::model::{TitleMask, TitleObject};
 use crate::text;
 
 /// A generic round test card: grid, checker border, colour and grey bands.
@@ -149,27 +149,50 @@ pub fn countdown(ms: u64, color: [u8; 3], w: usize, h: usize) -> Frame {
 
 pub fn designed(objects: &[TitleObject], w: usize, h: usize) -> Frame {
     let mut f = Frame::new(w, h);
-    let (fw, fh) = (w as f32, h as f32);
     for o in objects {
-        match o {
-            TitleObject::Rect { x, y, w, h, color, alpha } => {
-                f.fill_round(x * fw, y * fh, w * fw, h * fh, 0.0, *color, *alpha);
-            }
-            TitleObject::Text { text: t, x, y, size, color, bold } => {
-                text::draw(&mut f, t, x * fw, y * fh, size * fh, *color, *bold);
-            }
-            TitleObject::Image { path, x, y, w, h } => {
-                if let Ok(img) = image::open(path) {
-                    let img = img.to_rgba8();
-                    let mut src =
-                        Frame { w: img.width() as usize, h: img.height() as usize, data: img.into_raw() };
-                    premultiply(&mut src);
-                    f.blit_region(&src, [0.0; 4], x * fw, y * fh, w * fw, h * fh, 255, 0.0);
-                }
-            }
+        if o.mask() == TitleMask::Off {
+            draw_object(&mut f, o);
+            continue;
+        }
+        let mut cut = Frame::new(w, h);
+        // A mask whose picture is missing must not take the whole title away.
+        if draw_object(&mut cut, o) {
+            keep_where(&mut f, &cut, o.mask() == TitleMask::Outside);
         }
     }
     f
+}
+
+/// False when there was nothing to draw it from.
+fn draw_object(f: &mut Frame, o: &TitleObject) -> bool {
+    let (fw, fh) = (f.w as f32, f.h as f32);
+    match o {
+        TitleObject::Rect { x, y, w, h, color, alpha, .. } => {
+            f.fill_round(x * fw, y * fh, w * fw, h * fh, 0.0, *color, *alpha);
+        }
+        TitleObject::Text { text: t, x, y, size, color, bold, spacing, .. } => {
+            let px = size * fh;
+            text::draw_spaced(f, t, (x * fw, y * fh), px, spacing * px, *color, *bold);
+        }
+        TitleObject::Image { path, x, y, w, h, .. } => {
+            let Ok(img) = image::open(path) else { return false };
+            let img = img.to_rgba8();
+            let mut src = Frame { w: img.width() as usize, h: img.height() as usize, data: img.into_raw() };
+            premultiply(&mut src);
+            f.blit_region(&src, [0.0; 4], x * fw, y * fh, w * fw, h * fh, 255, 0.0);
+        }
+    }
+    true
+}
+
+/// Leaves of `f` what the opacity of `cut` covers, or what it does not.
+fn keep_where(f: &mut Frame, cut: &Frame, outside: bool) {
+    for (p, c) in f.data.as_chunks_mut::<4>().0.iter_mut().zip(cut.data.as_chunks::<4>().0) {
+        let kept = if outside { 255 - c[3] } else { c[3] } as u32;
+        for v in p {
+            *v = (*v as u32 * kept / 255) as u8;
+        }
+    }
 }
 
 pub fn premultiply(f: &mut Frame) {
@@ -285,7 +308,7 @@ mod tests {
     #[test]
     fn designed_title_draws_its_objects() {
         let objects = vec![
-            TitleObject::Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0, color: [255, 0, 0], alpha: 255 },
+            rect(0.0, 0.5, 255, TitleMask::Off),
             TitleObject::Text {
                 text: "A".into(),
                 x: 0.6,
@@ -293,11 +316,124 @@ mod tests {
                 size: 0.4,
                 color: [0, 255, 0],
                 bold: false,
+                spacing: 0.0,
+                mask: TitleMask::Off,
             },
         ];
         let f = designed(&objects, 100, 50);
         assert_eq!(f.data[(10 * 100 + 10) * 4], 255);
         assert!(f.data.as_chunks::<4>().0.iter().any(|p| p[1] > 200));
+    }
+
+    /// Red, as tall as the picture.
+    fn rect(x: f32, w: f32, alpha: u8, mask: TitleMask) -> TitleObject {
+        TitleObject::Rect { x, y: 0.0, w, h: 1.0, color: [255, 0, 0], alpha, mask }
+    }
+
+    /// What 0.1.0-alpha.3 saved of a design, and `fixtures/title-design.png`, the
+    /// picture it drew from it at 320 x 180.
+    const OLDER_DESIGN: &str = r#"[{"Rect":{"x":0.06,"y":0.62,"w":0.6,"h":0.3,"color":[20,24,34],"alpha":220}},{"Rect":{"x":0.06,"y":0.62,"w":0.013,"h":0.3,"color":[230,90,20],"alpha":255}},{"Text":{"text":"AVANT Toé","x":0.1,"y":0.64,"size":0.14,"color":[255,255,255],"bold":true}},{"Text":{"text":"Régie, plateau 2","x":0.1,"y":0.8,"size":0.075,"color":[205,208,216],"bold":false}},{"Image":{"path":"LOGO","x":0.8,"y":0.05,"w":0.15,"h":0.2}}]"#;
+
+    #[test]
+    fn a_design_saved_before_spacing_and_masks_opens_and_draws_the_same() {
+        let logo = std::env::temp_dir().join(format!("livecraft-logo-{}.png", std::process::id()));
+        image::RgbaImage::from_fn(8, 8, |x, y| {
+            image::Rgba([(x * 32) as u8, (y * 32) as u8, 90, if x > 5 { 100 } else { 255 }])
+        })
+        .save(&logo)
+        .unwrap();
+        let saved = OLDER_DESIGN.replace("LOGO", &logo.to_string_lossy().replace('\\', "/"));
+        let objects: Vec<TitleObject> = serde_json::from_str(&saved).unwrap();
+        let again = serde_json::to_string(&objects).unwrap();
+        assert_eq!(again.replace(r#","spacing":0.0"#, "").replace(r#","mask":"Off""#, ""), saved);
+
+        let f = designed(&objects, 320, 180);
+        let _ = std::fs::remove_file(&logo);
+        let before = image::load_from_memory(include_bytes!("../fixtures/title-design.png")).unwrap();
+        // Another processor may round an edge differently, never by more.
+        let worst = f.data.iter().zip(before.to_rgba8().as_raw()).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(worst <= Some(2), "{worst:?}");
+    }
+
+    #[test]
+    fn a_mask_keeps_what_is_under_it_and_leaves_what_is_over_it() {
+        let alphas = |mask, alpha| {
+            let over = TitleObject::Rect {
+                x: 0.9,
+                y: 0.0,
+                w: 0.1,
+                h: 1.0,
+                color: [0, 0, 255],
+                alpha: 255,
+                mask: TitleMask::Off,
+            };
+            let f =
+                designed(&[rect(0.0, 0.8, 255, TitleMask::Off), rect(0.4, 0.2, alpha, mask), over], 10, 1);
+            let at = |x: usize| f.data[x * 4 + 3];
+            assert!(f.data.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3]), "still premultiplied");
+            [at(1), at(5), at(7), at(9)]
+        };
+        assert_eq!(alphas(TitleMask::Inside, 255), [0, 255, 0, 255]);
+        assert_eq!(alphas(TitleMask::Outside, 255), [255, 0, 255, 255]);
+        assert_eq!(alphas(TitleMask::Inside, 100), [0, 100, 0, 255]);
+        assert_eq!(alphas(TitleMask::Outside, 100), [255, 155, 255, 255]);
+    }
+
+    #[test]
+    fn a_text_cuts_a_shape_and_a_missing_picture_cuts_nothing() {
+        let text = TitleObject::Text {
+            text: "I".into(),
+            x: 0.2,
+            y: 0.0,
+            size: 1.0,
+            color: [255; 3],
+            bold: true,
+            spacing: 0.0,
+            mask: TitleMask::Inside,
+        };
+        let full = rect(0.0, 1.0, 255, TitleMask::Off);
+        let f = designed(&[full.clone(), text], 60, 60);
+        let kept = f.data.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
+        assert!(kept > 20 && kept < 60 * 60 / 4, "{kept}");
+        assert_eq!(f.data[..4], [0; 4]);
+
+        let missing = TitleObject::Image {
+            path: "introuvable.png".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+            mask: TitleMask::Inside,
+        };
+        assert_eq!(designed(&[full.clone(), missing], 60, 60).data, designed(&[full], 60, 60).data);
+    }
+
+    #[test]
+    fn letter_spacing_is_added_between_letters_and_grows_with_the_size() {
+        // The columns the first and last ink fall in.
+        let ink = |text: &str, spacing: f32, h: usize| {
+            let o = TitleObject::Text {
+                text: text.into(),
+                x: 0.1,
+                y: 0.1,
+                size: 0.2,
+                color: [255; 3],
+                bold: false,
+                spacing,
+                mask: TitleMask::Off,
+            };
+            let f = designed(&[o], h * 4, h);
+            let inked = |x: &usize| (0..h).any(|y| f.data[(y * f.w + x) * 4 + 3] > 0);
+            ((0..f.w).find(inked).unwrap() as i32, (0..f.w).rfind(inked).unwrap() as i32)
+        };
+        for h in [100, 300] {
+            let ((left, right), (l, r)) = (ink("nnnn", 0.0, h), ink("nnnn", 0.5, h));
+            assert_eq!(l, left, "the first letter stays");
+            assert_eq!(r - right, 3 * h as i32 / 10, "three gaps of half of a fifth of the height");
+        }
+        let ((_, right), (_, r)) = (ink("nnnn", 0.0, 100), ink("nnnn", -0.1, 100));
+        assert_eq!(r - right, -6);
+        assert_eq!(ink("n", 0.5, 100), ink("n", 0.0, 100), "one letter has no gap");
     }
 
     #[test]

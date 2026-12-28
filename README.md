@@ -83,7 +83,8 @@ presentations (the next slide shown before it goes on air, any slide can be cued
 microphones, screen capture, system audio, network streams (SRT, RTMP, RTSP, TS), NDI and OMT sources, web
 pages, video calls from a guest's browser with the program sent back, solid colours, test cards, clocks,
 a production clock for the presenter with a message from the operator, and titles with presets, tickers,
-countdowns and a simple designer. Interlaced cameras, streams and files are deinterlaced, by themselves or
+countdowns and a designer (letter spacing, several objects set at once, an eyedropper on the preview or the
+output, objects used as masks). Interlaced cameras, streams and files are deinterlaced, by themselves or
 on demand.
 
 **Virtual sets.** Keyed presenters stand in a decor, behind a desk, and a virtual camera glides

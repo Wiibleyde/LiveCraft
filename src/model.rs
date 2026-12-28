@@ -13,12 +13,60 @@ pub enum TitleStyle {
     Countdown,
 }
 
+/// Whether an object of a designed title cuts those under it instead of being
+/// drawn over them.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum TitleMask {
+    #[default]
+    Off,
+    /// They are kept inside it only.
+    Inside,
+    /// They are kept outside it only.
+    Outside,
+}
+
 /// A shape inside a designed title.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum TitleObject {
-    Text { text: String, x: f32, y: f32, size: f32, color: [u8; 3], bold: bool },
-    Rect { x: f32, y: f32, w: f32, h: f32, color: [u8; 3], alpha: u8 },
-    Image { path: String, x: f32, y: f32, w: f32, h: f32 },
+    Text {
+        text: String,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: [u8; 3],
+        bold: bool,
+        /// Added between letters, as a fraction of `size`.
+        #[serde(default)]
+        spacing: f32,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [u8; 3],
+        alpha: u8,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+    Image {
+        path: String,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+}
+
+impl TitleObject {
+    pub fn mask(&self) -> TitleMask {
+        let (Self::Text { mask, .. } | Self::Rect { mask, .. } | Self::Image { mask, .. }) = self;
+        *mask
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
