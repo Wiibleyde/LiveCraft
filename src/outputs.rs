@@ -10,6 +10,7 @@ use crate::netvideo::Net;
 use crate::nv12::Nv12;
 use crate::output::{Encoder, Spec, StartError, Target};
 use crate::outsize::{self, Format};
+use crate::srt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -498,11 +499,11 @@ impl StreamWish {
 }
 
 /// Hides the stream keys in a text bound for the screen or a log, and what
-/// follows the application name in any stream address left in it.
+/// follows the application name in any stream address left in it, or the
+/// stream id and passphrase of an SRT one.
 pub(crate) fn mask_keys(text: &str, keys: &[String]) -> String {
-    let masked =
-        keys.iter().filter(|k| !k.is_empty()).fold(text.to_string(), |e, k| e.replace(k.as_str(), "••••"));
-    masked
+    let masked = keys.iter().fold(text.to_string(), |e, k| srt::hide(&e, k));
+    srt::hide_params(&masked)
         .split(' ')
         .map(|word| {
             let Some(i) = word.find("rtmp://").or_else(|| word.find("rtmps://")) else {
@@ -529,7 +530,7 @@ struct Group {
     codec: String,
     kbps: u32,
     audio_kbps: u32,
-    /// The stream keys inside `urls`, for hiding them.
+    /// The stream keys and other secrets inside `urls`, for hiding them.
     keys: Vec<String>,
 }
 
@@ -715,11 +716,6 @@ impl Engine {
     /// restart brings back that group alone, as it was made.
     fn stream_groups(&self) -> Result<(Vec<Group>, usize), String> {
         let cfgs = self.state.lock().unwrap().project.streams.clone();
-        let address = |c: &StreamCfg| {
-            let base = c.url.trim().trim_end_matches('/');
-            let key = c.key.trim();
-            if key.is_empty() { base.to_string() } else { format!("{base}/{key}") }
-        };
         let ready: Vec<&StreamCfg> =
             cfgs.iter().filter(|c| c.enabled && c.url.trim().len() > "rtmp://".len()).collect();
         if ready.is_empty() {
@@ -731,7 +727,17 @@ impl Engine {
             .iter()
             .map(|c| StreamCfg { size: self.size_here(&c.size).to_string(), ..(*c).clone() })
             .collect();
-        let groups = setup_groups(&wanted, self.format())
+        let setups = setup_groups(&wanted, self.format());
+        let ffmpeg_has_srt = crate::ffmpeg::capabilities_if_known().is_none_or(|c| !c.answered() || c.srt);
+        for (setup, members) in &setups {
+            for c in members.iter().map(|n| ready[*n]) {
+                let n = cfgs.iter().position(|o| std::ptr::eq(o, c)).map_or(0, |n| n + 1);
+                if let Some(why) = srt::refusal(n, c, &setup.codec, ffmpeg_has_srt) {
+                    return Err(why);
+                }
+            }
+        }
+        let groups = setups
             .into_iter()
             .map(|(setup, members)| Group {
                 slot: members[0],
@@ -740,7 +746,7 @@ impl Engine {
                 } else {
                     t!("outputs.streaming_n", n = members[0] + 1)
                 },
-                urls: members.iter().map(|n| address(ready[*n])).collect(),
+                urls: members.iter().map(|n| ready[*n].address()).collect(),
                 format: setup.format,
                 // The destination's own setting, not what it resolved to when
                 // grouping: a restart asks again, so an encoder rested after
@@ -748,7 +754,7 @@ impl Engine {
                 codec: ready[members[0]].codec.clone(),
                 kbps: setup.kbps,
                 audio_kbps: setup.audio_kbps,
-                keys: members.iter().map(|n| ready[*n].key.trim().to_string()).collect(),
+                keys: members.iter().flat_map(|n| ready[*n].secrets()).collect(),
             })
             .collect();
         Ok((groups, ready.len()))
@@ -761,7 +767,7 @@ impl Engine {
     fn start_group(&self, g: &Group) -> Result<Encoder, StartError> {
         let spec = Spec::new(
             g.label.clone(),
-            Target::Rtmp(g.urls.clone()),
+            Target::Stream(g.urls.clone()),
             &g.codec,
             g.format,
             g.kbps,
@@ -1911,6 +1917,143 @@ mod reconnect_tests {
         assert!(!said.contains("abc123") && said.contains("rtmp://live.example.com/app/"), "{said}");
         let plain = "rtmp://127.0.0.1:1935/live";
         assert_eq!(mask_keys(plain, &[]), plain, "no key in it");
+    }
+
+    /// With characters an address, and tee, each give a meaning to.
+    const PASSPHRASE: &str = "Sup/er|Secret &1";
+    const STREAM_ID: &str = "publish:Studio/A?token=Zed";
+
+    fn srt_dest(url: &str) -> StreamCfg {
+        StreamCfg {
+            enabled: true,
+            url: url.into(),
+            key: STREAM_ID.into(),
+            passphrase: PASSPHRASE.into(),
+            codec: "libx264".into(),
+            ..StreamCfg::default()
+        }
+    }
+
+    /// Fails if `text` holds the passphrase or the stream id of `srt_dest`, in
+    /// any letter case, as they are or percent-encoded.
+    fn assert_no_srt_secret(text: &str) {
+        let once = text.to_lowercase();
+        let decoded = crate::api::percent_decode(&once.replace('+', "%2B")).to_lowercase();
+        for said in [&once, &decoded] {
+            for part in ["sup/er", "secret", "studio", "zed"] {
+                assert!(!said.contains(part), "{part} in {text}");
+            }
+        }
+    }
+
+    /// What ffmpeg says of an SRT address it cannot use reaches the operator,
+    /// the API and the log without its secrets, also once the destination was
+    /// edited, and so do those of a point-to-point output.
+    #[test]
+    fn an_srt_address_is_said_without_its_secrets() {
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [srt_dest("srt://h:9000?latency=200")]);
+        running(&engine);
+        let url = engine.stream_groups().unwrap().0[0].urls[0].clone();
+        let encoded = url.split_once("passphrase=").unwrap().1.to_string();
+        set_streams(&engine, [dest(1, false)]);
+        for said in [
+            format!("[out#0/mpegts @ 0] Error opening output {url}: Invalid argument"),
+            format!("Invalid argument for {PASSPHRASE} and {}", STREAM_ID.to_uppercase()),
+            format!("Invalid argument: {} {}", encoded.to_lowercase(), encoded.to_uppercase()),
+        ] {
+            let mut wish = engine.stream_wish.lock().unwrap();
+            wish.wanted = true;
+            let group = wish.slots.values().next().and_then(|s| s.group.clone());
+            drop(wish);
+            let (shown, gave_up) = engine.stream_lost(0, &said);
+            assert!(gave_up && shown.contains("Invalid argument"), "{shown}");
+            assert_no_srt_secret(&shown);
+            let xml = engine.xml_state();
+            assert!(xml.contains("Invalid argument"), "{xml}");
+            assert_no_srt_secret(&xml);
+            let slot = Slot { since: Some(Instant::now()), group, ..Slot::default() };
+            engine.stream_wish.lock().unwrap().slots.insert(0, slot);
+        }
+        engine.state.lock().unwrap().project.srt[0].url = url.clone();
+        *engine.output_failure.lock().unwrap() = Some(format!("SRT stopped: {url}: {PASSPHRASE}"));
+        assert_no_srt_secret(&engine.xml_state());
+        engine.shutdown();
+    }
+
+    /// The whole of what a real failing SRT stream writes, read from outside:
+    /// the program's own log, the message shown, and the API's state.
+    #[test]
+    fn a_failing_srt_stream_does_not_give_itself_away() {
+        const INSIDE: &str = "LIVECRAFT_TEST_SRT_LOG";
+        if std::env::var_os(INSIDE).is_some() {
+            return fail_srt_streams();
+        }
+        if !crate::ffmpeg::capabilities().srt {
+            eprintln!("skipped: no ffmpeg with SRT");
+            return;
+        }
+        let name = "outputs::reconnect_tests::a_failing_srt_stream_does_not_give_itself_away";
+        let ran = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let text = [ran.stdout, ran.stderr].map(|b| String::from_utf8_lossy(&b).into_owned()).join("\n");
+        assert!(ran.status.success(), "{text}");
+        // Not silent by accident: each way of failing left its words.
+        for said in ["stream: lost (", "stream: lost for good (", "<outputError>", "srt://127.0.0.1"] {
+            assert!(text.contains(said), "{said} not in {text}");
+        }
+        assert_no_srt_secret(&text);
+    }
+
+    /// Two real SRT streams: one nobody answers, which reconnects, and one
+    /// whose address has no port, which is given up on.
+    fn fail_srt_streams() {
+        let nobody = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = nobody.local_addr().unwrap().port();
+        for (url, lasting) in [(format!("srt://127.0.0.1:{port}"), false), ("srt://127.0.0.1".into(), true)] {
+            let engine = Engine::start(Project::blank());
+            set_streams(&engine, [srt_dest(&url)]);
+            engine.start_streaming().unwrap();
+            let ended = wait_for(LIMIT, || match engine.stream_state() {
+                StreamState::Off => lasting,
+                StreamState::Reconnecting(_) => !lasting,
+                StreamState::Streaming => false,
+            });
+            assert!(ended.is_some(), "{url}: {:?}", engine.stream_state());
+            let shown = wait_for(LIMIT, || engine.output_error.lock().unwrap().is_some());
+            assert!(shown.is_some(), "{url}: nothing was said");
+            println!("shown: {:?}", engine.output_error.lock().unwrap());
+            println!("state: {}", engine.xml_state());
+            engine.shutdown();
+        }
+    }
+
+    /// An SRT destination shares the encode of an RTMP one of the same
+    /// settings, and one that cannot work is refused before anything starts.
+    #[test]
+    fn an_srt_destination_joins_the_group_of_its_settings() {
+        let engine = Engine::start(Project::blank());
+        let mut srt = srt_dest("srt://h:9000");
+        set_streams(&engine, [dest(1, false), srt.clone()]);
+        let (groups, count) = engine.stream_groups().unwrap();
+        assert_eq!((groups.len(), count), (1, 2));
+        assert_eq!(
+            groups[0].urls,
+            [
+                "rtmp://host1.example.com/app/key1",
+                "srt://h:9000?streamid=publish%3AStudio%2FA%3Ftoken%3DZed&passphrase=Sup%2Fer%7CSecret%20%261"
+            ]
+        );
+        assert_eq!(groups[0].keys, ["key1", STREAM_ID, PASSPHRASE]);
+        srt.passphrase = "Zshort".into();
+        set_streams(&engine, [dest(1, false), StreamCfg::default(), srt]);
+        let why = engine.start_streaming().unwrap_err();
+        assert_eq!(why, t!("outputs.srt_passphrase_length", n = 3));
+        assert!(!engine.is_streaming());
+        engine.shutdown();
     }
 
     #[test]

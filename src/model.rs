@@ -1653,8 +1653,12 @@ pub const EDITING_PROFILES: [EditingProfile; 3] = [
 #[serde(default)]
 pub struct StreamCfg {
     pub enabled: bool,
+    /// An rtmp://, rtmps:// or srt:// address.
     pub url: String,
+    /// The stream key, or the stream id of an srt:// address.
     pub key: String,
+    /// Of an srt:// address, empty for none.
+    pub passphrase: String,
     /// Shares the encoder of destination 1 instead of its own quality.
     pub shared: bool,
     pub kbps: u32,
@@ -1672,6 +1676,7 @@ impl Default for StreamCfg {
             enabled: false,
             url: "rtmp://".into(),
             key: String::new(),
+            passphrase: String::new(),
             shared: true,
             kbps: 6000,
             audio_kbps: 160,
@@ -1679,6 +1684,43 @@ impl Default for StreamCfg {
             size: String::new(),
             rate_div: 1,
         }
+    }
+}
+
+impl StreamCfg {
+    /// Moves the stream id and passphrase written inside an srt:// address to
+    /// their own fields, which the screen hides and the session seals.
+    pub fn take_secrets(&mut self) {
+        if crate::srt::secrets(&self.url).is_empty() {
+            return;
+        }
+        let parts = crate::srt::split(&self.url);
+        self.url = parts.plain;
+        for (field, found) in [(&mut self.key, parts.stream_id), (&mut self.passphrase, parts.passphrase)] {
+            if !found.is_empty() {
+                *field = found;
+            }
+        }
+    }
+
+    /// The whole address, secrets included, as ffmpeg is given it.
+    pub fn address(&self) -> String {
+        if crate::srt::is_srt(&self.url) {
+            let mut c = self.clone();
+            c.take_secrets();
+            return crate::srt::join(&c.url, c.key.trim(), c.passphrase.trim());
+        }
+        let base = self.url.trim().trim_end_matches('/');
+        let key = self.key.trim();
+        if key.is_empty() { base.to_string() } else { format!("{base}/{key}") }
+    }
+
+    /// What must not be shown nor logged, as it is sent.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut found = vec![self.key.trim().to_string(), self.passphrase.trim().to_string()];
+        found.extend(crate::srt::secrets(&self.url));
+        found.retain(|s| !s.is_empty());
+        found
     }
 }
 
@@ -1939,7 +1981,11 @@ pub fn without_passphrase(url: &str) -> String {
 impl Project {
     /// A project file travels; keys and passphrases stay on this computer.
     pub fn without_secrets(mut self) -> Self {
-        self.streams.iter_mut().for_each(|s| s.key.clear());
+        for s in &mut self.streams {
+            s.take_secrets();
+            s.key.clear();
+            s.passphrase.clear();
+        }
         self.srt.iter_mut().for_each(|o| o.url = without_passphrase(&o.url));
         for i in &mut self.inputs {
             match &mut i.kind {

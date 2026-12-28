@@ -105,7 +105,7 @@ compressor, ten-band EQ, delay, solo and headphones, with several output devices
 or Master, with their own windows and their settings saved in the project. LiveCraft looks for them
 in the standard CLAP folders and in `CLAP_PATH`.
 
-**Outputs.** Two recorders, up to five stream destinations sharing one encode, with sound and picture
+**Outputs.** Two recorders, up to five stream destinations (RTMP or SRT) sharing one encode, with sound and picture
 kept on one shared clock over long recordings, separate recordings per
 input, SRT output, the program with sound as an NDI or OMT source, fullscreen and external windows,
 multiview. New recordings and streams use the graphics card's H.264 encoder by default (NVENC, Quick Sync or
@@ -212,8 +212,8 @@ The full list is in the [roadmap](ROADMAP.md).
 `--livecheck` runs the path of a real show through devices Windows sees as real. A
 [Softcam](https://github.com/tshino/softcam) virtual camera shows a counting pattern and
 [VB-CABLE](https://vb-audio.com/Cable/) carries a 1 kHz tone; LiveCraft opens them as a camera and a
-microphone, streams program over RTMP and SRT to its own [MediaMTX](https://github.com/bluenviron/mediamtx)
-on free local ports, then reads both streams back and checks that the count keeps moving and the tone
+microphone, streams program over RTMP and SRT (two stream destinations sharing one encode, and an SRT output)
+to its own [MediaMTX](https://github.com/bluenviron/mediamtx) on free local ports, then reads every stream back and checks that the count keeps moving and the tone
 is there. CI runs it on every pull request, along with three deliberately broken runs
 (`--break freeze`, `--break silence`, `--break drop`) that must fail.
 

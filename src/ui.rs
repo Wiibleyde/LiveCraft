@@ -100,6 +100,7 @@ impl Saved {
         self.remote_password = f(&self.remote_password);
         for d in &mut self.project.streams {
             d.key = f(&d.key);
+            d.passphrase = f(&d.passphrase);
         }
         for o in self.project.srt.iter_mut().filter(|o| sensitive(&o.url)) {
             o.url = f(&o.url);
@@ -152,6 +153,7 @@ impl Saved {
 
     fn store(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut sealed = self.clone();
+        sealed.project.streams.iter_mut().for_each(StreamCfg::take_secrets);
         sealed.each_secret(secret::seal);
         let json = serde_json::to_vec_pretty(&sealed)?;
         if let Some(dir) = path.parent() {

@@ -357,12 +357,31 @@ impl App {
                 ui.checkbox(&mut s.enabled, t!("settings.destination_n", n = n + 1));
                 ui.horizontal(|ui| {
                     ui.label(t!("settings.server"));
-                    ui.add(egui::TextEdit::singleline(&mut s.url).desired_width(300.0));
+                    // An address holding secrets is hidden while it is typed,
+                    // then they go to their own fields.
+                    let hidden = !crate::srt::secrets(&s.url).is_empty();
+                    let edit =
+                        ui.add(egui::TextEdit::singleline(&mut s.url).password(hidden).desired_width(300.0));
+                    let pasted = || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+                    if edit.changed() && pasted() {
+                        s.take_secrets();
+                        ui.ctx().request_discard("a pasted secret is never drawn");
+                    } else if !edit.has_focus() {
+                        s.take_secrets();
+                    }
                 });
+                let srt = crate::srt::is_srt(&s.url);
                 ui.horizontal(|ui| {
-                    ui.label(t!("settings.stream_key"));
+                    ui.label(if srt { t!("settings.srt_stream_id") } else { t!("settings.stream_key") });
                     ui.add(egui::TextEdit::singleline(&mut s.key).password(true).desired_width(300.0));
                 });
+                if srt {
+                    ui.horizontal(|ui| {
+                        ui.label(t!("settings.srt_passphrase"));
+                        let edit = egui::TextEdit::singleline(&mut s.passphrase);
+                        ui.add(edit.password(true).desired_width(300.0));
+                    });
+                }
                 if n > 0 {
                     ui.checkbox(&mut s.shared, t!("settings.same_quality"));
                 }
@@ -699,9 +718,10 @@ fn tab_data(ui: &mut egui::Ui, p: &mut Project) {
     }
 }
 
-/// Whether the project has an SRT output on or an SRT input.
+/// Whether the project has an SRT output or destination on, or an SRT input.
 fn uses_srt(p: &Project) -> bool {
     p.srt.iter().any(|o| o.enabled)
+        || p.streams.iter().any(|s| s.enabled && crate::srt::is_srt(&s.url))
         || p.inputs
             .iter()
             .any(|i| matches!(&i.kind, Kind::Network { url, .. } if url.trim_start().starts_with("srt:")))
