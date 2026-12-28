@@ -651,6 +651,23 @@ fn every_multiview_layout_puts_each_input_in_its_cell_with_its_tally() {
     }
 }
 
+/// Screens and outputs of one route share its picture within a tick, and the
+/// next tick makes it again.
+#[test]
+fn a_route_is_composed_once_a_tick() {
+    let (plan, rts) = multiview_desk(MultiviewCfg::new(true, 8));
+    let c = Ctx { plan: &plan, rts: &rts };
+    let engine = Engine::start(Project::blank());
+    let mut m = Mixer::default();
+    let first = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    let second = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    engine.feed_outputs(&mut m, &c, 0);
+    let next = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    assert!(!Arc::ptr_eq(&first, &next));
+    engine.shutdown();
+}
+
 /// Inputs chosen cell by cell, an empty cell left dark, and the saved
 /// project keeps them.
 #[test]

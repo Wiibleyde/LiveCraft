@@ -1,10 +1,13 @@
-//! The program sent out as an NDI or OMT source. The runtimes and what they
-//! share with NDI and OMT inputs are in `netvideo.rs`.
+//! One picture and its sound sent out as an NDI or OMT source. The list of
+//! them is in `net_outs.rs`; the runtimes and what they share with NDI and OMT
+//! inputs are in `netvideo.rs`.
 
 use crate::frame::Frame;
-use crate::netvideo::Net;
+use crate::model::Route;
+use crate::net_outs::{NetOutCfg, NetSound};
+use crate::netvideo::{Net, Sender};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,11 +17,18 @@ enum Feed {
     Sound(Vec<f32>),
 }
 
-/// The program sent as an NDI or OMT source, with the Master sound. Sending
-/// happens on its own thread: the mixer and the sound never wait for it.
+/// An NDI or OMT source being sent. Sending happens on its own thread: the
+/// mixer and the sound never wait for it.
 pub struct NetOut {
     pub net: Net,
+    /// The name it started with.
     pub name: String,
+    /// Tells it from every other, whatever the list does meanwhile.
+    pub(crate) id: u64,
+    /// Its place in the project's list.
+    pub(crate) entry: Option<usize>,
+    pub(crate) route: Route,
+    pub(crate) sound: NetSound,
     feed: Option<SyncSender<Feed>>,
     pictures_queued: Arc<AtomicUsize>,
     connections: Arc<AtomicU32>,
@@ -26,8 +36,13 @@ pub struct NetOut {
 }
 
 impl NetOut {
+    /// Sends the program with Master until `follow` says otherwise.
     pub fn start(net: Net, name: &str, fps: u32) -> Result<Self, String> {
-        let mut sender = net.sender(name)?;
+        Ok(Self::through(net.sender(name)?, net, name, fps))
+    }
+
+    pub(crate) fn through(mut sender: Box<dyn Sender>, net: Net, name: &str, fps: u32) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let (tx, rx) = sync_channel::<Feed>(64);
         let pictures_queued = Arc::new(AtomicUsize::new(0));
         let connections = Arc::new(AtomicU32::new(0));
@@ -48,14 +63,25 @@ impl NetOut {
                 }
             }
         });
-        Ok(Self {
+        Self {
             net,
             name: name.to_string(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            entry: None,
+            route: Route::Output,
+            sound: NetSound::Master,
             feed: Some(tx),
             pictures_queued,
             connections,
             worker: Some(worker),
-        })
+        }
+    }
+
+    /// Takes the picture and the sound its place in `list` now asks for.
+    pub(crate) fn follow(&mut self, list: &[NetOutCfg]) {
+        if let Some(cfg) = self.entry.and_then(|n| list.get(n)) {
+            (self.route, self.sound) = (cfg.route, cfg.sound);
+        }
     }
 
     pub fn push_video(&self, f: Arc<Frame>) {

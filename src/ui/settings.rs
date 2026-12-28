@@ -82,8 +82,7 @@ impl App {
                 d.fullscreen_route = p.fullscreen_route;
                 d.fullscreen_monitor = p.fullscreen_monitor;
                 d.srt = p.srt;
-                d.ndi_out = p.ndi_out;
-                d.omt_out = p.omt_out;
+                d.net_outs = p.net_outs;
                 d.records = p.records;
                 d.streams = p.streams;
                 d.master_device = p.master_device;
@@ -100,6 +99,7 @@ impl App {
                     s.version += 1;
                 }
             });
+            self.engine.follow_net_settings();
             if p.hardware_decoding != project.hardware_decoding {
                 self.engine.set_hardware_decoding(p.hardware_decoding);
             }
@@ -224,41 +224,7 @@ impl App {
             self.call(name, &Args::new());
         }
         ui.separator();
-        ui.label(RichText::new(t!("settings.net_title")).strong());
-        egui::Grid::new("net_out").show(ui, |ui| {
-            for (label, cfg) in [("NDI", &mut p.ndi_out), ("OMT", &mut p.omt_out)] {
-                ui.checkbox(&mut cfg.enabled, label);
-                ui.label(t!("settings.net_name"));
-                ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut cfg.name).id_salt(label));
-                ui.end_row();
-            }
-        });
-        let running: Vec<String> = self
-            .engine
-            .net
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|o| {
-                t!("settings.net_connections", net = o.net.label(), name = o.name, count = o.connections())
-            })
-            .collect();
-        for line in &running {
-            ui.label(RichText::new(line).small().color(DIM));
-        }
-        let on = !running.is_empty();
-        if ui.button(if on { t!("settings.net_stop") } else { t!("settings.net_start") }).clicked() {
-            if !on {
-                if let Err(e) = self.engine.start_net() {
-                    self.say(e);
-                }
-            } else if !self.padlocked(bars::Guarded::Stop) {
-                self.engine.stop_net();
-            }
-        }
-        if on {
-            ui.label(RichText::new(t!("settings.net_rename_note")).small().color(DIM));
-        }
+        self.net_outputs(ui, p);
         ui.separator();
         multiview_settings(ui, p);
     }
@@ -553,7 +519,7 @@ fn size_and_rate(
     }
 }
 
-fn route_name(route: Route, p: &Project) -> String {
+pub(super) fn route_name(route: Route, p: &Project) -> String {
     match route {
         Route::Output => t!("settings.route.output").into(),
         Route::Preview => t!("settings.route.preview").into(),

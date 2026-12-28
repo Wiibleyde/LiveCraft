@@ -1320,27 +1320,26 @@ fn an_ndi_or_omt_input_comes_from_the_menu_and_asks_for_its_source() {
 
 #[test]
 fn network_outputs_start_and_stop_from_the_settings() {
-    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
     h.run_steps(3);
     let engine = h.state().engine.clone();
-    click(&mut h, "Démarrer NDI / OMT");
+    click_shown(&mut h, "Démarrer NDI / OMT");
     assert!(!engine.is_net());
     let said =
         |h: &Harness<'static, App>| h.state().message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
     assert!(said(&h).contains("Cochez"), "rien de coché doit le dire : {}", said(&h));
-    click(&mut h, "NDI");
-    assert!(project(&h).ndi_out.enabled, "la case cochée doit rester dans le projet");
-    click(&mut h, "Démarrer NDI / OMT");
+    click_shown(&mut h, "Sortie NDI / OMT 1");
+    assert!(project(&h).net_outs[0].enabled, "la case cochée doit rester dans le projet");
+    click_shown(&mut h, "Démarrer NDI / OMT");
     match crate::netvideo::Net::Ndi.available() {
         Ok(()) => {
             assert!(engine.is_net(), "{}", said(&h));
-            let name = project(&h).ndi_out.name;
+            let name = project(&h).net_outs[0].name.clone();
             assert!(name.starts_with("LiveCraft test "));
             assert_eq!(engine.net.lock().unwrap()[0].name, name);
-            click(&mut h, "Arrêter NDI / OMT");
+            click_shown(&mut h, "Arrêter NDI / OMT");
             assert!(!engine.is_net());
         }
         // Without the runtime, nothing starts and the reason is on screen.
@@ -1352,12 +1351,96 @@ fn network_outputs_start_and_stop_from_the_settings() {
     end(h);
 }
 
-/// Senders being stopped are waited for by every start, whichever test made
-/// them: the tests that start network outputs take turns, or one test's
-/// teardown eats into another's wait.
-fn one_net_output_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    TURN.lock().unwrap_or_else(|e| e.into_inner())
+/// Added, named, pointed at a camera with its own sound, started beside the
+/// one already sending, and removed, all by clicks.
+#[test]
+fn a_network_output_is_added_set_and_removed_from_the_settings() {
+    let mut p = project_with_unique_net_names();
+    let sound = Input::new(30, "Clip", Kind::VideoDelay { source: None, ms: 0 });
+    p.inputs.push(sound);
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 2;
+    h.run_steps(3);
+    click_shown(&mut h, "Ajouter une sortie NDI / OMT");
+    let added = project(&h).net_outs[2].clone();
+    assert_eq!(added, NetOutCfg::new(Net::Ndi, "LiveCraft"), "the program with Master, off");
+    let first = project(&h).net_outs[0].name.clone();
+
+    // The name of output 1 is refused in words, on screen and at the start.
+    let rename = |h: &mut Harness<'static, App>, name: &str| {
+        h.get_by_label("Nom de la sortie 3").scroll_to_me();
+        h.run_steps(3);
+        click(h, "Nom de la sortie 3");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.get_by_label("Nom de la sortie 3").type_text(name);
+        h.run_steps(3);
+        assert_eq!(project(h).net_outs[2].name, name);
+    };
+    rename(&mut h, &first);
+    h.get_by_label("Les sorties 1 et 3 portent le même nom : changez l'un des deux pour envoyer les deux");
+    let name = format!("{first} caméra");
+    rename(&mut h, &name);
+    assert!(h.query_by_label_contains("portent le même nom").is_none());
+
+    // The input's own sound is offered only where there is one.
+    click_shown(&mut h, "Son de la sortie 3");
+    assert!(h.query_by_label("De l'entrée").is_none());
+    click(&mut h, "Général");
+    let pick = |h: &mut Harness<'static, App>, list: &str, item: &str| {
+        click_shown(h, list);
+        // Titles and cards may say the same: the choices are buttons.
+        let role = egui::accesskit::Role::Button;
+        h.get_by_role_and_label(role, item).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(role, item).click();
+        h.run_steps(3);
+    };
+    pick(&mut h, "Image de la sortie 3", "Clip");
+    assert_eq!(project(&h).net_outs[2].route, Route::Input(30));
+    pick(&mut h, "Son de la sortie 3", "De l'entrée");
+    assert_eq!(project(&h).net_outs[2].sound, NetSound::Input);
+    pick(&mut h, "Son de la sortie 1", "B");
+    assert_eq!(project(&h).net_outs[0].sound, NetSound::Bus(2));
+    pick(&mut h, "Image de la sortie 3", "CAM 2");
+    assert_eq!(project(&h).net_outs[2].route, Route::Input(2));
+    assert_eq!(project(&h).net_outs[2].sound, NetSound::Master, "that camera has no sound of its own");
+    pick(&mut h, "Protocole de la sortie 2", "NDI");
+    pick(&mut h, "Protocole de la sortie 2", "OMT");
+    assert_eq!(project(&h).net_outs[1].net, Net::Omt);
+
+    let engine = h.state().engine.clone();
+    if Net::Ndi.available().is_ok() {
+        let sending = |engine: &Engine| engine.net_routes();
+        click_shown(&mut h, "Démarrer la sortie 1");
+        let alone = sending(&engine);
+        assert_eq!(alone.len(), 1, "{}", said(&h));
+        click_shown(&mut h, "Démarrer la sortie 3");
+        let both = sending(&engine);
+        assert_eq!((both.len(), both[0], both[1].1), (2, alone[0], Route::Input(2)), "{}", said(&h));
+        // Another picture while it sends goes out at once.
+        pick(&mut h, "Image de la sortie 3", "MultiView");
+        assert_eq!(sending(&engine), [both[0], (both[1].0, Route::MultiView)]);
+        // The padlock guards what is on the network.
+        h.state().with(|s| s.padlock = true);
+        click_shown(&mut h, "Arrêter la sortie 1");
+        click_shown(&mut h, "Retirer la sortie 3");
+        assert_eq!((sending(&engine).len(), project(&h).net_outs.len()), (2, 3));
+        h.state().with(|s| s.padlock = false);
+        click_shown(&mut h, "Arrêter la sortie 1");
+        assert_eq!(sending(&engine).len(), 1);
+    }
+    click_shown(&mut h, "Retirer la sortie 3");
+    assert!(engine.net_routes().is_empty(), "removed, it no longer sends");
+    let left: Vec<Net> = project(&h).net_outs.iter().map(|o| o.net).collect();
+    assert_eq!(left, [Net::Ndi, Net::Omt]);
+    for _ in 0..6 {
+        click_shown(&mut h, "Ajouter une sortie NDI / OMT");
+    }
+    assert_eq!(project(&h).net_outs.len(), 8);
+    assert!(h.query_by_label("Ajouter une sortie NDI / OMT").is_none(), "eight at most");
+    end(h);
 }
 
 /// A project whose NDI and OMT senders carry a name no other test run on this
@@ -1366,8 +1449,9 @@ fn project_with_unique_net_names() -> Project {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut p = small_project();
-    p.ndi_out.name = format!("LiveCraft test {} {n}", std::process::id());
-    p.omt_out.name = format!("LiveCraft test {} {n}", std::process::id());
+    for o in p.net_outs.iter_mut() {
+        o.name = format!("LiveCraft test {} {n}", std::process::id());
+    }
     p
 }
 
@@ -1375,7 +1459,6 @@ fn project_with_unique_net_names() -> Project {
 /// and the new one must not fail on its name ("nom déjà pris").
 #[test]
 fn a_network_output_starts_again_right_after_it_stops() {
-    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
@@ -1388,19 +1471,19 @@ fn a_network_output_starts_again_right_after_it_stops() {
         return;
     }
     if ndi {
-        click(&mut h, "NDI");
+        click_shown(&mut h, "Sortie NDI / OMT 1");
     }
     if omt {
-        click(&mut h, "OMT");
+        click_shown(&mut h, "Sortie NDI / OMT 2");
     }
     for round in 0..4 {
-        click(&mut h, "Démarrer NDI / OMT");
+        click_shown(&mut h, "Démarrer NDI / OMT");
         assert!(
             engine.is_net(),
             "tour {round} : le démarrage doit réussir juste après l'arrêt : {}",
             said(&h)
         );
-        click(&mut h, "Arrêter NDI / OMT");
+        click_shown(&mut h, "Arrêter NDI / OMT");
         assert!(!engine.is_net());
     }
     end(h);

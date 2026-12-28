@@ -843,6 +843,7 @@ impl State {
                 s.route = Route::Output;
             }
         }
+        p.net_outs.iter_mut().for_each(|o| o.forget_input(id));
         let mut index = 0;
         let mut removed_before = 0;
         p.playlist.items.retain(|item| {

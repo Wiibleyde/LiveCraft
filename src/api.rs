@@ -247,6 +247,7 @@ impl Engine {
         let recording = self.is_recording();
         let stream = self.stream_state();
         let multi = self.is_multi();
+        let net = self.net_status();
         let outputs = self.output_drops();
         let replay = crate::replay_functions::xml(&self.replay.lock().unwrap(), esc);
         // Read before the project: the window holds this lock while it reads
@@ -330,13 +331,7 @@ impl Engine {
             flag(s.playlist_on),
             flag(multi),
         ));
-        let net = self.net_running();
-        x.push_str(&format!(
-            "<netOutput ndi=\"{}\" omt=\"{}\">{}</netOutput>",
-            flag(net.contains(&crate::netvideo::Net::Ndi)),
-            flag(net.contains(&crate::netvideo::Net::Omt)),
-            flag(!net.is_empty()),
-        ));
+        x.push_str(&crate::net_outs::xml(&p.net_outs, &net, number, esc));
         x.push_str(&format!("<stats lateTicks=\"{}\"/>", self.stats.late_ticks.load(Ordering::Relaxed)));
         let readings = self.clock_readings(&s, std::time::Instant::now());
         x.push_str(&format!("<clocks message=\"{}\">", esc(&s.clock_message)));

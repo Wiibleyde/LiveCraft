@@ -1,5 +1,5 @@
-//! NDI and OMT: pictures and sound over the local network, in and out (the
-//! program sent out is `net_out.rs`). Both runtimes are loaded the first time
+//! NDI and OMT: pictures and sound over the local network, in and out (what is
+//! sent out is `net_out.rs`). Both runtimes are loaded the first time
 //! someone uses them, so LiveCraft starts and works without them, and says
 //! what is missing when one is asked for.
 
@@ -10,11 +10,12 @@ use crate::model::ChannelPick;
 use crate::sources::{InputRt, Ring};
 use crate::{ndi, omt};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Net {
     Ndi,
     Omt,
@@ -52,7 +53,7 @@ impl Net {
         }
     }
 
-    fn receiver(self, source: &str) -> Result<Box<dyn Receiver>, String> {
+    pub(crate) fn receiver(self, source: &str) -> Result<Box<dyn Receiver>, String> {
         Ok(match self {
             Net::Ndi => Box::new(ndi::Receiver::new(source)?),
             Net::Omt => Box::new(omt::Receiver::new(source)?),

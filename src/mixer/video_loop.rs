@@ -112,6 +112,7 @@ impl Engine {
         };
         self.routes.lock().unwrap().iter().flatten().for_each(&mut route);
         self.outputs.watched(&mut route);
+        self.net_routes().iter().for_each(|(_, r)| route(r));
         ids.extend(self.replay.lock().unwrap().cams.iter().map(|c| c.input));
         (ids, everything)
     }

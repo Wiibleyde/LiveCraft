@@ -43,6 +43,7 @@ fn older_files_keep_opening() {
         bus.as_object_mut().unwrap().remove("plugins");
         bus.as_object_mut().unwrap().remove("noise");
     }
+    p.remove("net_outs");
     p.remove("ndi_out");
     p.remove("omt_out");
     for overlay in p["overlay_cfg"].as_array_mut().unwrap() {
@@ -75,8 +76,7 @@ fn older_files_keep_opening() {
     let back: Project = serde_json::from_value(v).unwrap();
     assert_eq!(back.inputs.len(), Project::sample().inputs.len());
     assert!(back.hardware_decoding, "the card helps unless someone turned it off");
-    assert_eq!(back.ndi_out, NetOutCfg::default(), "les sorties réseau restent éteintes");
-    assert!(!back.omt_out.enabled);
+    assert_eq!(back.net_outs, NetOuts::default(), "les sorties réseau restent éteintes");
     let noise = back.inputs.iter().map(|i| i.audio.noise).chain(back.buses.iter().map(|b| b.noise));
     assert!(noise.chain([back.master_noise]).all(|n| !n.enabled), "the sound is left as it was");
     assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
