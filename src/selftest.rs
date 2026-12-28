@@ -296,7 +296,7 @@ fn net_pitches<const N: usize>(net: Net, source: &str, pitches: [f32; N]) -> Res
         }
         receiver.capture(100, &mut |got| {
             if let Got::Sound(s) = got {
-                to_stereo(&s, &mut resampler, &mut block);
+                to_stereo(&s, None, &mut resampler, &mut block);
                 left.extend(block.iter().step_by(2));
             }
         });
