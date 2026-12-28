@@ -1,7 +1,8 @@
-//! Whether a stretch of sound is the test tone, as the live check and the
-//! drift tests listen for it.
+//! How strong a pitch is in a stretch of sound, and whether that sound is the
+//! test tone. Only the live check (Windows) and tests judge the tone.
 
 /// The pitch of the tone the live check and the drift test listen for.
+#[cfg(any(windows, test))]
 pub(crate) const TONE_HZ: f32 = 1000.0;
 
 /// The tone must be there, loud enough, mostly alone and at its pitch: its
@@ -19,6 +20,7 @@ pub(crate) fn judge_tone(samples: &[f32], rate: usize) -> Result<String, String>
 /// machine drops 10 ms now and then. Taken over the whole stretch at once,
 /// either left the tone a few percent of a sound that was nothing else
 /// (#40). Another sound, noise, or a pitch a percent off still fail.
+#[cfg(any(windows, test))]
 pub(crate) fn judge_heard_tone(samples: &[f32], rate: usize) -> Result<String, String> {
     judge(samples, rate, rate / 20)
 }
@@ -38,6 +40,7 @@ pub(crate) fn power_at(samples: &[f32], hz: f32, rate: usize) -> f32 {
 }
 
 /// The tone's power over each `piece` of `samples`, against all their power.
+#[cfg(any(windows, test))]
 fn judge(samples: &[f32], rate: usize, piece: usize) -> Result<String, String> {
     // The first half second may still hold what the encoder started with.
     let samples = samples.get(rate / 2..).unwrap_or_default();

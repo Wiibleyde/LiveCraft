@@ -76,8 +76,6 @@ mod soak;
 mod sources;
 mod text;
 mod titles;
-// Only the live check (Windows) and tests listen for the tone.
-#[cfg(any(windows, test))]
 mod tone_check;
 mod transitions;
 mod triggers;
