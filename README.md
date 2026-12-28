@@ -101,7 +101,8 @@ rectangle, ellipse), and a second mixer as an input.
 and alpha masks from an image or a shape, plus scopes and safe areas.
 
 **Audio.** Master and buses A to G, noise suppression on any of them or on an input, per-input gate,
-compressor, ten-band EQ, delay, solo and headphones, with several output devices. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
+compressor, ten-band EQ, delay, solo and headphones, with several output devices. An input plays the two channels chosen
+among up to 16 of its source. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
 or Master, with their own windows and their settings saved in the project. LiveCraft looks for them
 in the standard CLAP folders and in `CLAP_PATH`.
 

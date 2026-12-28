@@ -23,11 +23,12 @@ pub(crate) use rt::*;
 use synth::*;
 pub(crate) use synth::{PastEnd, Viewer};
 
+use crate::channels::{self, FADE, Picker, SoundLog};
 use crate::clock::AUDIO_RATE;
 use crate::decode::{self, Hardware};
 use crate::deinterlace::{self, Origin};
 use crate::frame::Frame;
-use crate::model::{Deinterlace, Input, Kind, ListItem, TitleObject, TitleStyle};
+use crate::model::{ChannelPick, Deinterlace, Input, Kind, ListItem, TitleObject, TitleStyle};
 use crate::netvideo::{self, Net};
 use crate::nv12::{Matrix, Nv12};
 use crate::playout::{self, Playout};
@@ -87,6 +88,7 @@ pub fn start_seeded(
         InputRt::new(has_audio, !waits)
     };
     rt.set_deinterlace(input.deinterlacing());
+    rt.set_pick(input.audio.source);
     rt.seed(seed);
     if let Some(r) = resume {
         if waits {

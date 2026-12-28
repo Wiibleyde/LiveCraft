@@ -33,20 +33,24 @@ pub(super) fn run_system_audio(rt: &Arc<InputRt>, ring: &Arc<Ring>) {
     }
     let opened = cpal::default_host().default_output_device().and_then(|device| {
         let config: cpal::StreamConfig = device.default_output_config().ok()?.into();
-        let channels = config.channels as usize;
+        let channels = config.channels.max(1) as usize;
         let step = config.sample_rate as f64 / AUDIO_RATE as f64;
-        let ring = ring.clone();
+        let (rt, ring) = (rt.clone(), ring.clone());
+        rt.set_channels(channels);
         let mut phase = 0f64;
+        let mut picker = Picker::default();
+        let mut picked = Vec::new();
         let stream = device
             .build_input_stream(
                 config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    let mut out = Vec::with_capacity(data.len() * 2 / channels.max(1));
-                    let frames = data.len() / channels.max(1);
+                    let frames = data.len() / channels;
+                    let mut out = Vec::with_capacity(frames * 2);
+                    picked.clear();
+                    picker.read(rt.pick(), channels, frames, |n, c| data[n * channels + c], &mut picked);
                     while (phase as usize) < frames {
-                        let i = phase as usize * channels;
-                        out.push(data[i]);
-                        out.push(data[i + (channels > 1) as usize]);
+                        let i = phase as usize * 2;
+                        out.extend_from_slice(&picked[i..i + 2]);
                         phase += step;
                     }
                     phase -= frames as f64;

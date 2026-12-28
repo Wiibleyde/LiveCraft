@@ -4,16 +4,16 @@
 
 use crate::decode::{self, Hardware};
 use crate::deinterlace::Origin;
+use crate::file_sound::FileSound;
 use crate::frame::Frame;
-use crate::model::ListItem;
+use crate::model::{ChannelPick, ListItem};
 use crate::sources::{
     Follow, InputRt, Log, Pictures, Pipe, ReplayClip, ReplayPlay, Ring, Session, Transport, audio_out_args,
-    ffmpeg_missing, fit_scale, input_filter, join_within, pump_audio,
+    ffmpeg_missing, fit_scale, input_filter,
 };
 use std::io::Read;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -146,6 +146,31 @@ impl Spec {
         }
         a
     }
+
+    /// What the decoder of this file's sound is given, from `start_ms`.
+    pub(crate) fn sound_args(&self, start_ms: u64, pick: Option<ChannelPick>) -> Vec<String> {
+        let mut a = self.time_args(start_ms);
+        a.extend(self.input_args.iter().cloned());
+        let filters: Vec<String> =
+            pick.map(crate::channels::pair_filter).into_iter().chain(tempo_filter(self.rate)).collect();
+        if !filters.is_empty() {
+            a.extend(["-af".to_string(), filters.join(",")]);
+        }
+        a.extend(audio_out_args());
+        a
+    }
+
+    /// Where playing on to `at` really is: a file ffmpeg loops is back at its
+    /// start past `dur`, and one with marks stops at the last of them.
+    pub(crate) fn wrap(&self, at: u64, dur: u64) -> u64 {
+        if self.native_loop() && dur > 0 {
+            at % dur
+        } else if self.has_marks() {
+            at.min(self.mark_out.saturating_sub(1))
+        } else {
+            at
+        }
+    }
 }
 
 /// atempo only spans 0.5 to 2 per stage, so slow speeds chain several.
@@ -184,26 +209,6 @@ enum End {
 /// How long one picture lasts at the output rate, in milliseconds.
 fn frame_ms(fps: u32) -> f64 {
     1000.0 / fps.max(1) as f64
-}
-
-/// A second decoder for the file's sound, piped into `ring` until `stop`.
-fn start_audio(
-    rt: &Arc<InputRt>,
-    ring: &Arc<Ring>,
-    spec: &Spec,
-    start_ms: u64,
-    stop: Arc<AtomicBool>,
-) -> Option<thread::JoinHandle<()>> {
-    let mut cmd = crate::ffmpeg::command();
-    cmd.args(spec.time_args(start_ms)).args(&spec.input_args);
-    if let Some(f) = tempo_filter(spec.rate) {
-        cmd.args(["-af", &f]);
-    }
-    cmd.args(audio_out_args());
-    // The picture's decoder reads the file's log.
-    let session = Session::start(rt, cmd, Log::Ignored)?;
-    let (rt, ring) = (rt.clone(), ring.clone());
-    Some(thread::spawn(move || pump_audio(&rt, &ring, session.out, Some(&stop))))
 }
 
 /// Whether the graphics card decodes a file: allowed by the desk, known to pay
@@ -284,10 +289,9 @@ fn play_once(
     ]);
     let Some(mut session) = Session::start(rt, cmd, Log::Read) else { return End::Stopped };
 
-    let audio_stop = Arc::new(AtomicBool::new(false));
     let ring = rt.audio.as_ref();
-    let pump =
-        ring.filter(|_| spec.with_audio).and_then(|r| start_audio(rt, r, spec, start_ms, audio_stop.clone()));
+    let mut sound =
+        ring.filter(|_| spec.with_audio).and_then(|r| FileSound::start(rt, r, spec, start_ms, Log::Sound));
     let mut pictures = Pictures::new(pipe, Follow::File, w, h);
     let mut shown: u64 = 0;
     let mut anchor = Instant::now();
@@ -301,6 +305,9 @@ fn play_once(
         }
         if rt.select_pending() {
             break End::Jump;
+        }
+        if let Some(sound) = &mut sound {
+            sound.follow(rt, spec);
         }
         // The card was lost (or switched off) since this started on NV12:
         // carry on from here as RGBA, which is what composes now.
@@ -343,10 +350,10 @@ fn play_once(
             thread::sleep(due - now);
         }
     };
-    audio_stop.store(true, Ordering::Relaxed);
     rt.kill_children();
-    // Lets the sound reader finish, so nothing old lands after the ring is cleared.
-    join_within(pump, Duration::from_millis(500));
+    if let Some(sound) = sound {
+        sound.end(rt);
+    }
     // At a natural end the last second of sound is still waiting to be heard.
     if !matches!(end, End::Finished)
         && let Some(ring) = ring
@@ -518,18 +525,14 @@ pub fn run_audio_file(rt: &Arc<InputRt>, ring: &Arc<Ring>, path: &str, looped: b
     let spec = Spec::file(path.to_string(), looped, 0, 0, 1.0, true);
     let mut start = rt.pos_ms();
     while !rt.stopped() {
-        let mut cmd = crate::ffmpeg::command();
-        cmd.args(spec.time_args(start)).args(&spec.input_args).args(audio_out_args());
-        let Some(session) = Session::start(rt, cmd, Log::Read) else { return };
-        let stop = Arc::new(AtomicBool::new(false));
-        let (flag, worker, pumped) = (stop.clone(), rt.clone(), ring.clone());
-        let pump = thread::spawn(move || pump_audio(&worker, &pumped, session.out, Some(&flag)));
+        let Some(mut sound) = FileSound::start(rt, ring, &spec, start, Log::Read) else { return };
         let mut played_ms = 0u64;
         let mut seek = None;
         let mut last = Instant::now();
         // The file is done when the last of it has been heard, not when read.
-        while (!pump.is_finished() || !ring.is_empty()) && !rt.stopped() {
+        while (!sound.read_through() || !ring.is_empty()) && !rt.stopped() {
             thread::sleep(Duration::from_millis(30));
+            sound.follow(rt, &spec);
             let now = Instant::now();
             if rt.is_playing() {
                 played_ms += now.duration_since(last).as_millis() as u64;
@@ -544,9 +547,8 @@ pub fn run_audio_file(rt: &Arc<InputRt>, ring: &Arc<Ring>, path: &str, looped: b
                 break;
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        sound.end(rt);
         rt.kill_children();
-        join_within(Some(pump), Duration::from_millis(500));
         if let Some(at) = seek {
             ring.clear();
             start = at;

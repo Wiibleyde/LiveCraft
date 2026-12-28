@@ -462,6 +462,12 @@ impl Kind {
         )
     }
 
+    /// Sources that may bring more than two channels, to choose from with
+    /// `AudioCfg::source`.
+    pub fn has_channels(&self) -> bool {
+        self.has_audio() && !matches!(self, Kind::Tone | Kind::VideoCall { .. } | Kind::VideoDelay { .. })
+    }
+
     pub fn has_picture(&self) -> bool {
         !matches!(self, Kind::Microphone { .. } | Kind::SystemAudio | Kind::Tone | Kind::AudioFile { .. })
     }
@@ -894,6 +900,31 @@ impl Default for NoiseCfg {
     }
 }
 
+/// The channels of its source an input plays on its left and its right,
+/// counted from 1: the same one twice puts it on both.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct ChannelPick {
+    pub left: u8,
+    pub right: u8,
+}
+
+impl Default for ChannelPick {
+    fn default() -> Self {
+        Self { left: 1, right: 2 }
+    }
+}
+
+impl ChannelPick {
+    /// The highest channel that can be chosen, as many as SDI carries.
+    pub const MOST: u8 = 16;
+
+    /// Left and right, within 1 to `MOST` whatever a file says.
+    pub fn sides(self) -> [u8; 2] {
+        [self.left, self.right].map(|n| n.clamp(1, Self::MOST))
+    }
+}
+
 /// Per-input sound settings.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -908,7 +939,10 @@ pub struct AudioCfg {
     pub bus_levels: [f32; BUSES + 1],
     pub gain_db: f32,
     pub delay_ms: f32,
-    /// 0 stereo, 1 left only, 2 right only.
+    /// The source's channels to play, when chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ChannelPick>,
+    /// 0 stereo, 1 left only, 2 right only: of the two sides `source` gives.
     pub channel: u8,
     pub headphones: f32,
     pub eq: [f32; 10],
@@ -941,6 +975,7 @@ impl Default for AudioCfg {
             bus_levels: [1.0; BUSES + 1],
             gain_db: 0.0,
             delay_ms: 0.0,
+            source: None,
             channel: 0,
             headphones: 1.0,
             eq: [0.0; 10],
