@@ -188,7 +188,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::Project;
     use crate::replay::Event;
@@ -206,13 +206,13 @@ mod tests {
     }
 
     /// The level of picture `n` of the test recording, told apart for 50 pictures.
-    fn level(n: u64) -> u8 {
+    pub(crate) fn level(n: u64) -> u8 {
         (20 + 4 * (n % 50)) as u8
     }
 
     /// Six seconds as a replay camera records them: a keyframe every two
     /// seconds, each picture of its own grey, and a tone.
-    fn record(path: &Path) -> bool {
+    pub(crate) fn record(path: &Path) -> bool {
         let made = crate::ffmpeg::command()
             .args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=r=48000:d=6"])
             .args(["-f", "lavfi", "-i", "nullsrc=s=64x36:r=30:d=6,geq=lum='20+4*mod(N,50)':cb=128:cr=128"])
@@ -225,7 +225,7 @@ mod tests {
     }
 
     /// The grey of each picture of a file.
-    fn greys(path: &Path) -> Vec<u8> {
+    pub(crate) fn greys(path: &Path) -> Vec<u8> {
         let out = crate::ffmpeg::command()
             .args(["-v", "error", "-i"])
             .arg(path)

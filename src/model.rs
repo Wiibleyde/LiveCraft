@@ -2005,6 +2005,8 @@ pub struct Project {
     pub playlist: Playlist,
     pub clocks: [ClockCfg; 2],
     pub show_clocks: bool,
+    /// Filled as the project is saved: a running desk keeps it in its replay.
+    pub replay: crate::replay::SavedReplay,
     pub records: [RecordCfg; 2],
     pub streams: [StreamCfg; 5],
     pub srt: [SrtOut; 4],
@@ -2103,6 +2105,7 @@ impl Project {
             playlist: Playlist::default(),
             clocks: [ClockCfg::new(ClockType::TimeRemaining, 2), ClockCfg::new(ClockType::Clock, 0)],
             show_clocks: true,
+            replay: Default::default(),
             records: [RecordCfg::new(true, 25000), RecordCfg::new(false, 6000)],
             streams: Default::default(),
             srt: Default::default(),

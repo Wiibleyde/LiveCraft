@@ -131,10 +131,18 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(project: Project) -> Arc<Self> {
+    /// The first number no input has had, as far as the project remembers.
+    fn first_free_id(project: &Project) -> u64 {
+        let inputs = project.inputs.iter().map(|i| i.id).max().unwrap_or(0);
+        inputs.max(project.replay.highest_input()) + 1
+    }
+
+    pub fn start(mut project: Project) -> Arc<Self> {
         crate::platform::tie_children_to_this_process();
         let (w, h) = (project.out_w, project.out_h);
-        let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let next = Self::first_free_id(&project);
+        let mut replay = ReplayState::default();
+        replay.open(std::mem::take(&mut project.replay));
         let engine = Arc::new(Self {
             state: Mutex::new(State::new(project, Instant::now())),
             rts: Mutex::new(HashMap::new()),
@@ -154,7 +162,7 @@ impl Engine {
             stream_wish: Mutex::new(Default::default()),
             net: Mutex::new(Vec::new()),
             net_starting: Mutex::new(()),
-            replay: Mutex::new(ReplayState::default()),
+            replay: Mutex::new(replay),
             exports: Default::default(),
             output_error: Mutex::new(None),
             script_error: Mutex::new(None),
@@ -328,7 +336,15 @@ impl Engine {
         }
     }
 
-    pub fn load_project(&self, project: Project) {
+    /// The project with what the replay keeps in it, as it is saved.
+    pub fn project_to_save(&self) -> Project {
+        let replay = self.replay.lock().unwrap().to_save();
+        let mut project = self.state.lock().unwrap().project.clone();
+        project.replay = replay;
+        project
+    }
+
+    pub fn load_project(&self, mut project: Project) {
         // Anything recording a single input must not end up on another one
         // that happens to carry the same number in the new project.
         self.stop_multi_at_once(|_| true);
@@ -336,8 +352,8 @@ impl Engine {
         let net_starting = self.net_starting.lock().unwrap();
         self.stop_net_inputs();
         self.replay_stop();
-        self.replay.lock().unwrap().chosen.clear();
-        let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let next = Self::first_free_id(&project);
+        self.replay.lock().unwrap().open(std::mem::take(&mut project.replay));
         self.next_id.fetch_max(next, Ordering::Relaxed);
         let (w, h) = (project.out_w, project.out_h);
         {
@@ -370,6 +386,11 @@ impl Engine {
     /// between them follows; links to anything left behind are dropped.
     pub fn append_project(&self, project: Project) {
         let map: HashMap<u64, u64> = project.inputs.iter().map(|i| (i.id, self.new_id())).collect();
+        for (id, by) in &project.replay.offsets {
+            if let Some(new) = map.get(id) {
+                self.replay.lock().unwrap().set_offset(*new, *by);
+            }
+        }
         let renumber = |v: &mut Option<u64>| *v = v.and_then(|id| map.get(&id).copied());
         let tabs = self.state.lock().unwrap().project.categories.clone();
         for mut input in project.inputs {

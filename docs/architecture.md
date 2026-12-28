@@ -85,7 +85,7 @@ what is not whole is removed. Streams stop at once.
 | `hwenc.rs` | The graphics card's H.264 encoders: which one works here, found by a test encode, and falling back to libx264 |
 | `outsize.rs` | Each output's own size and frame rate: whole divisions of the rate, and the processor's scaling. Recordings and streams are made smaller on the card; SRT outputs, a recording per input and editing-profile recordings stay at the project's size and take only a division of the rate |
 | `netvideo.rs`, `ndi.rs`, `omt.rs`, `net_out.rs`, `net_outs.rs` | NDI and OMT in and out; runtimes loaded on first use, never shipped. `net_out.rs` is one source being sent, on a thread of its own; `net_outs.rs` the project's list of up to eight, each with its route and sound: starting and stopping them one by one, reading the two outputs projects had before the list, and still writing those for an earlier LiveCraft |
-| `replay.rs`, `replay_functions.rs`, `replay_export.rs` | Instant replay: the session, its moments and what playing one shows; its named functions and its part of the XML state; moments as files, one angle at a time, encoded again so each begins on its first picture |
+| `replay.rs`, `replay_functions.rs`, `replay_export.rs` | Instant replay: the session, its moments, the offset of each angle and what playing one shows; its named functions and its part of the XML state; moments as files, one angle at a time, encoded again so each begins on its first picture |
 | `script_lines.rs` | Line scripts (`API.Function(...)`, `Sleep`, loops); a failed call is reported and ends the script |
 | `scripting.rs` | Rhai scripts: the desk's functions in a Rhai engine with limits (sizes, and the work allowed between two sleeps), stopped at any step, and the editor's check, kept by the code's hash; the stop and sleep both script languages share |
 | `datasource.rs` | Titles linked to a CSV or text file, each file read once a second |
@@ -137,10 +137,14 @@ Pictures with alpha stay RGBA.
   sooner. A card that fails to open, ends a file early or goes quiet on a stream hands over to
   software, which carries on from the same place.
 
+- Each replay camera is a libx264 encoder of its own, fed RGBA. With sixteen 1080p30 inputs on a Ryzen 7 5800X
+  and an RTX 4070, two kept up, four already made ticks late, and eight held the whole desk back.
+
 ## Rules worth keeping
 
 - Pixels are RGBA with premultiplied alpha. Only the pipes to encoders carry NV12.
 - Sizes in saved data are fractions of the frame, so projects survive a change of format.
 - Replay marks are moments of the show, not positions in a file. Every encoder logs when each picture it
-  wrote was taken, so a file that lost pictures still finds the right one.
+  wrote was taken, so a file that lost pictures still finds the right one. An angle's offset is kept by
+  input and moves the moment on that angle alone, wherever it becomes pictures: playing and exporting.
 - The desk can be tested without a window, and the window with real clicks in `ui/tests.rs`.

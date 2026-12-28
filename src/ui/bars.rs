@@ -230,7 +230,7 @@ impl App {
                 .map(|p| p.to_string_lossy().into_owned()),
         };
         let Some(path) = target else { return };
-        let project = self.with(|s| s.project.clone()).without_secrets();
+        let project = self.engine.project_to_save().without_secrets();
         let done = serde_json::to_vec_pretty(&project)
             .map_err(|e| e.to_string())
             .and_then(|j| write_beside_then_swap(std::path::Path::new(&path), &j).map_err(|e| e.to_string()));
