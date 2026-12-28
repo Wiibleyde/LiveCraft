@@ -651,8 +651,6 @@ fn every_multiview_layout_puts_each_input_in_its_cell_with_its_tally() {
     }
 }
 
-/// Inputs chosen cell by cell, an empty cell left dark, and the saved
-/// project keeps them.
 /// Screens and outputs of one route share its picture within a tick, and the
 /// next tick makes it again.
 #[test]
@@ -670,6 +668,8 @@ fn a_route_is_composed_once_a_tick() {
     engine.shutdown();
 }
 
+/// Inputs chosen cell by cell, an empty cell left dark, and the saved
+/// project keeps them.
 #[test]
 fn a_multiview_shows_the_inputs_chosen_for_its_cells() {
     let mut cfg = MultiviewCfg::new(false, 10);
