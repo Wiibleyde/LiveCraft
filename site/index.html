@@ -118,8 +118,8 @@
 
       <figure class="wrap hero-shot">
         <a class="viewfinder" href="images/desk.png" title="Open the full-size screenshot">
-          <img src="images/desk.png" width="1600" height="637" fetchpriority="high"
-            alt="The LiveCraft desk: a test card in preview on the left, a Welcome holding screen on air on the right, transition buttons between them, a row of input cards below and the audio mixer at the bottom right.">
+          <img src="images/desk.png" width="1600" height="900" fetchpriority="high"
+            alt="The LiveCraft desk: a picture-in-picture scene in preview on the left; on the right, on air, a moving background with a round camera picture and a lower third over it. Transition buttons between them, input cards below and the audio mixer at the bottom right.">
         </a>
         <figcaption>The desk: preview on the left, program on the right, transitions between them, input cards and
           the audio mixer below. If you have run a show on a software mixer, you already know where everything is.</figcaption>
@@ -188,17 +188,19 @@
             <li>Fade to black and Quick Play</li>
             <li>Scenes with layers</li>
             <li>Eight overlay channels</li>
-            <li>Picture-in-picture</li>
+            <li>Picture-in-picture, cut to a circle or a rounded rectangle</li>
+            <li>Layer layouts that glide into place</li>
             <li>Virtual sets with a moving camera</li>
             <li>Colour correction, keys and LUTs</li>
             <li>Titles, tickers and countdowns, and a title designer with masks</li>
             <li>Instant replay, up to 16 angles, with events and tags</li>
             <li>Playlists and triggers</li>
             <li>Data sources from CSV</li>
-            <li>Scripts</li>
+            <li>Scripts, in plain lines or Rhai</li>
             <li>VISCA PTZ control</li>
             <li>Telestrator</li>
-            <li>Multiview</li>
+            <li>Multiview, 8 to 24 inputs</li>
+            <li>Production clock with a message for the presenter</li>
             <li>French and English interface</li>
           </ul>
         </div>
@@ -217,35 +219,51 @@
         <div class="shots">
           <figure class="shot">
             <div class="shot-stage">
-              <img src="images/settings-outputs.png" width="720" height="510" loading="lazy"
-                alt="Settings, Outputs page: fullscreen on two screens, an external output window, four SRT outputs with their bitrate, and NDI and OMT outputs with a name each.">
+              <img class="tall" src="images/overlays.png" width="420" height="780" loading="lazy"
+                alt="Overlays and stingers window: a picture-in-picture placed on a small view of the output and cut to a circle with an orange border, with its size, crop and shape sliders.">
+            </div>
+            <figcaption><strong>Overlays and stingers.</strong> Drag the picture over the output to place it, crop it and cut it
+              to a shape. Each of the eight channels has its own effect and close timer.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="shot-stage">
+              <img class="tall" src="images/title-designer.png" width="420" height="620" loading="lazy"
+                alt="The Custom title window: its list of four objects, then the text, colour, eyedropper, place, size, letter spacing and mask of the one picked.">
+            </div>
+            <figcaption><strong>Title designer.</strong> Texts, shapes and images, set one by one or several at once,
+              with letter spacing, an eyedropper and masks.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="shot-stage">
+              <img src="images/replay-window.png" width="640" height="366" loading="lazy"
+                alt="Replay window: the cameras to record, an offset in frames for each angle, the speed, and three marked moments with their angle, note and tags.">
+            </div>
+            <figcaption><strong>Instant replay.</strong> Up to 16 angles, each with an offset for a camera that arrives late.
+              Mark moments, then play them back or export them.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="shot-stage">
+              <img src="images/production-clock.png" width="708" height="424" loading="lazy"
+                alt="A production clock input on air: 00:00:06 in large white digits, with the message 2 minutes left in yellow under it.">
+            </div>
+            <figcaption><strong>Presenter clock.</strong> A production clock sent to the presenter's screen, with a
+              message typed at the desk.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="shot-stage">
+              <img src="images/input-audio.png" width="640" height="460" loading="lazy"
+                alt="Input settings, Audio page: gain, balance, delay and headphones volume sliders, channels 5 and 6 chosen out of 8, noise suppression, compressor and noise gate.">
+            </div>
+            <figcaption><strong>Audio per input.</strong> Choose the source's channels, take the noise out from under a voice,
+              then compressor, noise gate and a ten-band equaliser.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="shot-stage">
+              <img src="images/settings-outputs.png" width="749" height="480" loading="lazy"
+                alt="Settings, Outputs page: fullscreen on two screens, an external output window, four SRT outputs with their bitrate, and four NDI and OMT outputs, each with its name, picture and sound.">
             </div>
             <figcaption><strong>Outputs.</strong> Fullscreen on two screens, an external window, SRT outputs, and
-              the program with the Master sound as an NDI or OMT source.</figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="shot-stage">
-              <img src="images/input-audio.png" width="670" height="490" loading="lazy"
-                alt="Input settings, Audio page: gain, balance, delay and headphones volume sliders, compressor, noise gate and a ten-band equaliser.">
-            </div>
-            <figcaption><strong>Audio per input.</strong> Gain, balance, delay, compressor, noise gate and a ten-band
-              equaliser on every input.</figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="shot-stage">
-              <img src="images/overlays.png" width="450" height="220" loading="lazy"
-                alt="Overlays and stingers window: overlay channels 1 to 8 and stingers S1 to S8, with full frame or picture-in-picture, an effect, its duration and a close timer.">
-            </div>
-            <figcaption><strong>Overlays and stingers.</strong> Each overlay channel has its own effect, duration and
-              close timer, full frame or picture-in-picture.</figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="shot-stage">
-              <img src="images/replay-window.png" width="540" height="185" loading="lazy"
-                alt="Replay window: a list of inputs to record and a Start recording button.">
-            </div>
-            <figcaption><strong>Instant replay.</strong> Pick up to 16 cameras to record, then mark events and
-              play them back.</figcaption>
+              up to eight NDI or OMT sources, each with its own picture and sound.</figcaption>
           </figure>
         </div>
       </div>
@@ -321,6 +339,8 @@
               <li>Alpha builds are not signed yet. If SmartScreen warns, click <strong>More info</strong>, then
                 <strong>Run anyway</strong>. Checksums are in <code>SHA256SUMS.txt</code>.</li>
             </ol>
+            <p class="note">A copy put in place by the installer can then install newer versions from Settings, About.
+              Coming from alpha.3 or earlier, run the installer once more. The portable zip is updated by hand.</p>
             <p class="note">Web inputs also need Chrome, Chromium or Edge, and presentations need Microsoft PowerPoint
               or LibreOffice. NDI and OMT are optional and loaded only when used.
               <a href="https://github.com/Wiibleyde/LiveCraft/wiki/Installing">Install guide</a></p>
@@ -370,9 +390,10 @@ cargo run --release</code></pre>
         <header class="section-head">
           <p class="eyebrow"><span class="eyebrow-num">05</span> / Community</p>
           <h2 id="community-title">Early alpha. Your show is the test it needs.</h2>
-          <p>LiveCraft has run on one Windows machine and on Linux under WSL; on macOS it is only built and tested by
-            CI so far. It has not been tried with physical cameras, capture cards, PTZ heads or a live streaming
-            platform, so it is not ready for a show that matters yet. <strong>Reports are worth more than features at
+          <p>LiveCraft is developed on one Windows machine. A contributor has
+            <a href="https://github.com/Wiibleyde/LiveCraft/issues/58">tested it on a church setup</a> with network cameras, two capture cards and NDI. It has
+            not been tried with PTZ heads or a live streaming platform, and on macOS it is only built and tested by
+            CI so far, so it is not ready for a show that matters yet. <strong>Reports are worth more than features at
             this stage.</strong></p>
         </header>
 
@@ -449,7 +470,7 @@ cargo run --release</code></pre>
       </nav>
     </div>
     <div class="wrap footer-legal">
-      <p>© 2026 Nathan Bonnell and the LiveCraft contributors. Licensed under the MIT License or the Apache License
+      <p>© 2026-2027 Nathan Bonnell and the LiveCraft contributors. Licensed under the MIT License or the Apache License
         2.0, at your option.</p>
       <p>LiveCraft is an independent project, built from public documentation. It is not affiliated with or endorsed
         by the makers of vMix or any other product named here; those names are trademarks of their owners and appear

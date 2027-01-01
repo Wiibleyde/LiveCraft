@@ -5,8 +5,8 @@ Nothing here has a date. Open an issue before starting something large; the
 
 ## Most wanted
 
-- [ ] **Real-world testing.** Cameras, capture cards, PTZ heads and live streaming platforms have not
-      been tried yet. Reports are worth more than features at this stage: try the
+- [ ] **Real-world testing.** Network cameras, two capture cards and NDI have been tried once, on a
+      church setup (#58). PTZ heads and live streaming platforms have not. Reports are worth more than features at this stage: try the
       [alpha](https://github.com/Wiibleyde/LiveCraft/releases) and say what broke.
 - [x] **Compositing on the GPU**, with the CPU as fallback (#7)
 - [x] **Interface translation**: French and English catalogs (#4)
