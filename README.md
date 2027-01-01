@@ -12,7 +12,7 @@
 </p>
 
 > [!NOTE]
-> **LiveCraft needs you.** It works on one desk today, and it needs people with cameras, capture
+> **LiveCraft needs you.** It needs people with cameras, capture
 > cards, PTZ heads, streaming accounts and real shows to break it. See
 > [how to help](#come-build-it-with-us).
 
@@ -187,10 +187,10 @@ LiveCraft runs on Windows, Linux and macOS. Capture goes through FFmpeg's own de
   or the app that starts LiveCraft. FFmpeg from Homebrew has everything needed.
 
 > [!IMPORTANT]
-> LiveCraft is **early alpha and not ready for a show that matters.** It has run on one Windows machine
-> and on Linux under WSL; on macOS it is only built and tested by CI so far.
-> Tests cover the desk, the interface and real encoding to local files and a local stream, but it has
-> **not** been tried with physical cameras, capture cards, PTZ heads or a live streaming platform.
+> LiveCraft is **early alpha and not ready for a show that matters.** It is developed on one Windows
+> machine; on macOS it is only built and tested by CI so far. A contributor has
+> [tested it on a church setup](https://github.com/Wiibleyde/LiveCraft/issues/58) with network cameras, two
+> capture cards and NDI. It has **not** been tried with PTZ heads or a live streaming platform.
 > The interface speaks French and English: it follows the system language, and Settings › Options
 > changes it.
 
@@ -198,6 +198,10 @@ LiveCraft says on its status line when a newer version is out. To know, it sends
 public API a few seconds after it starts, at most once a day, carrying only its name and version. GitHub
 sees your IP address, as with any web page, and Windows may also check GitHub's certificate with its
 issuer. Settings › About turns it off.
+
+A copy put in place by the installer, for your account, can then install that version: now, at the next start,
+or not at all. Nothing installs while an output runs, and only a release whose checksums LiveCraft's author
+signed is accepted. Versions up to 0.1.0-alpha.3 cannot do this: run the installer once by hand.
 
 ### What is missing today
 
