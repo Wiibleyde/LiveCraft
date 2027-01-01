@@ -94,7 +94,8 @@ pub struct Engine {
     pub route_frames: Mutex<[Option<Arc<Frame>>; ROUTES]>,
     pub route_seq: AtomicU64,
     pub stats: Stats,
-    pub bus_peaks: [AtomicU32; 8],
+    /// After their fader: Master, then the buses.
+    pub bus_levels: [crate::audio::Level; 8],
     pub audio_devices: Mutex<Vec<String>>,
     pub plugins: PluginHost,
     /// Every running encoder but the replay's, and the recordings stopped,
@@ -155,7 +156,7 @@ impl Engine {
             route_frames: Mutex::new([None, None, None]),
             route_seq: AtomicU64::new(0),
             stats: Stats::default(),
-            bus_peaks: Default::default(),
+            bus_levels: Default::default(),
             audio_devices: Mutex::new(Vec::new()),
             plugins: PluginHost::default(),
             outputs: Outputs::default(),

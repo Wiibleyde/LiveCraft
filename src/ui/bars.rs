@@ -2,6 +2,8 @@
 
 use super::*;
 
+const FOOT_KEY: egui::Vec2 = vec2(28.0, BAR_H);
+
 /// What a closed padlock keeps from a click. It protects the window's sensitive
 /// buttons only: the remote control is not held by it.
 #[derive(Clone, Copy)]
@@ -42,8 +44,7 @@ impl App {
             }
             let open = ui.add_enabled_ui(!locked, |ui| {
                 let b = egui::Button::new(RichText::new(t!("bars.open")).size(12.0).color(TEXT))
-                    .fill(BTN)
-                    .min_size(vec2(0.0, 22.0));
+                    .min_size(vec2(0.0, BAR_H));
                 egui::containers::menu::MenuButton::from_button(b).ui(ui, |ui| {
                     ui.set_min_width(180.0);
                     if ui.button(t!("bars.open_ellipsis")).clicked() {
@@ -110,8 +111,7 @@ impl App {
             self.windows_on[0] = !self.windows_on[0];
             self.screens = crate::platform::list_screens();
         }
-        let open = egui::Button::new("").fill(BTN).min_size(vec2(16.0, 22.0));
-        let menu = egui::containers::menu::MenuButton::from_button(open);
+        let menu = egui::containers::menu::MenuButton::from_button(menu_arrow(BAR_H));
         let project = self.with(|s| s.project.clone());
         let (resp, _) = menu.ui(&mut mid, |ui| {
             ui.set_min_width(170.0);
@@ -325,16 +325,22 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let locked_icon = Icon::Lock(locked);
-                let lock = named(icon_button(ui, locked_icon, None), t!("bars.padlock"));
+                let lock = named(icon_button(ui, locked_icon, FOOT_KEY, None), t!("bars.padlock"));
                 let lock = lock.on_hover_text(t!("bars.padlock_tip"));
                 if lock.clicked() {
                     self.with(|s| s.padlock = !s.padlock);
                 }
-                let snapshot = icon_button(ui, Icon::Camera, None).on_hover_text(t!("bars.snapshot_tip"));
+                let snapshot =
+                    icon_button(ui, Icon::Camera, FOOT_KEY, None).on_hover_text(t!("bars.snapshot_tip"));
                 if snapshot.clicked() {
                     self.take_snapshot(None);
                 }
-                if named(icon_button(ui, Icon::Stats, None), t!("bars.statistics")).clicked() {
+                if named(
+                    icon_button(ui, Icon::Stats, FOOT_KEY, self.stats_open.then_some(BRIGHT_BLUE)),
+                    t!("bars.statistics"),
+                )
+                .clicked()
+                {
                     self.stats_open = !self.stats_open;
                 }
                 if bar_button(ui, t!("bars.overlays"), self.overlays_open).clicked() {

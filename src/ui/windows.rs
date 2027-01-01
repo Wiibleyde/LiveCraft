@@ -17,7 +17,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for n in 0..16 {
                     let label = if n < 8 { format!("{}", n + 1) } else { format!("S{}", n - 7) };
-                    ui.selectable_value(&mut self.overlay_pick, n, label);
+                    choice(ui, &mut self.overlay_pick, n, label);
                 }
             });
             ui.separator();
@@ -33,8 +33,8 @@ impl App {
                     self.with(|s| s.set_overlay(Instant::now(), n, current));
                 }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut c.pip, false, t!("windows.full_frame"));
-                    ui.selectable_value(&mut c.pip, true, t!("windows.pip"));
+                    choice(ui, &mut c.pip, false, t!("windows.full_frame"));
+                    choice(ui, &mut c.pip, true, t!("windows.pip"));
                 });
                 ui.horizontal(|ui| {
                     ui.label(t!("windows.effect"));

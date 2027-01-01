@@ -44,7 +44,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(110.0);
                     for (n, name) in tabs().into_iter().enumerate() {
-                        ui.selectable_value(&mut self.settings_tab, n, name);
+                        page_tab(ui, &mut self.settings_tab, n, name);
                     }
                 });
                 ui.separator();
@@ -112,7 +112,7 @@ impl App {
         ui.horizontal(|ui| {
             let current = language();
             for lang in Lang::ALL {
-                if ui.selectable_label(lang == current, lang.native_name()).clicked() && lang != current {
+                if toggle(ui, lang == current, lang.native_name()).clicked() && lang != current {
                     self.set_language(lang);
                 }
             }
@@ -129,7 +129,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (label, w, h) in FORMATS {
                     let on = (self.format_draft.0, self.format_draft.1) == (w, h);
-                    if ui.selectable_label(on, label).clicked() {
+                    if toggle(ui, on, label).clicked() {
                         self.format_draft.0 = w;
                         self.format_draft.1 = h;
                     }
@@ -137,7 +137,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 for fps in [24, 25, 30, 50, 60] {
-                    ui.selectable_value(&mut self.format_draft.2, fps, t!("settings.fps", fps = fps));
+                    choice(ui, &mut self.format_draft.2, fps, t!("settings.fps", fps = fps));
                 }
             });
             if self.format_draft != (p.out_w, p.out_h, p.fps) && ui.button(t!("settings.apply")).clicked() {
@@ -280,14 +280,14 @@ impl App {
                 } else {
                     ui.horizontal(|ui| {
                         for c in ["mp4", "mkv", "mov", "ts"] {
-                            ui.selectable_value(&mut r.container, c.to_string(), c);
+                            choice(ui, &mut r.container, c.to_string(), c);
                         }
                         self.codec_combo(ui, "codec", &mut r.codec);
                     });
                     ui.horizontal(|ui| {
                         ui.label(t!("settings.rate"));
-                        ui.selectable_value(&mut r.rate_mode, RateMode::Bitrate, t!("settings.rate_bitrate"));
-                        ui.selectable_value(&mut r.rate_mode, RateMode::Quality, t!("settings.rate_quality"));
+                        choice(ui, &mut r.rate_mode, RateMode::Bitrate, t!("settings.rate_bitrate"));
+                        choice(ui, &mut r.rate_mode, RateMode::Quality, t!("settings.rate_quality"));
                     });
                     match r.rate_mode {
                         RateMode::Bitrate => {

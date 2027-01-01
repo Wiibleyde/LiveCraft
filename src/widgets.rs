@@ -5,13 +5,16 @@ use crate::model::{Border, Input, Layer, NoiseCfg, Placement, Project, Shape, Sh
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
-pub const PANEL: Color32 = Color32::from_rgb(27, 27, 29);
-pub const CARD: Color32 = Color32::from_rgb(24, 25, 28);
-pub const BTN: Color32 = Color32::from_rgb(52, 53, 56);
-pub const LINE: Color32 = Color32::from_rgb(58, 60, 64);
-pub const TEXT: Color32 = Color32::from_rgb(226, 227, 230);
-pub const DIM: Color32 = Color32::from_rgb(150, 152, 158);
+pub const BG: Color32 = Color32::from_rgb(23, 26, 30);
+pub const PANEL: Color32 = Color32::from_rgb(32, 36, 41);
+pub const CARD: Color32 = Color32::from_rgb(15, 17, 20);
+pub const BTN: Color32 = Color32::from_rgb(50, 56, 64);
+/// Around everything that can be clicked.
+pub const EDGE: Color32 = Color32::from_rgb(88, 98, 111);
+/// Around what only holds other things.
+pub const LINE: Color32 = Color32::from_rgb(57, 64, 72);
+pub const TEXT: Color32 = Color32::from_rgb(232, 234, 237);
+pub const DIM: Color32 = Color32::from_rgb(163, 171, 181);
 pub const RED: Color32 = Color32::from_rgb(214, 40, 40);
 pub const GREEN: Color32 = Color32::from_rgb(10, 122, 22);
 /// A live input that has stopped sending pictures.
@@ -20,6 +23,8 @@ pub const ORANGE: Color32 = Color32::from_rgb(242, 140, 0);
 pub const BLUE: Color32 = Color32::from_rgb(23, 57, 138);
 pub const BRIGHT_BLUE: Color32 = Color32::from_rgb(34, 110, 214);
 pub const HEADER_H: f32 = 26.0;
+/// The small buttons under a card or a monitor.
+pub const KEY: egui::Vec2 = vec2(24.0, 20.0);
 
 /// Names a control for screen readers and for the interface tests.
 pub fn named(r: egui::Response, label: impl Into<String>) -> egui::Response {
@@ -28,25 +33,78 @@ pub fn named(r: egui::Response, label: impl Into<String>) -> egui::Response {
     r
 }
 
+/// As `named`, for a slider at `value`.
+pub fn named_slider(r: &egui::Response, value: f32, name: &str) {
+    r.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
+}
+
 pub fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Above this, white on a colour falls under a contrast of 4.5.
+const LIGHT: f32 = 0.183;
+
+fn luminance(c: Color32) -> f32 {
+    let c = egui::Rgba::from(c);
+    0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+}
+
+/// White or near black, whichever reads on `fill`.
+pub fn ink(fill: Color32) -> Color32 {
+    if luminance(fill) > LIGHT { Color32::from_rgb(16, 16, 18) } else { Color32::WHITE }
+}
+
+/// A chosen colour, darkened when it is only just too light for white text.
+pub fn readable(mut c: Color32) -> Color32 {
+    if luminance(c) < 0.3 {
+        while luminance(c) > LIGHT {
+            c = c.lerp_to_gamma(Color32::BLACK, 0.05);
+        }
+    }
+    c
+}
+
+pub fn lighter(c: Color32, by: f32) -> Color32 {
+    c.lerp_to_gamma(Color32::WHITE, by)
 }
 
 pub fn apply_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = PANEL;
-    v.window_stroke = Stroke::new(1.0, LINE);
-    v.extreme_bg_color = Color32::from_rgb(10, 10, 11);
+    v.window_stroke = Stroke::new(1.0, EDGE);
+    v.window_corner_radius = 3.into();
+    v.menu_corner_radius = 2.into();
+    v.extreme_bg_color = CARD;
     v.override_text_color = Some(TEXT);
     v.selection.bg_fill = BRIGHT_BLUE;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.inactive.weak_bg_fill = BTN;
-    v.widgets.inactive.bg_fill = BTN;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(70, 72, 78);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(70, 72, 78);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(86, 88, 96);
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    for (state, fill, edge) in [
+        (&mut w.inactive, BTN, EDGE),
+        (&mut w.hovered, lighter(BTN, 0.14), lighter(EDGE, 0.4)),
+        (&mut w.active, BTN.lerp_to_gamma(Color32::BLACK, 0.3), Color32::WHITE),
+        (&mut w.open, lighter(BTN, 0.08), lighter(EDGE, 0.4)),
+    ] {
+        state.weak_bg_fill = fill;
+        state.bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, edge);
+        state.expansion = 0.0;
+    }
+    for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        state.corner_radius = 2.into();
+    }
     ctx.set_visuals(v);
+    ctx.global_style_mut(|s| {
+        s.spacing.slider_rail_height = 5.0;
+        s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+        s.spacing.button_padding = vec2(8.0, 2.0);
+    });
 }
 
 pub fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &Frame) {
@@ -95,31 +153,31 @@ pub fn draw_monitor(
         egui::Align2::LEFT_CENTER,
         name,
         egui::FontId::proportional(13.0),
-        Color32::WHITE,
+        ink(color),
     );
     p.rect_filled(body, 0.0, Color32::BLACK);
     if let Some(t) = tex {
         p.image(t.id(), body, full_uv(), Color32::WHITE);
     }
     draw_safe_area(ui, body, safe);
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Outside);
     let mut clicks = MonitorClicks::default();
     let spot =
         |n: f32| Rect::from_center_size(head.right_center() - vec2(14.0 + n * 22.0, 0.0), vec2(18.0, 18.0));
     let hit = |ui: &egui::Ui, r: Rect, s: &str, tip: &str| {
-        ui.interact(r, ui.scope_id().with((salt, s.to_string())), Sense::click()).on_hover_text(tip).clicked()
+        let r = ui.interact(r, ui.scope_id().with((salt, s.to_string())), Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(r.rect, 2.0, Color32::from_black_alpha(70));
+        }
+        r.on_hover_text(tip).clicked()
     };
     clicks.gear = hit(ui, spot(0.0), "gear", t!("widgets.input_settings"));
-    draw_gear(ui, spot(0.0).center(), 6.0, Color32::WHITE);
+    draw_gear(ui, spot(0.0).center(), 6.0, ink(color));
     if extras {
         clicks.safe = hit(ui, spot(1.0), "safe", t!("widgets.safe_areas"));
         let r = spot(1.0).shrink(3.0);
-        ui.painter().rect_stroke(r, 1.0, Stroke::new(1.3, Color32::WHITE), egui::StrokeKind::Inside);
-        ui.painter().rect_stroke(
-            r.shrink(3.0),
-            0.0,
-            Stroke::new(1.0, Color32::WHITE),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(r, 1.0, Stroke::new(1.3, ink(color)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.shrink(3.0), 0.0, Stroke::new(1.0, ink(color)), egui::StrokeKind::Inside);
         clicks.scopes = hit(ui, spot(2.0), "scopes", t!("widgets.scopes"));
         let r = spot(2.0).shrink(3.0);
         for (n, c) in [Color32::RED, Color32::GREEN, Color32::from_rgb(70, 110, 255)].iter().enumerate() {
@@ -181,10 +239,28 @@ pub fn draw_down_arrow(ui: &egui::Ui, c: Pos2) {
     ui.painter().add(egui::Shape::convex_polygon(points, TEXT, Stroke::NONE));
 }
 
-pub fn gear(ui: &mut egui::Ui, fill: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(17.0, 15.0), Sense::click());
-    ui.painter().rect_filled(rect, 1.0, fill);
-    draw_gear(ui, rect.center(), 4.2, Color32::WHITE);
+/// The bordered box of a button drawn here, in the colour of its state.
+fn paint_key(ui: &egui::Ui, rect: Rect, r: &egui::Response, lit: Option<Color32>) {
+    let base = lit.unwrap_or(BTN);
+    let edge = lit.map_or(EDGE, |c| lighter(c, 0.35));
+    let (fill, edge) = if !ui.is_enabled() {
+        (CARD, LINE)
+    } else if r.is_pointer_button_down_on() {
+        (base.lerp_to_gamma(Color32::BLACK, 0.3), Color32::WHITE)
+    } else if r.hovered() || r.has_focus() {
+        (lighter(base, 0.14), lighter(edge, 0.4))
+    } else {
+        (base, edge)
+    };
+    ui.painter().rect_filled(rect, 2.0, fill);
+    let width = if r.has_focus() { 2.0 } else { 1.0 };
+    ui.painter().rect_stroke(rect, 2.0, Stroke::new(width, edge), egui::StrokeKind::Inside);
+}
+
+pub fn gear(ui: &mut egui::Ui, size: egui::Vec2, lit: Option<Color32>) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    paint_key(ui, rect, &resp, lit);
+    draw_gear(ui, rect.center(), (size.y * 0.27).min(5.5), lit.map_or(TEXT, ink));
     resp
 }
 
@@ -200,18 +276,15 @@ pub enum Icon {
     Stats,
     Speaker(bool),
     Follow,
+    Headphones,
     /// Back or on by one: slides.
     Step(bool),
 }
 
-pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: Option<Color32>) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 15.0), Sense::click());
-    if let Some(c) = on {
-        ui.painter().rect_filled(rect, 1.0, c);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 1.0, BTN);
-    }
-    draw_icon(ui, rect.center(), icon, TEXT);
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, size: egui::Vec2, lit: Option<Color32>) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    paint_key(ui, rect, &resp, lit);
+    draw_icon(ui, rect.center(), icon, lit.map_or(TEXT, ink));
     resp
 }
 
@@ -280,6 +353,16 @@ pub fn draw_icon(ui: &egui::Ui, c: Pos2, icon: Icon, col: Color32) {
             let dn = vec![c + vec2(0.0, 0.0), c + vec2(6.0, 0.0), c + vec2(3.0, 4.5)];
             p.add(egui::Shape::convex_polygon(dn, ORANGE, Stroke::NONE));
         }
+        Icon::Headphones => {
+            let band = (0..=12).map(|n| {
+                let a = std::f32::consts::PI * (1.0 + n as f32 / 12.0);
+                c + vec2(a.cos() * 5.0, 1.0 + a.sin() * 5.0)
+            });
+            p.add(egui::Shape::line(band.collect(), line));
+            for dx in [-6.0, 3.5] {
+                p.rect_filled(Rect::from_min_size(c + vec2(dx, 0.5), vec2(2.5, 4.5)), 1.0, col);
+            }
+        }
         Icon::Step(forward) => {
             let s = if forward { 1.0 } else { -1.0 };
             let mut t = vec![c + vec2(-2.5 * s, -4.5), c + vec2(3.0 * s, 0.0), c + vec2(-2.5 * s, 4.5)];
@@ -293,52 +376,106 @@ pub fn draw_icon(ui: &egui::Ui, c: Pos2, icon: Icon, col: Color32) {
     }
 }
 
-fn colored_button(ui: &mut egui::Ui, label: &str, fill: Color32, on: bool) -> egui::Response {
-    let text = RichText::new(label).size(12.0).color(if on { Color32::WHITE } else { TEXT });
-    ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, 22.0)))
+/// `lit` only when it is on: a fill of its own would take the hover away.
+fn colored_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2, lit: Option<Color32>) -> egui::Response {
+    let text = RichText::new(label).size(12.0).color(lit.map_or(TEXT, ink));
+    let mut b = egui::Button::new(text).min_size(size);
+    if let Some(c) = lit {
+        b = b.fill(c).stroke(Stroke::new(1.0, lighter(c, 0.35)));
+    }
+    ui.add(b)
 }
 
+pub const BAR_H: f32 = 24.0;
+
 pub fn bar_button(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
-    colored_button(ui, label, if on { BRIGHT_BLUE } else { BTN }, on)
+    colored_button(ui, label, vec2(0.0, BAR_H), on.then_some(BRIGHT_BLUE))
+}
+
+/// The narrow button that opens a menu, against the button it belongs to.
+pub fn menu_arrow(height: f32) -> egui::Button<'static> {
+    egui::Button::new("").min_size(vec2(17.0, height))
 }
 
 /// A small gear and its button. Returns (gear clicked, button clicked).
 pub fn gear_button(ui: &mut egui::Ui, label: &str, on: bool) -> (bool, bool) {
-    let g = gear(ui, BTN).clicked();
-    let m = colored_button(ui, label, if on { RED } else { BTN }, on).clicked();
+    let clicks = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        let g = gear(ui, vec2(26.0, BAR_H), None).clicked();
+        (g, colored_button(ui, label, vec2(64.0, BAR_H), on.then_some(RED)).clicked())
+    });
     ui.add_space(10.0);
-    (g, m)
+    clicks.inner
 }
 
 pub fn column_button(ui: &mut egui::Ui, label: &str, width: f32, height: f32, on: bool) -> egui::Response {
-    let text = RichText::new(label).size(12.0).color(Color32::WHITE);
-    let fill = if on { RED } else { BTN };
-    ui.add(egui::Button::new(text).fill(fill).min_size(vec2(width, height)))
+    colored_button(ui, label, vec2(width, height), on.then_some(RED))
 }
 
-/// Text-only card button; `on` gives it a coloured background.
-pub fn tiny(ui: &mut egui::Ui, label: &str, on: Option<Color32>) -> egui::Response {
-    let text = RichText::new(label).size(10.5).color(TEXT);
-    let fill = on.unwrap_or(Color32::TRANSPARENT);
-    ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).min_size(vec2(0.0, 15.0)))
+/// A small button, at least `size`, wider when its text needs it.
+pub fn text_key(ui: &mut egui::Ui, label: &str, size: egui::Vec2, lit: Option<Color32>) -> egui::Response {
+    let color = if ui.is_enabled() { lit.map_or(TEXT, ink) } else { DIM.gamma_multiply(0.6) };
+    let text = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(11.0), color);
+    let size = vec2(size.x.max(text.size().x + 8.0), size.y);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    paint_key(ui, rect, &resp, lit);
+    ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
+    named(resp, label)
 }
 
-pub fn vertical_text(ui: &egui::Ui, rect: Rect, name: &str) {
+/// A button that stays lit while `on`.
+pub fn toggle(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Button::selectable(on, text.into()).frame_when_inactive(true))
+}
+
+/// One of a few choices side by side, bordered so that those not taken still
+/// read as buttons. Inside a list, `selectable_value` does.
+pub fn choice<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    this: T,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    let mut r = toggle(ui, *value == this, text);
+    if r.clicked() && *value != this {
+        *value = this;
+        r.mark_changed();
+    }
+    r
+}
+
+/// A page of a settings window, in the list on its left.
+pub fn page_tab(ui: &mut egui::Ui, current: &mut usize, n: usize, name: &str) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+    let on = *current == n;
+    if on || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 2.0, if on { BRIGHT_BLUE } else { BTN });
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+    }
+    let font = egui::FontId::proportional(13.0);
+    let at = rect.left_center() + vec2(8.0, 0.0);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, if on { Color32::WHITE } else { TEXT });
+    if named(r, name).clicked() {
+        *current = n;
+    }
+}
+
+pub fn vertical_text(ui: &egui::Ui, rect: Rect, name: &str, color: Color32) {
     let font = egui::FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(name.to_string(), font, Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(name.to_string(), font, color);
     let pos = pos2(rect.center().x - galley.size().y / 2.0, rect.bottom() - 6.0);
-    let shape =
-        egui::epaint::TextShape::new(pos, galley, Color32::WHITE).with_angle(-std::f32::consts::FRAC_PI_2);
+    let shape = egui::epaint::TextShape::new(pos, galley, color).with_angle(-std::f32::consts::FRAC_PI_2);
     ui.painter().add(shape);
 }
 
 pub fn vertical_tag(ui: &mut egui::Ui, height: f32, label: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(18.0, height), Sense::hover());
-    ui.painter().rect_filled(rect, 1.0, BRIGHT_BLUE);
-    vertical_text(ui, rect, label);
+    ui.painter().rect_filled(rect, 2.0, BLUE);
+    vertical_text(ui, rect, label, Color32::WHITE);
 }
 
-/// Level in five bands, green up to red; blue when the channel is muted.
 /// A meter's highest level lately: held, then falling back slowly, so a short
 /// peak stays long enough to be seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -383,33 +520,136 @@ impl PeakHold {
 }
 
 fn meter_height(peak: f32) -> f32 {
-    let db = 20.0 * peak.max(1e-5).log10();
+    db_height(20.0 * peak.max(1e-5).log10())
+}
+
+fn db_height(db: f32) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-pub fn draw_meter(ui: &egui::Ui, rect: Rect, peak: f32, mark: Mark, muted: bool) {
+/// Where a meter changes colour, in dBFS.
+const ZONES: [(f32, f32, Color32); 4] = [
+    (-60.0, -18.0, Color32::from_rgb(40, 190, 70)),
+    (-18.0, -9.0, Color32::from_rgb(210, 200, 40)),
+    (-9.0, -3.0, ORANGE),
+    (-3.0, 0.0, RED),
+];
+
+/// Left and right, each part in the colour of its level; blue when muted.
+pub fn draw_meter(ui: &egui::Ui, rect: Rect, levels: [f32; 2], marks: [Mark; 2], muted: bool) {
     let p = ui.painter();
-    p.rect_filled(rect, 1.0, Color32::from_rgb(8, 8, 10));
-    let db = 20.0 * peak.max(1e-5).log10();
-    let top = rect.bottom() - rect.height() * meter_height(peak);
-    let color = if muted {
-        Color32::from_rgb(60, 110, 220)
-    } else if db > -3.0 {
-        RED
-    } else if db > -9.0 {
-        ORANGE
-    } else if db > -18.0 {
-        Color32::from_rgb(210, 200, 40)
-    } else {
-        Color32::from_rgb(40, 190, 70)
-    };
-    p.rect_filled(Rect::from_min_max(pos2(rect.left(), top), rect.max), 1.0, color);
-    let held = meter_height(mark.level);
-    if held > 0.0 {
-        let y = (rect.bottom() - rect.height() * held).max(rect.top() + 1.0);
-        let color = if mark.clipped { RED } else { Color32::from_gray(225) };
-        p.hline(rect.x_range(), y, Stroke::new(2.0, color));
+    p.rect_filled(rect, 0.0, CARD);
+    let width = (rect.width() - 1.0) / 2.0;
+    for (side, (level, mark)) in levels.into_iter().zip(marks).enumerate() {
+        let left = rect.left() + side as f32 * (width + 1.0);
+        let y = |height: f32| rect.bottom() - rect.height() * height;
+        let bar = |from: f32, to: f32| Rect::from_min_max(pos2(left, y(to)), pos2(left + width, y(from)));
+        let reached = meter_height(level);
+        for (from, to, color) in ZONES {
+            let color = if muted { Color32::from_rgb(60, 110, 220) } else { color };
+            let (from, to) = (db_height(from), db_height(to));
+            p.rect_filled(bar(from, to), 0.0, CARD.lerp_to_gamma(color, 0.16));
+            if reached > from {
+                p.rect_filled(bar(from, to.min(reached)), 0.0, color);
+            }
+        }
+        let held = meter_height(mark.level);
+        if held > 0.0 {
+            let color = if mark.clipped { RED } else { Color32::from_gray(225) };
+            p.hline(left..=left + width, y(held).max(rect.top() + 1.0), Stroke::new(2.0, color));
+        }
     }
+}
+
+/// The dBFS figures beside a meter, as many as its height has room for.
+pub fn draw_meter_scale(ui: &egui::Ui, meter: Rect) {
+    let mut above = f32::MIN;
+    for db in [0, -6, -12, -18, -24, -36, -48] {
+        let y = meter.bottom() - meter.height() * db_height(db as f32);
+        let y = y.max(meter.top() + 4.0);
+        if y - above < 10.0 {
+            continue;
+        }
+        above = y;
+        let font = egui::FontId::proportional(8.5);
+        let at = pos2(meter.right() + 3.0, y);
+        ui.painter().text(at, egui::Align2::LEFT_CENTER, (-db).to_string(), font, DIM);
+    }
+}
+
+/// What a fader at `v` does to the sound: the mixer squares it.
+pub fn fader_db(v: f32) -> String {
+    let db = 40.0 * v.max(1e-6).log10();
+    if v <= 0.01 {
+        "-∞ dB".into()
+    } else if db.abs() < 0.05 {
+        "0.0 dB".into()
+    } else {
+        format!("{db:+.1} dB")
+    }
+}
+
+pub const FADER_W: f32 = 24.0;
+const FADER_MAX: f32 = 1.2;
+
+/// A mixer fader, with its marks. A double click puts it back to 0 dB.
+pub fn fader(ui: &mut egui::Ui, value: &mut f32, height: f32, name: &str) -> egui::Response {
+    let slider = ui.scope(|ui| {
+        ui.spacing_mut().slider_width = height;
+        ui.spacing_mut().interact_size.y = FADER_W;
+        ui.add(egui::Slider::new(value, 0.0..=FADER_MAX).vertical().show_value(false))
+    });
+    let mut r = slider.inner;
+    if reset_asked(ui, &r) {
+        *value = 1.0;
+        r.mark_changed();
+    }
+    // The slider keeps the keyboard and the screen reader; only its look is redrawn.
+    let p = ui.painter();
+    p.rect_filled(r.rect, 0.0, PANEL);
+    let cap = vec2(20.0, 11.0);
+    let travel = r.rect.y_range().shrink(cap.y / 2.0);
+    let y = |v: f32| egui::remap_clamp(v, 0.0..=FADER_MAX, travel.max..=travel.min);
+    let x = r.rect.center().x;
+    for db in [0.0, -5.0, -10.0, -20.0, -30.0, -40.0] {
+        let (half, color) = if db == 0.0 { (11.0, TEXT) } else { (8.0, EDGE) };
+        p.hline(x - half..=x + half, y(10f32.powf(db / 40.0)), Stroke::new(1.0, color));
+    }
+    let rail = Rect::from_x_y_ranges(x - 2.5..=x + 2.5, r.rect.y_range());
+    p.rect_filled(rail, 1.0, CARD);
+    p.rect_stroke(rail, 1.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let held = r.dragged() || r.hovered() || r.has_focus();
+    let cap = Rect::from_center_size(pos2(x, y(*value)), cap);
+    p.rect_filled(cap, 2.0, Color32::from_gray(if held { 240 } else { 205 }));
+    p.rect_stroke(cap, 2.0, Stroke::new(1.0, CARD), egui::StrokeKind::Inside);
+    p.hline(cap.x_range().shrink(3.0), cap.center().y, Stroke::new(1.5, CARD));
+    if r.has_focus() {
+        p.rect_stroke(cap, 2.0, Stroke::new(1.5, BRIGHT_BLUE), egui::StrokeKind::Outside);
+    }
+    named_slider(&r, *value, name);
+    r
+}
+
+/// Left to right, back to the middle on a double click.
+pub fn balance_slider(ui: &mut egui::Ui, value: &mut f32, width: f32, name: &str) -> egui::Response {
+    let slider = ui.scope(|ui| {
+        ui.spacing_mut().slider_width = width;
+        ui.spacing_mut().slider_rail_height = 3.0;
+        ui.spacing_mut().interact_size.y = 14.0;
+        ui.add(egui::Slider::new(value, -1.0..=1.0).show_value(false).trailing_fill(false))
+    });
+    let mut r = slider.inner;
+    if reset_asked(ui, &r) {
+        *value = 0.0;
+        r.mark_changed();
+    }
+    named_slider(&r, *value, name);
+    r
+}
+
+/// Sliders only sense drags: a double click is read from the pointer.
+fn reset_asked(ui: &egui::Ui, r: &egui::Response) -> bool {
+    r.contains_pointer() && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
 }
 
 pub fn placement_editor(ui: &mut egui::Ui, p: &mut Placement) {
@@ -425,8 +665,8 @@ pub fn placement_editor(ui: &mut egui::Ui, p: &mut Placement) {
         }
     });
     ui.add(egui::Slider::new(&mut p.scale, 0.05..=1.0).text(t!("widgets.size")));
-    ui.add(egui::Slider::new(&mut p.x, -1.0..=1.0).text(t!("widgets.horizontal")));
-    ui.add(egui::Slider::new(&mut p.y, -1.0..=1.0).text(t!("widgets.vertical")));
+    ui.add(egui::Slider::new(&mut p.x, -1.0..=1.0).trailing_fill(false).text(t!("widgets.horizontal")));
+    ui.add(egui::Slider::new(&mut p.y, -1.0..=1.0).trailing_fill(false).text(t!("widgets.vertical")));
 }
 
 /// `rounding`: whether the border's own corners are used, not a shape's.
@@ -447,9 +687,9 @@ pub fn border_editor(ui: &mut egui::Ui, b: &mut Border, rounding: bool) {
 pub fn shape_editor(ui: &mut egui::Ui, s: &mut Shape, none: &str, aspect: f32) {
     ui.horizontal(|ui| {
         ui.label(t!("widgets.shape"));
-        ui.selectable_value(&mut s.kind, ShapeKind::None, none);
-        ui.selectable_value(&mut s.kind, ShapeKind::Rectangle, t!("widgets.shape_rectangle"));
-        ui.selectable_value(&mut s.kind, ShapeKind::Ellipse, t!("widgets.shape_ellipse"));
+        choice(ui, &mut s.kind, ShapeKind::None, none);
+        choice(ui, &mut s.kind, ShapeKind::Rectangle, t!("widgets.shape_rectangle"));
+        choice(ui, &mut s.kind, ShapeKind::Ellipse, t!("widgets.shape_ellipse"));
         if s.kind == ShapeKind::Ellipse && ui.button(t!("widgets.shape_circle")).clicked() {
             // Both sides stay within the sliders below.
             let across = (s.w * aspect).min(s.h).max(0.05 * aspect.max(1.0)).min(aspect.min(1.0));
@@ -641,11 +881,11 @@ pub fn video_controls(
     let mut click = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        if icon_button(ui, Icon::Restart, None).on_hover_text(t!("widgets.back_to_start")).clicked() {
+        if icon_button(ui, Icon::Restart, KEY, None).on_hover_text(t!("widgets.back_to_start")).clicked() {
             click = Some(VideoClick::Restart);
         }
         let icon = if playing { Icon::Pause } else { Icon::Play };
-        if icon_button(ui, icon, None).clicked() {
+        if icon_button(ui, icon, KEY, None).clicked() {
             click = Some(VideoClick::PlayPause);
         }
         ui.label(RichText::new(format!("{} / {}", clock(pos), clock(dur))).size(10.5).color(DIM));
@@ -767,6 +1007,30 @@ pub fn scope_image(f: &Frame, mode: u8) -> egui::ColorImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_reads_on_every_colour_of_the_desk() {
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        let categories = Project::sample().categories.into_iter().map(|c| readable(rgb(c.color)));
+        let fills = [RED, GREEN, ORANGE, BLUE, BRIGHT_BLUE, BTN, PANEL].into_iter().chain(categories);
+        for fill in fills {
+            assert!(contrast(ink(fill), fill) >= 4.5, "{fill:?}: {}", contrast(ink(fill), fill));
+        }
+        for behind in [BG, PANEL, CARD] {
+            assert!(contrast(DIM, behind) >= 4.5, "{behind:?}");
+        }
+    }
+
+    #[test]
+    fn a_fader_reads_what_the_mixer_applies() {
+        assert_eq!(fader_db(1.0), "0.0 dB");
+        assert_eq!(fader_db(0.5), "-12.0 dB", "squared: a quarter of the sound");
+        assert_eq!(fader_db(1.2), "+3.2 dB");
+        assert_eq!(fader_db(0.0), "-∞ dB");
+    }
 
     #[test]
     fn a_peak_is_held_then_falls_and_a_higher_one_replaces_it() {

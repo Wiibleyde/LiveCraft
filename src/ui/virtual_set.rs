@@ -21,9 +21,9 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.label(t!("set.decor"));
-            ui.selectable_value(look, SetLook::Studio, t!("set.studio"));
-            ui.selectable_value(look, SetLook::Evening, t!("set.evening"));
-            ui.selectable_value(look, SetLook::Empty, t!("set.none"));
+            choice(ui, look, SetLook::Studio, t!("set.studio"));
+            choice(ui, look, SetLook::Evening, t!("set.evening"));
+            choice(ui, look, SetLook::Empty, t!("set.none"));
         });
         let built_in = if *look == SetLook::Empty { t!("set.none") } else { t!("set.built_in") };
         ui.horizontal(|ui| {
@@ -68,7 +68,8 @@ impl App {
         for (n, cam) in cameras.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let on = (*camera == n).then_some(GREEN);
-                let button = named(tiny(ui, &format!("C{}", n + 1), on), t!("set.go_to_camera", n = n + 1));
+                let button =
+                    named(text_key(ui, &format!("C{}", n + 1), KEY, on), t!("set.go_to_camera", n = n + 1));
                 if button.on_hover_text(t!("set.go_smoothly")).clicked() {
                     go = Some(n);
                 }
