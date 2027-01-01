@@ -72,6 +72,9 @@ impl App {
             if cross.clicked() {
                 self.saved.updates.dismissed = release.version.clone();
             }
+            if self.can_install() && ui.link(RichText::new(t!("update.install")).size(11.0)).clicked() {
+                self.open_installer();
+            }
             // The window's own text colour would hide that it is a link.
             let blue = ui.visuals().hyperlink_color;
             let text =
@@ -103,6 +106,7 @@ impl App {
         if ui.add_enabled(!running, egui::Button::new(t!("update.check_now"))).clicked() {
             self.check_for_update();
         }
+        self.about_install(ui);
         ui.label(RichText::new(t!("update.what_is_sent")).small().color(DIM));
     }
 }

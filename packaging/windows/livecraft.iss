@@ -100,10 +100,40 @@ Root: HKA; Subkey: "Software\Classes\.regie\OpenWithProgids"; ValueType: string;
 [Run]
 Filename: "https://ffmpeg.org/download.html"; Description: "Ouvrir la page de téléchargement de FFmpeg"; Flags: shellexec postinstall skipifsilent nowait; Check: FfmpegMissing
 Filename: "{app}\livecraft.exe"; Description: "{cm:LaunchProgram,LiveCraft}"; Flags: nowait postinstall skipifsilent
+; LiveCraft installing its own update starts again once replaced.
+Filename: "{app}\livecraft.exe"; Flags: nowait; Check: Relaunch
+
+[UninstallDelete]
+; Installers LiveCraft downloaded to update itself.
+Type: filesandordirs; Name: "{localappdata}\LiveCraft\updates"
 
 [Code]
 var
   FfmpegPage: TOutputMsgWizardPage;
+
+{ Started by LiveCraft to update itself (/UPDATE=1), Setup gives it time to
+  close first: this runs before the AppMutex check, which would otherwise find
+  it still saving its session and, being silent, give up. }
+function InitializeSetup: Boolean;
+var
+  Waited: Integer;
+begin
+  Result := True;
+  if ExpandConstant('{param:UPDATE|0}') <> '1' then
+    Exit;
+  Waited := 0;
+  while CheckForMutexes('LiveCraft-running') and (Waited < 120000) do
+  begin
+    Sleep(250);
+    Waited := Waited + 250;
+  end;
+  Log(Format('Waited %d ms for LiveCraft to close', [Waited]));
+end;
+
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 { LiveCraft looks for ffmpeg in the file (or folder) named by LIVECRAFT_FFMPEG,
   then in the program's folder, then in PATH. The same places are searched here. }

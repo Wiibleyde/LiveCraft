@@ -7,14 +7,18 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 [SignPath Foundation](https://signpath.org/).
 
 Until that signing is in place, releases are published unsigned and say so: every file name carries
-`-unsigned` and the release notes start with a warning. LiveCraft never installs an unsigned version by
-itself.
+`-unsigned` and the release notes start with a warning.
+
+Apart from Authenticode, the checksums of each release are signed with a key that LiveCraft knows and that
+is kept off GitHub. LiveCraft only installs an update by itself when that signature is valid. See
+[docs/releasing.md](docs/releasing.md#the-update-key).
 
 ## What gets signed
 
 Only programs built from this repository's own source, by the
 [Release workflow](.github/workflows/release.yml) on GitHub-hosted runners, from a version tag on `main`.
-Nothing built on a personal computer is signed, and neither is any third-party program: FFmpeg, NDI and
+Nothing built on a personal computer is signed (the checksums are signed on one, over files the workflow
+built), and neither is any third-party program: FFmpeg, NDI and
 OMT are not shipped with LiveCraft. How a release is built and checked is described in
 [docs/releasing.md](docs/releasing.md).
 

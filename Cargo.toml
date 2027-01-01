@@ -23,6 +23,8 @@ pollster = "1.0.1"
 rayon = "1.12.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "crypto"] }
 rfd = "0.17.2"
+# SHA-256 of downloaded installers and the signature of releases; already built for rustls.
+ring = "0.17.14"
 rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "no_module", "no_custom_syntax"] }
 roxmltree = "0.21.2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

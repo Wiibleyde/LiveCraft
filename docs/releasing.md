@@ -1,28 +1,32 @@
 # Releasing
 
-A tag named `v` + the version in `Cargo.toml` publishes a release for Windows:
+A tag named `v` + the version in `Cargo.toml` drafts a release for Windows, signed and published from
+the maintainer's computer:
 
 ```sh
 # Cargo.toml says version = "0.2.0", the commit is on main and CI is green
 git tag v0.2.0
 git push origin v0.2.0
+# once the Release workflow is done
+./packaging/sign-release.ps1 v0.2.0 -Key <private key>
 ```
 
 `.github/workflows/release.yml` then builds, signs when it can, installs and uninstalls the result
-on the runner, and creates the GitHub Release with these files:
+on the runner, and drafts the GitHub Release with these files (`sign-release.ps1` adds the last one):
 
 | File | What it is |
 | --- | --- |
 | `LiveCraft-<version>-windows-x64-setup.exe` | The installer |
 | `LiveCraft-<version>-windows-x64-portable.zip` | The same files in a folder, to unzip and run |
 | `SHA256SUMS.txt` | Checksums of both, for `sha256sum -c` or `Get-FileHash` |
+| `SHA256SUMS.txt.sig` | Its Ed25519 signature, which LiveCraft checks before it updates itself |
 
 Unsigned builds have `-unsigned` in every file name and a warning at the top of the release notes. A
 tag with a `-`, such as `v0.2.0-rc.1`, makes a pre-release. The workflow refuses a tag that differs
 from `Cargo.toml`.
 
 To try the whole thing without publishing, run the **Release** workflow by hand from the Actions tab:
-it does everything but create the release, and keeps the files as a workflow artifact.
+it does everything but draft the release, and keeps the files as a workflow artifact.
 
 ## The installer
 
@@ -38,6 +42,57 @@ workflow installs a pinned version and checks its SHA-256 first.
   in `%APPDATA%\LiveCraft` and the user's projects and recordings stay.
 - Unattended: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=<folder>`, and
   `unins000.exe /VERYSILENT` in that folder to remove it.
+
+## Updating from LiveCraft
+
+LiveCraft checks for a newer release at start (`src/update.rs`) and can install it itself
+(`src/install.rs`, `src/ui/installing.rs`): now, at the next start, or not this version. It only does
+so when everything below holds, and otherwise just links to the release page:
+
+- the running copy was installed for the current user by the installer (the uninstall entry of the
+  `AppId` names its folder), not unzipped nor installed with `/ALLUSERS`;
+- the running copy holds at least one public key (`packaging/update-keys.txt`, built into the program);
+- one of those keys signed the release's `SHA256SUMS.txt`, which lists the installer of that version;
+- the download matches that checksum;
+- nothing goes out: no recording, stream, SRT, multi-recording, network output, replay or output
+  window, as installing closes LiveCraft.
+
+Authenticode plays no part in this: a build named `-unsigned` installs the same way.
+
+Downloads go to `%LOCALAPPDATA%\LiveCraft\updates`, are checked again (signature and checksum) before an install at start,
+and are removed once installed (and by the uninstaller). LiveCraft starts the installer outside the
+job that otherwise ends its children with it, as
+`setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1 /RELAUNCH=1 /LOG=...`, then closes.
+`/UPDATE=1` makes Setup wait up to two minutes for every LiveCraft of the person to close (before its
+`AppMutex` check, which would otherwise give up while the session is being saved); `/RELAUNCH=1`
+starts LiveCraft again once installed. `install-check.ps1 -Previous <older setup.exe>` checks that
+path: it installs the older one, then updates it as LiveCraft would, while a stand-in holds the mutex.
+
+## The update key
+
+The private key never goes to GitHub, not even as a secret: whoever takes over the repository or the
+workflow still cannot sign an update. Make two, each kept in a different place, with their passphrases
+in a password manager:
+
+```powershell
+./packaging/release-key.ps1 -Path E:\livecraft-main.pem -Label main
+./packaging/release-key.ps1 -Path F:\livecraft-spare.pem -Label spare
+```
+
+Each run adds the public key to `packaging/update-keys.txt`, to commit. A copy of LiveCraft only trusts
+the keys it was built with, so the first version that holds them has to be installed by hand, and the
+spare has to be there from the start.
+
+`sign-release.ps1` downloads the draft, checks every file against `SHA256SUMS.txt`, shows the list and
+asks, signs it with OpenSSL (it comes with Git for Windows), uploads the signature and publishes. It
+signs what the draft holds: before answering, check that the Release run is yours and comes from the
+commit you tagged. A release published without its signature is still announced by LiveCraft, which
+then only links to its page.
+
+- **Main key lost:** sign with the spare, and replace the lost key in the list.
+- **Main key stolen:** remove it from the list and publish a version signed with the spare at once.
+  Copies not updated yet still trust the stolen key.
+- **Both lost:** every copy has to be updated by hand once.
 
 ## FFmpeg is not included
 
@@ -93,9 +148,9 @@ posing as a Core 2, which has none of these features (`sde -mrm -chip_check_exe_
 --screenshot shot.png`): `livecraft.exe` stayed on itself, opened the window and composed the worked
 example, while `livecraft-avx2.exe` stopped on its first AVX instruction (`vmovups ymm0`).
 
-## Signing
+## Authenticode
 
-The workflow signs `livecraft.exe`, `livecraft-avx2.exe`, the installer and the uninstaller inside it
+This is what Windows checks, apart from the update key. The workflow signs `livecraft.exe`, `livecraft-avx2.exe`, the installer and the uninstaller inside it
 with Authenticode (SHA-256, timestamped) when these repository secrets exist:
 
 | Secret | Holds |

@@ -13,7 +13,10 @@ param(
     [string]$Screenshot,
     # Go on although a LiveCraft is installed for this user; the check then
     # shares its registry keys and removes the ones it finds at the end.
-    [switch]$Force
+    [switch]$Force,
+    # An older installer: installed first, then updated by -Setup as LiveCraft
+    # updates itself, while a stand-in LiveCraft takes a while to close.
+    [string]$Previous
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,8 +51,28 @@ if ($installed -and -not $Force) {
 $extensions = '.livecraft', '.vmix', '.regie'
 $existedBefore = @($extensions | Where-Object { Test-Path "$classes\$_" })
 
-$p = Start-Process -Wait -PassThru $Setup -ArgumentList ($silent + "/DIR=`"$dir`"" + "/LOG=`"$dir.log`"")
-Assert ($p.ExitCode -eq 0) "installer exit code $($p.ExitCode)"
+if ($Previous) {
+    $p = Start-Process -Wait -PassThru $Previous -ArgumentList ($silent + "/DIR=`"$dir`"")
+    Assert ($p.ExitCode -eq 0) "previous installer exit code $($p.ExitCode)"
+    $before = (Get-Item $exe).LastWriteTimeUtc
+    # Holds the mutex a running LiveCraft holds, for a few seconds.
+    $holder = Start-Process -PassThru powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command',
+        '$m = New-Object System.Threading.Mutex($false, ''LiveCraft-running''); Start-Sleep 6'
+    Start-Sleep 3
+    # As LiveCraft starts it, without /DIR: the update finds the folder itself.
+    $p = Start-Process -Wait -PassThru $Setup -ArgumentList ($silent + '/UPDATE=1' + "/LOG=`"$dir.log`"")
+    Assert ($p.ExitCode -eq 0) "update exit code $($p.ExitCode)"
+    Assert ($holder.HasExited) 'the update waited for LiveCraft to close'
+    Assert ((Select-String -Path "$dir.log" -Pattern 'Waited [1-9]\d* ms for LiveCraft to close') -ne $null) 'the wait is logged'
+    $version = [regex]::Match((Split-Path -Leaf $Setup), '^LiveCraft-(.+?)-windows-x64').Groups[1].Value
+    $updated = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+        Where-Object { $_.GetValue('DisplayName') -eq 'LiveCraft' }
+    Assert ($updated.GetValue('DisplayVersion') -eq $version) "now version $version, in the same folder"
+    Assert ((Get-Item $exe).LastWriteTimeUtc -ge $before) 'livecraft.exe replaced'
+} else {
+    $p = Start-Process -Wait -PassThru $Setup -ArgumentList ($silent + "/DIR=`"$dir`"" + "/LOG=`"$dir.log`"")
+    Assert ($p.ExitCode -eq 0) "installer exit code $($p.ExitCode)"
+}
 Assert (Test-Path $exe) "livecraft.exe in $dir"
 Assert (Test-Path (Join-Path $dir 'FFmpeg.txt')) 'FFmpeg instructions installed'
 Assert (Test-Path $link) "Start menu entry $link"

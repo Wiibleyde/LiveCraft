@@ -96,6 +96,7 @@ what is not whole is removed. Streams stop at once.
 | `vmix_import.rs` | Reading `.vmix` projects |
 | `secret.rs` | Sealing secrets in the session file |
 | `update.rs` | Whether a newer version is out: one request to GitHub's releases, at most once a day |
+| `install.rs` | Installing a newer version from LiveCraft: download, signature of the checksums, SHA-256, then the installer |
 | `platform.rs`, `platform/` | What differs between Windows, Linux and macOS: capture devices, ending child processes, screens, browser, folders, the key that seals secrets, the private channel between starts, the system language, optical drives, the handle count, loading the NDI/OMT runtimes, plug-in editor windows, and the installer's "running" mark |
 | `instance.rs` | One window per person: a later start, such as a double-clicked project, hands its project to the window already open and ends |
 | `ui.rs`, `ui/`, `widgets.rs` | The window |

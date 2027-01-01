@@ -1258,6 +1258,39 @@ update.up_to_date = Checked on {when}: LiveCraft is up to date.
 update.found = Checked on {when}: LiveCraft {version} is available.
 update.check_now = Check now
 update.what_is_sent = One request to GitHub's public API, a few seconds after start and at most once a day. It carries only the program's name and version, nothing about your projects. GitHub sees your IP address, as with any web page; Windows may also check GitHub's certificate with its issuer.
+update.install = Install…
+update.window_title = Update LiveCraft
+update.window_found = LiveCraft {version} is available; you are using version {current}.
+update.install_now = Install now
+update.install_next_start = At next start
+update.skip_version = Not this version
+update.later = Later
+update.outputs_running = Stop recording, streaming and the other outputs first: installing closes LiveCraft.
+update.restarts = LiveCraft will close, install and start again. The download is checked against the release's checksums, signed by LiveCraft's author.
+update.downloading = Downloading LiveCraft {version}…
+update.progress = {done} / {total} MB
+update.progress_unknown = {done} MB
+update.cancel = Cancel
+update.ready = LiveCraft {version} is downloaded and checked.
+update.install_failed = The update could not be installed: {error}
+update.close = Close
+update.next_start = LiveCraft {version} will install at next start.
+update.pending = LiveCraft {version} will install at next start.
+update.pending_cancel = Do not install it
+update.installing = Installing LiveCraft {version}…
+update.install_unavailable = Installing from LiveCraft is unavailable: {reason}
+
+# src/install.rs
+install.not_installed = this copy was not installed for this user by the LiveCraft installer (portable copy, or installed for all users)
+install.no_key = this copy of LiveCraft holds no key to check updates with
+install.windows_only = only possible on Windows
+install.unsigned = this version's checksums are not signed: install it from its page
+install.missing = this version's installer cannot be found
+install.corrupt = the downloaded file does not match SHA256SUMS.txt
+install.cancelled = download cancelled
+install.bad_signature = the signature of this version's checksums was refused
+install.start_failed = the installer could not start: {error}
+install.stopped = installing stopped unexpectedly
 
 # src/layouts.rs
 layouts.side_by_side = Side by side

@@ -36,6 +36,8 @@ pub struct Updates {
     pub checked_by: String,
     /// The version whose notice was put away: it and older ones stay quiet.
     pub dismissed: String,
+    /// The version downloaded and checked, to install at the next start.
+    pub pending: Option<String>,
 }
 
 fn on() -> bool {
@@ -50,6 +52,7 @@ impl Default for Updates {
             found: None,
             checked_by: String::new(),
             dismissed: String::new(),
+            pending: None,
         }
     }
 }
@@ -92,6 +95,73 @@ impl Updates {
     pub fn answered(&mut self, newest: Option<&Release>) {
         self.found = newest.map(|r| r.version.clone());
     }
+
+    /// The version waiting to be installed at start, if it is still newer than
+    /// `current`; one installed since, or a session edited by hand, is not.
+    pub fn pending_for(&self, current: &str) -> Option<String> {
+        let v = parse(self.pending.as_deref()?)?;
+        is_newer(&v, current).then(|| v.to_string())
+    }
+}
+
+/// The installer's name when Authenticode signed it, and when it did not.
+pub fn setup_names(version: &str) -> [String; 2] {
+    ["", "-unsigned"].map(|mark| format!("LiveCraft-{version}-windows-x64{mark}-setup.exe"))
+}
+
+pub const SUMS: &str = "SHA256SUMS.txt";
+/// The Ed25519 signature of `SUMS`.
+pub const SUMS_SIG: &str = "SHA256SUMS.txt.sig";
+
+/// Built from the version, as the release page is: nothing in an answer can
+/// point a download elsewhere.
+pub fn download_url(version: &str, file: &str) -> String {
+    format!("https://github.com/Wiibleyde/LiveCraft/releases/download/v{version}/{file}")
+}
+
+/// The installer of `version` that `SHA256SUMS.txt` lists, and its SHA-256.
+/// Lines are `sha256sum`'s: a hash, two spaces (or a space and `*`), a name.
+pub fn installer_sum(sums: &str, version: &str) -> Option<(String, [u8; 32])> {
+    let listed = |name: &str| {
+        sums.lines().find_map(|line| {
+            let (hash, file) = line.trim_end().split_once(' ')?;
+            let file = file.strip_prefix(' ').or_else(|| file.strip_prefix('*'))?;
+            (file == name).then(|| hex32(hash)).flatten()
+        })
+    };
+    setup_names(version).into_iter().find_map(|name| listed(&name).map(|sum| (name, sum)))
+}
+
+pub fn hex32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (n, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * n..2 * n + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// An agent for GitHub that trusts what the system trusts, so that a company
+/// proxy inspecting traffic with its own authority is trusted as the browser
+/// trusts it. Only https, few redirects, and the program's name as agent.
+pub fn agent(current: &str, whole: Duration) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .max_redirects(2)
+        .timeout_global(Some(whole))
+        .timeout_connect(Some(TIMEOUT))
+        .timeout_recv_response(Some(TIMEOUT))
+        .user_agent(format!("LiveCraft/{current}"))
+        .build()
+        .into()
 }
 
 /// A published version, and its page.
@@ -151,22 +221,7 @@ pub fn newest(answer: &str, current: &str) -> Result<Option<Release>, String> {
 /// The request carries the program's name and version and nothing else of
 /// ours: no cookie, no query about the person. Only https, and few redirects.
 pub fn fetch(current: &str) -> Result<Option<Release>, String> {
-    use ureq::tls::{RootCerts, TlsConfig};
-    // The system's own certificates, so that a company proxy that inspects
-    // traffic with its own authority is trusted as the browser trusts it.
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .https_only(true)
-        .max_redirects(2)
-        .timeout_global(Some(TIMEOUT))
-        .user_agent(format!("LiveCraft/{current}"))
-        .build()
-        .into();
-    let answer = agent
+    let answer = agent(current, TIMEOUT)
         .get(RELEASES)
         .header("Accept", "application/vnd.github+json")
         .call()
@@ -338,6 +393,54 @@ mod tests {
         assert!(some.check);
         let off: Updates = serde_json::from_str(r#"{"check": false}"#).unwrap();
         assert!(!off.check);
+    }
+
+    #[test]
+    fn the_installer_is_found_in_the_checksums() {
+        let a = "ab".repeat(32);
+        let b = "0f".repeat(32);
+        for name in setup_names("0.2.0") {
+            let sums = format!("{a}  LiveCraft-0.2.0-windows-x64-portable.zip\n{b}  {name}\n");
+            assert_eq!(installer_sum(&sums, "0.2.0"), Some((name.clone(), [0x0f; 32])));
+            assert_eq!(installer_sum(&format!("{b} *{name}\r\n"), "0.2.0"), Some((name, [0x0f; 32])));
+            assert_eq!(installer_sum(&sums, "0.3.0"), None, "another version's file");
+        }
+    }
+
+    #[test]
+    fn a_wrong_checksum_line_is_not_read() {
+        let name = "LiveCraft-0.2.0-windows-x64-setup.exe";
+        for line in [
+            format!("{}  {name}", "ab".repeat(31)),
+            format!("{}  {name}", "zz".repeat(32)),
+            format!("{}é  {name}", "ab".repeat(31)),
+            format!("{}  {name}.part", "ab".repeat(32)),
+            format!("{}   {name}", "ab".repeat(32)),
+            format!("{} {name}", "ab".repeat(32)),
+            name.to_string(),
+        ] {
+            assert_eq!(installer_sum(&line, "0.2.0"), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn downloads_come_from_the_release_of_that_version() {
+        assert_eq!(
+            download_url("0.2.0", &setup_names("0.2.0")[0]),
+            "https://github.com/Wiibleyde/LiveCraft/releases/download/v0.2.0/LiveCraft-0.2.0-windows-x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn a_pending_install_only_counts_while_newer() {
+        let mut u = Updates { pending: Some("0.2.0".into()), ..Updates::default() };
+        assert_eq!(u.pending_for("0.1.0").as_deref(), Some("0.2.0"));
+        assert_eq!(u.pending_for("0.2.0"), None, "installed since");
+        assert_eq!(u.pending_for("0.3.0"), None);
+        u.pending = Some("../../evil".into());
+        assert_eq!(u.pending_for("0.1.0"), None, "only a version names a file");
+        let old: Updates = serde_json::from_str(r#"{"dismissed": "0.2.0"}"#).unwrap();
+        assert_eq!(old.pending, None);
     }
 
     /// The real API, by hand: `cargo test real_releases -- --ignored --nocapture`.
