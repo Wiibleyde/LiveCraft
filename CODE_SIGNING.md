@@ -3,10 +3,7 @@
 Windows releases of LiveCraft (`livecraft.exe`, `livecraft-avx2.exe` and the installer) are to be signed
 with Authenticode, so that Windows can tell who published them and that nobody changed them since.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/).
-
-Until that signing is in place, releases are published unsigned and say so: every file name carries
+There is no certificate for that yet. Until there is one, releases are published unsigned and say so: every file name carries
 `-unsigned` and the release notes start with a warning.
 
 Apart from Authenticode, the checksums of each release are signed with a key that LiveCraft knows and that
@@ -30,7 +27,7 @@ OMT are not shipped with LiveCraft. How a release is built and checked is descri
 - Approvers: [Nathan Bonnell (@Wiibleyde)](https://github.com/Wiibleyde), who approves each signing request
   by hand.
 
-Every team member uses multi-factor authentication on GitHub and SignPath.
+Every team member uses multi-factor authentication on GitHub.
 
 ## Privacy policy
 
@@ -52,4 +49,4 @@ latest release.
 ## Reporting a problem
 
 If a file signed for LiveCraft looks wrong, or you think signing is misused, report it privately as
-described in [SECURITY.md](SECURITY.md), and to [support@signpath.io](mailto:support@signpath.io).
+described in [SECURITY.md](SECURITY.md).
