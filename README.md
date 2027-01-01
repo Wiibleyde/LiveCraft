@@ -27,6 +27,8 @@
 
 ![LiveCraft, an open-source live video production desk: preview, program, input cards and audio mixer](docs/images/desk.png)
 
+<sub>The interface of the next version. 0.1.0-alpha.4 has the same functions with an older look.</sub>
+
 LiveCraft is a live video mixer and switcher in the family of software such as vMix and OBS-based
 setups: cut and fade between cameras, files, screens, web pages and network streams, add titles and
 overlays, mix sound, then record and stream the result. It is free, has no account and no
@@ -101,7 +103,8 @@ rectangle, ellipse), and a second mixer as an input.
 and alpha masks from an image or a shape, plus scopes and safe areas.
 
 **Audio.** Master and buses A to G, noise suppression on any of them or on an input, per-input gate,
-compressor, ten-band EQ, delay, solo and headphones, with several output devices. An input plays the two channels chosen
+compressor, ten-band EQ, delay, solo and headphones, with several output devices. Stereo
+meters in dBFS, and faders that show their level in dB. An input plays the two channels chosen
 among up to 16 of its source. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
 or Master, with their own windows and their settings saved in the project. LiveCraft looks for them
 in the standard CLAP folders and in `CLAP_PATH`.
