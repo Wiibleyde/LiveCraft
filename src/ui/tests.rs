@@ -321,6 +321,56 @@ fn audio_strip_buttons_change_only_sound() {
     end(h);
 }
 
+fn double_click_at(h: &mut Harness<'static, App>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for _ in 0..2 {
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_double_click_puts_a_fader_and_a_balance_back() {
+    let mut h = desk(small_project());
+    let tone = |h: &Harness<'static, App>| {
+        let p = project(h);
+        let a = &p.inputs.iter().find(|i| i.name == "Son de test").unwrap().audio;
+        (a.volume, a.balance)
+    };
+    let before = project(&h);
+    slide(&mut h, "Niveau Son de test", 0.5);
+    slide(&mut h, "Balance Son de test", -0.6);
+    assert_eq!(tone(&h), (0.5, -0.6));
+    for (label, wanted) in [("Niveau Son de test", (1.0, -0.6)), ("Balance Son de test", (1.0, 0.0))] {
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Slider, label).rect();
+        double_click_at(&mut h, at.left_bottom() + vec2(3.0, -5.0));
+        assert_eq!(tone(&h), wanted, "{label}");
+    }
+    assert_eq!(project(&h).master_level, before.master_level, "the other faders stay");
+    end(h);
+}
+
+#[test]
+fn master_and_bus_strips_mute_and_send() {
+    let mut p = small_project();
+    p.inputs.iter_mut().find(|i| i.name == "Son de test").unwrap().audio.buses |= 0b10;
+    let mut h = desk(p);
+    click(&mut h, "Couper ou rétablir la sortie générale");
+    assert!(project(&h).master_muted);
+    click(&mut h, "Muet Bus A");
+    click(&mut h, "Envoyer Bus A vers Général");
+    let bus = project(&h).buses[0].clone();
+    assert!(bus.muted && bus.send_to_master);
+    slide(&mut h, "Niveau Bus A", 0.25);
+    assert_eq!(project(&h).buses[0].level, 0.25);
+    assert!(!project(&h).buses[1].muted, "the other buses stay");
+    end(h);
+}
+
 #[test]
 fn headphones_switch_before_and_after_the_master_fader() {
     let mut h = desk(small_project());

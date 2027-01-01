@@ -744,6 +744,12 @@ audio_panel.follow_named = Suivi {name}
 audio_panel.follow_tip = Mixage automatique : suit le direct
 audio_panel.mute_named = Muet {name}
 audio_panel.mute_tip = Couper ou rétablir
+audio_panel.level_named = Niveau {name}
+audio_panel.fader_tip = {db}. Double-clic : 0 dB
+audio_panel.balance_named = Balance {name}
+audio_panel.balance_tip = Balance. Double-clic : centre
+audio_panel.to_master = Vers Général
+audio_panel.send_master_named = Envoyer {name} vers Général
 
 # src/model.rs
 model.kind.bars = Mire

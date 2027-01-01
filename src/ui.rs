@@ -44,12 +44,11 @@ use wgpu::rwh::{
 };
 
 const CARD_W: f32 = 214.0;
-const CARD_H: f32 = 182.0;
+const CARD_H: f32 = 184.0;
 const BASIC_CARD_H: f32 = 146.0;
 const STRIP_W: f32 = 26.0;
 const MID_W: f32 = 124.0;
 const TABS_H: f32 = 24.0;
-const AUDIO_W: f32 = 450.0;
 const SHOT_AFTER_FRAMES: u32 = 120;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -181,7 +180,7 @@ pub struct App {
     thumbs: HashMap<u64, (egui::TextureHandle, u64, f32)>,
     /// A presentation's slide going on air next, as `thumbs`.
     next_slides: HashMap<u64, (egui::TextureHandle, u64, f32)>,
-    peak_holds: HashMap<Meter, PeakHold>,
+    peak_holds: HashMap<Meter, [PeakHold; 2]>,
     editing: Option<u64>,
     edit_tab: usize,
     /// The title whose presets are being picked, and which of them are.
@@ -1053,7 +1052,11 @@ impl eframe::App for App {
             let mut tabs_ui = ui.new_child(egui::UiBuilder::new().id_salt("onglets").max_rect(tabs));
             self.tabs_row(&mut tabs_ui, &project);
             let below = Rect::from_min_max(pos2(full.left(), tabs.bottom() + 3.0), full.max);
-            let split = if show_audio { below.right() - AUDIO_W } else { below.right() + 10.0 };
+            let split = if show_audio {
+                below.right() - audio_panel::width(&project, below.width())
+            } else {
+                below.right() + 10.0
+            };
             let cards = Rect::from_min_max(below.min, pos2(split - 10.0, below.bottom()));
             let mut left = ui.new_child(egui::UiBuilder::new().id_salt("cartes").max_rect(cards));
             self.inputs_panel(&mut left, &project);

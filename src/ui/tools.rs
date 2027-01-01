@@ -34,7 +34,7 @@ impl App {
                                 (t!("tools.kind_show"), ClockType::Show),
                             ] {
                                 let was = c.kind;
-                                ui.selectable_value(&mut c.kind, kind, name);
+                                choice(ui, &mut c.kind, kind, name);
                                 // At minutes a running show clock would look frozen.
                                 if kind == ClockType::Show && was != kind && c.precision == 0 {
                                     c.precision = 1;
@@ -43,9 +43,9 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut c.inverted, t!("tools.inverted"));
-                            ui.selectable_value(&mut c.precision, 0, t!("tools.minutes"));
-                            ui.selectable_value(&mut c.precision, 1, t!("tools.seconds"));
-                            ui.selectable_value(&mut c.precision, 2, t!("tools.tenths"));
+                            choice(ui, &mut c.precision, 0, t!("tools.minutes"));
+                            choice(ui, &mut c.precision, 1, t!("tools.seconds"));
+                            choice(ui, &mut c.precision, 2, t!("tools.tenths"));
                         });
                         match c.kind {
                             ClockType::Clock => {
@@ -326,9 +326,9 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.color_edit_button_srgb(&mut self.tele_color);
-                    ui.selectable_value(&mut self.tele_shape, 0, t!("tools.line"));
-                    ui.selectable_value(&mut self.tele_shape, 1, t!("tools.square"));
-                    ui.selectable_value(&mut self.tele_shape, 2, t!("tools.circle"));
+                    choice(ui, &mut self.tele_shape, 0, t!("tools.line"));
+                    choice(ui, &mut self.tele_shape, 1, t!("tools.square"));
+                    choice(ui, &mut self.tele_shape, 2, t!("tools.circle"));
                     ui.add(egui::Slider::new(&mut self.tele_size, 0.003..=0.04).show_value(false));
                     if ui.button(t!("tools.undo")).clicked() {
                         self.engine.telestrator_clear(id, true);
@@ -396,10 +396,10 @@ impl App {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.scope_mode, 0, t!("tools.rgb"));
-                    ui.selectable_value(&mut self.scope_mode, 1, t!("tools.luma"));
-                    ui.selectable_value(&mut self.scope_mode, 2, t!("tools.parade"));
-                    ui.selectable_value(&mut self.scope_mode, 3, t!("tools.vectorscope"));
+                    choice(ui, &mut self.scope_mode, 0, t!("tools.rgb"));
+                    choice(ui, &mut self.scope_mode, 1, t!("tools.luma"));
+                    choice(ui, &mut self.scope_mode, 2, t!("tools.parade"));
+                    choice(ui, &mut self.scope_mode, 3, t!("tools.vectorscope"));
                 });
                 let (rect, _) = ui.allocate_exact_size(vec2(384.0, 384.0), Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, Color32::BLACK);

@@ -2,29 +2,35 @@
 
 use super::*;
 
+const TAB_H: f32 = 21.0;
+const HEAD_H: f32 = 20.0;
+/// The two rows of buttons under a card's picture.
+const KEYS_H: f32 = 44.0;
+
+fn category_tab(ui: &mut egui::Ui, name: &str, color: Color32, on: bool) -> egui::Response {
+    let color = readable(color);
+    let edge = if on { Stroke::new(2.0, Color32::WHITE) } else { Stroke::new(1.0, lighter(color, 0.35)) };
+    let text = RichText::new(name).size(11.0).color(ink(color));
+    ui.add(egui::Button::new(text).fill(color).stroke(edge).min_size(vec2(28.0, TAB_H)))
+}
+
+fn panel_tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
+    text_key(ui, name, vec2(84.0, TAB_H), on.then_some(GREEN))
+}
+
 impl App {
     pub(super) fn tabs_row(&mut self, ui: &mut egui::Ui, project: &Project) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if !self.basic {
-                let all = RichText::new(t!("inputs.tab_all")).size(11.0).color(Color32::WHITE);
-                let mut b =
-                    egui::Button::new(all).fill(Color32::from_rgb(90, 92, 98)).min_size(vec2(36.0, 19.0));
-                if self.tab.is_none() {
-                    b = b.stroke(Stroke::new(1.5, Color32::WHITE));
-                }
-                if ui.add(b).clicked() {
+                if category_tab(ui, t!("inputs.tab_all"), Color32::from_rgb(90, 92, 98), self.tab.is_none())
+                    .clicked()
+                {
                     self.tab = None;
                 }
                 for (n, c) in project.categories.iter().enumerate().filter(|(_, c)| c.enabled) {
                     let on = self.tab == Some(n);
-                    let text = RichText::new(&c.name).size(11.0).color(Color32::WHITE);
-                    let width = if c.name.is_empty() { 26.0 } else { 0.0 };
-                    let mut b = egui::Button::new(text).fill(rgb(c.color)).min_size(vec2(width, 19.0));
-                    if on {
-                        b = b.stroke(Stroke::new(1.5, Color32::WHITE));
-                    }
-                    let r = ui.add(b);
+                    let r = category_tab(ui, &c.name, rgb(c.color), on);
                     if r.clicked() {
                         self.tab = if on { None } else { Some(n) };
                     }
@@ -47,16 +53,10 @@ impl App {
             ui.add(search.desired_width(110.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.basic {
-                    let label = RichText::new(t!("inputs.audio_mixer")).size(11.0).color(Color32::WHITE);
-                    let fill = if self.audio_open { GREEN } else { BTN };
-                    let b = egui::Button::new(label).fill(fill).min_size(vec2(0.0, 19.0));
-                    if ui.add(b).clicked() {
+                    if panel_tab(ui, t!("inputs.audio_mixer"), self.audio_open).clicked() {
                         self.audio_open = !self.audio_open;
                     }
-                    let label = RichText::new(t!("inputs.replay")).size(11.0).color(Color32::WHITE);
-                    let fill = if self.replay_open { GREEN } else { BTN };
-                    let b = egui::Button::new(label).fill(fill).min_size(vec2(0.0, 19.0));
-                    if ui.add(b).clicked() {
+                    if panel_tab(ui, t!("inputs.replay"), self.replay_open).clicked() {
                         self.replay_open = !self.replay_open;
                     }
                 }
@@ -142,15 +142,18 @@ impl App {
     fn input_strip(&mut self, ui: &mut egui::Ui, n: usize, input: &Input, project: &Project) {
         let h = self.card_height();
         let (rect, resp) = ui.allocate_exact_size(vec2(STRIP_W, h), Sense::click());
-        ui.painter().rect_filled(rect, 1.0, Self::header_color(project, input.id));
+        let color = Self::header_color(project, input.id);
+        let fill = if resp.hovered() { lighter(color, 0.14) } else { color };
+        ui.painter().rect_filled(rect, 2.0, fill);
+        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, lighter(color, 0.35)), egui::StrokeKind::Inside);
         ui.painter().text(
             rect.center_top() + vec2(0.0, 11.0),
             egui::Align2::CENTER_CENTER,
             format!("{}", n + 1),
             egui::FontId::proportional(11.0),
-            Color32::WHITE,
+            ink(color),
         );
-        vertical_text(ui, rect, &input.name);
+        vertical_text(ui, rect, &input.name, ink(color));
         let id = input.id;
         let resp = named(resp, t!("inputs.input_named", name = input.name));
         let resp = resp.on_hover_text(t!("inputs.strip_tip"));
@@ -180,17 +183,28 @@ impl App {
         let rt = self.engine.rt(id);
         let card_h = self.card_height();
         let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, card_h), Sense::click_and_drag());
-        let head = Rect::from_min_size(rect.min, vec2(CARD_W, 19.0));
-        let pic_h = card_h - 19.0 - if self.basic { 0.0 } else { 36.0 };
+        let head = Rect::from_min_size(rect.min, vec2(CARD_W, HEAD_H));
+        let pic_h = card_h - HEAD_H - if self.basic { 0.0 } else { KEYS_H };
         let pic = Rect::from_min_size(pos2(rect.left(), head.bottom()), vec2(CARD_W, pic_h));
         let p = ui.painter();
         let small = egui::FontId::proportional(11.0);
-        p.rect_filled(rect, 1.0, CARD);
-        p.rect_filled(head, 1.0, Self::header_color(project, id));
-        let number = format!("{}", n + 1);
+        let color = Self::header_color(project, id);
+        let text = ink(color);
+        p.rect_filled(rect, 2.0, PANEL);
+        p.rect_filled(head, 2.0, color);
+        let number = Rect::from_min_size(head.min, vec2(HEAD_H, HEAD_H));
+        p.rect_filled(number, 2.0, Color32::from_black_alpha(60));
+        let middle = egui::Align2::CENTER_CENTER;
+        p.text(number.center(), middle, format!("{}", n + 1), small.clone(), text);
         let left = egui::Align2::LEFT_CENTER;
-        p.text(head.left_center() + vec2(5.0, 0.0), left, number, small.clone(), Color32::WHITE);
-        p.text(head.left_center() + vec2(24.0, 0.0), left, &input.name, small, Color32::WHITE);
+        let title = Rect::from_min_max(pos2(number.right(), head.top()), head.max - vec2(HEAD_H, 0.0));
+        p.with_clip_rect(title.intersect(ui.clip_rect())).text(
+            title.left_center() + vec2(6.0, 0.0),
+            left,
+            &input.name,
+            small,
+            text,
+        );
         p.rect_filled(pic, 0.0, Color32::BLACK);
         match tex {
             Some((t, aspect)) => {
@@ -230,6 +244,8 @@ impl App {
             let r = ui.interact(inset, ui.scope_id().with(("suivante", id)), Sense::hover());
             named(r, t!("slides.up_next_named", name = input.name));
         }
+        let edge = if color == BLUE { LINE } else { color };
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         if let Some(msg) = rt.as_ref().and_then(|r| r.status()) {
             let shown: String = msg.chars().take(38).collect();
             let at = pic.left_bottom() + vec2(4.0, -8.0);
@@ -251,15 +267,16 @@ impl App {
         }
         if let (true, Some(rt)) = (input.kind.has_audio(), &rt) {
             let meter =
-                Rect::from_min_max(pic.right_top() + vec2(-6.0, 2.0), pic.right_bottom() - vec2(1.0, 2.0));
-            let mark = self.peak_mark(ui, Meter::Input(id), rt.peak());
-            draw_meter(ui, meter, rt.peak(), mark, input.audio.muted);
+                Rect::from_min_max(pic.right_top() + vec2(-9.0, 2.0), pic.right_bottom() - vec2(1.0, 2.0));
+            let levels = rt.level.get();
+            let marks = self.peak_marks(ui, Meter::Input(id), levels);
+            draw_meter(ui, meter, levels, marks, input.audio.muted);
         }
         if let Some(at) = rt.as_ref().and_then(|rt| crate::lists::times_of(&input.kind, rt)) {
             let text = t!("inputs.list_left", left = clock(at.left), total = clock(at.total));
             let galley = p.layout_no_wrap(text, egui::FontId::proportional(10.0), Color32::WHITE);
             // Bottom right, clear of a status on the left and of the meter.
-            let at = pic.right_bottom() - vec2(10.0, 3.0) - galley.size();
+            let at = pic.right_bottom() - vec2(13.0, 3.0) - galley.size();
             p.rect_filled(
                 Rect::from_min_size(at, galley.size()).expand(2.0),
                 2.0,
@@ -296,15 +313,13 @@ impl App {
         }
         resp.context_menu(|ui| self.input_menu(ui, input));
 
-        let close = Rect::from_center_size(head.right_center() - vec2(10.0, 0.0), vec2(16.0, 16.0));
+        let close = Rect::from_min_size(head.right_top() - vec2(HEAD_H, 0.0), vec2(HEAD_H, HEAD_H));
         let x = ui.interact(close, ui.scope_id().with(("fermer", id)), Sense::click());
-        ui.painter().text(
-            close.center(),
-            egui::Align2::CENTER_CENTER,
-            "×",
-            egui::FontId::proportional(14.0),
-            Color32::WHITE,
-        );
+        let (behind, cross) =
+            if x.hovered() { (RED, Color32::WHITE) } else { (Color32::from_black_alpha(60), text) };
+        ui.painter().rect_filled(close, 2.0, behind);
+        let font = egui::FontId::proportional(14.0);
+        ui.painter().text(close.center(), egui::Align2::CENTER_CENTER, "×", font, cross);
         let x = named(x, t!("inputs.close_named", name = input.name));
         if x.on_hover_text(t!("inputs.close_tip")).clicked() && !self.padlocked(bars::Guarded::CloseInput) {
             self.engine.close_input(id);
@@ -323,29 +338,32 @@ impl App {
     fn card_buttons(&mut self, ui: &mut egui::Ui, rect: Rect, pic: Rect, input: &Input, project: &Project) {
         let id = input.id;
         let rt = self.engine.rt(id);
-        let row1 = Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 1.0), vec2(CARD_W - 4.0, 17.0));
-        let row2 = row1.translate(vec2(0.0, 18.0));
+        let row1 =
+            Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 2.0), vec2(CARD_W - 4.0, KEY.y));
+        let row2 = row1.translate(vec2(0.0, KEY.y + 1.0));
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut top =
             ui.new_child(egui::UiBuilder::new().id_salt((id, "haut")).max_rect(row1).layout(layout));
         top.spacing_mut().item_spacing.x = 1.0;
-        top.spacing_mut().button_padding = vec2(5.0, 0.0);
         let go_tip = match &input.go {
             GoAction::QuickPlay => t!("inputs.go_quick_play").to_string(),
             GoAction::Transition(n) => t!("inputs.go_transition", n = n + 1),
             GoAction::Shortcut { function, .. } => t!("inputs.go_function", function = function),
         };
-        let go = named(tiny(&mut top, "GO", None), format!("GO {}", input.name));
+        let go = named(text_key(&mut top, "GO", vec2(34.0, KEY.y), None), format!("GO {}", input.name));
         if go.on_hover_text(go_tip).clicked() {
             self.run_go(input);
         }
-        let cut = named(tiny(&mut top, t!("inputs.cut"), None), t!("inputs.cut_named", name = input.name));
+        let cut = named(
+            text_key(&mut top, t!("inputs.cut"), vec2(34.0, KEY.y), None),
+            t!("inputs.cut_named", name = input.name),
+        );
         if cut.clicked() {
             self.with(|s| s.cut_to(id));
         }
         if let Kind::Video { looped, .. } = input.kind {
             let on = looped.then_some(GREEN);
-            if icon_button(&mut top, Icon::Loop, on).on_hover_text(t!("inputs.loop")).clicked() {
+            if icon_button(&mut top, Icon::Loop, KEY, on).on_hover_text(t!("inputs.loop")).clicked() {
                 self.call("Loop", &Args::new().input(&(self.input_number(project, id))));
             }
         }
@@ -353,7 +371,7 @@ impl App {
             for (n, cam) in cameras.iter().enumerate().take(6) {
                 let on = (*camera == n).then_some(GREEN);
                 let r = named(
-                    tiny(&mut top, &format!("C{}", n + 1), on),
+                    text_key(&mut top, &format!("C{}", n + 1), vec2(20.0, KEY.y), on),
                     t!("inputs.set_camera_named", n = n + 1, name = input.name),
                 );
                 if r.on_hover_text(crate::sets::camera_label(&cam.name)).clicked() {
@@ -365,10 +383,10 @@ impl App {
             let playing = rt.is_playing();
             let icon = if playing { Icon::Pause } else { Icon::Play };
             let number = self.input_number(project, id);
-            if icon_button(&mut top, icon, None).clicked() {
+            if icon_button(&mut top, icon, KEY, None).clicked() {
                 self.call("PlayPause", &Args::new().input(&number));
             }
-            if icon_button(&mut top, Icon::Restart, None).clicked() {
+            if icon_button(&mut top, Icon::Restart, KEY, None).clicked() {
                 self.call("Restart", &Args::new().input(&number));
             }
         }
@@ -397,7 +415,7 @@ impl App {
             (stepping, &rt)
         {
             let number = self.input_number(project, id);
-            let back = named(icon_button(&mut top, Icon::Step(false), None), previous_name);
+            let back = named(icon_button(&mut top, Icon::Step(false), KEY, None), previous_name);
             if back.on_hover_text(previous_tip).clicked() {
                 self.call(previous, &Args::new().input(&number));
             }
@@ -407,27 +425,27 @@ impl App {
                 n => format!("{}/{n}", rt.item() + 1),
             };
             top.label(RichText::new(at).size(10.5).color(TEXT));
-            let on = named(icon_button(&mut top, Icon::Step(true), None), next_name);
+            let on = named(icon_button(&mut top, Icon::Step(true), KEY, None), next_name);
             if on.on_hover_text(next_tip).clicked() {
                 self.call(next, &Args::new().input(&number));
             }
         }
         let mut bottom =
             ui.new_child(egui::UiBuilder::new().id_salt((id, "bas")).max_rect(row2).layout(layout));
-        bottom.spacing_mut().item_spacing.x = 0.0;
-        bottom.spacing_mut().button_padding = vec2(4.0, 0.0);
+        bottom.spacing_mut().item_spacing.x = 1.0;
         for slot in 0..OVERLAY_CHANNELS {
             let on = (project.overlays[slot] == Some(id)).then_some(GREEN);
-            let r = tiny(&mut bottom, &format!("{}", slot + 1), on);
+            let r = text_key(&mut bottom, &format!("{}", slot + 1), vec2(16.0, KEY.y), on);
             let r = named(r, t!("inputs.overlay_named", n = slot + 1, name = input.name));
             if r.on_hover_text(t!("inputs.overlay_tip", n = slot + 1)).clicked() {
                 self.with(|s| s.toggle_overlay(Instant::now(), slot, id));
             }
         }
-        bottom.add_space(4.0);
         let has_audio = input.kind.has_audio();
         let on = (has_audio && !input.audio.muted).then_some(GREEN);
-        let audio = bottom.add_enabled_ui(has_audio, |ui| tiny(ui, t!("inputs.audio"), on)).inner;
+        let audio = bottom
+            .add_enabled_ui(has_audio, |ui| text_key(ui, t!("inputs.audio"), vec2(48.0, KEY.y), on))
+            .inner;
         let audio = named(audio, t!("inputs.audio_named", name = input.name));
         if audio.clicked() {
             self.with(|s| {
@@ -437,9 +455,13 @@ impl App {
             });
         }
         bottom.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let category =
-                input.category.and_then(|n| project.categories.get(n)).map_or(BTN, |c| rgb(c.color));
-            let g = named(gear(ui, category), t!("inputs.settings_named", name = input.name));
+            let category = input.category.and_then(|n| project.categories.get(n)).map(|c| rgb(c.color));
+            let g = named(gear(ui, KEY, None), t!("inputs.settings_named", name = input.name));
+            if let Some(color) = category {
+                let r = g.rect.shrink(1.0);
+                let under = Rect::from_min_max(pos2(r.left(), r.bottom() - 3.0), r.max);
+                ui.painter().rect_filled(under, 0.0, color);
+            }
             let g = g.on_hover_text(t!("inputs.settings_tip"));
             if g.secondary_clicked() {
                 self.take_snapshot(Some(id));
@@ -661,8 +683,7 @@ impl App {
 
     pub(super) fn add_menu(&mut self, ui: &mut egui::Ui) {
         let button = egui::Button::new(RichText::new(t!("inputs.add_input")).size(12.0).color(TEXT))
-            .fill(BTN)
-            .min_size(vec2(130.0, 22.0));
+            .min_size(vec2(130.0, BAR_H));
         let (cams, mics) = self.devices.lock().unwrap().clone();
         let (opened, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(230.0);

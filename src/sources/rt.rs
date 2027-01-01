@@ -136,7 +136,8 @@ pub struct InputRt {
     pick: AtomicU32,
     /// How many channels its source has, 0 until known.
     channels: AtomicU32,
-    peak: AtomicU32,
+    /// After its fader, muted or not.
+    pub level: crate::audio::Level,
     replay: Mutex<Option<ReplayPlay>>,
     /// A replay clip is asked for, playing or paused, until it ends.
     replay_loaded: AtomicBool,
@@ -248,7 +249,7 @@ impl InputRt {
             audio: audio.map(Arc::new),
             pick: AtomicU32::new(0),
             channels: AtomicU32::new(0),
-            peak: AtomicU32::new(0),
+            level: Default::default(),
             replay: Mutex::new(None),
             replay_loaded: AtomicBool::new(false),
             replay_stop: AtomicBool::new(false),
@@ -370,12 +371,7 @@ impl InputRt {
     }
 
     pub fn peak(&self) -> f32 {
-        f32::from_bits(self.peak.load(Ordering::Relaxed))
-    }
-
-    /// The sound loop's measure of this input's level.
-    pub fn set_peak(&self, peak: f32) {
-        self.peak.store(peak.to_bits(), Ordering::Relaxed);
+        self.level.peak()
     }
 
     pub fn is_playing(&self) -> bool {

@@ -14,13 +14,38 @@ use crate::plugins::{Owner, Rack};
 use crate::sources::Ring;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) const FRAMES: usize = AUDIO_RATE / 50; // 20 ms per block
 const BLOCK: usize = FRAMES * 2;
+
+/// The latest level of a stereo sound, left and right, written by the sound
+/// loop and read by the meters.
+#[derive(Default)]
+pub struct Level(AtomicU64);
+
+impl Level {
+    pub fn set(&self, [l, r]: [f32; 2]) {
+        self.0.store((l.to_bits() as u64) << 32 | r.to_bits() as u64, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> [f32; 2] {
+        let both = self.0.load(Ordering::Relaxed);
+        [f32::from_bits((both >> 32) as u32), f32::from_bits(both as u32)]
+    }
+
+    pub fn peak(&self) -> f32 {
+        let [l, r] = self.get();
+        l.max(r)
+    }
+}
+
+fn levels_of(block: &[f32]) -> [f32; 2] {
+    block.as_chunks::<2>().0.iter().fold([0.0; 2], |[l, r], p| [l.max(p[0].abs()), r.max(p[1].abs())])
+}
 
 /// Name meaning the system's default output.
 /// Saved in projects and compared at runtime: keep this exact value; show it with `device_label`.
@@ -303,7 +328,7 @@ impl Engine {
                     rt.set_pick(strip.cfg.source);
                     let Some(ring) = &rt.audio else { continue };
                     if !rt.is_playing() && !strip.always_on {
-                        rt.set_peak(0.0);
+                        rt.level.set([0.0; 2]);
                         continue;
                     }
                     // Time the loop gave up went by for every input too: a file's
@@ -351,13 +376,14 @@ impl Engine {
                 let mut own_block = (strip.call == Some(ReturnSound::MasterMinusGuest))
                     .then(|| own.entry(strip.id).or_insert_with(|| vec![0f32; BLOCK]));
                 let to_master = if minus { reach_of_master(&strip.cfg, &mix.buses) } else { 0.0 };
-                let mut peak = 0f32;
+                let mut level = [0f32; 2];
                 for (n, pair) in tmp.as_chunks::<2>().0.iter().enumerate() {
                     let g = from + step * n as f32;
                     let (l, r) = (pair[0] * g * pan_l, pair[1] * g * pan_r);
                     // The meter reads the fader even when muted: seeing a live
                     // source is how one knows it is worth unmuting.
-                    peak = peak.max(pair[0].abs() * fader * pan_l).max(pair[1].abs() * fader * pan_r);
+                    level[0] = level[0].max(pair[0].abs() * fader * pan_l);
+                    level[1] = level[1].max(pair[1].abs() * fader * pan_r);
                     for (b, bus) in buses.iter_mut().enumerate() {
                         if strip.cfg.buses & (1 << b) != 0 {
                             let send = strip.cfg.bus_levels[b];
@@ -383,7 +409,7 @@ impl Engine {
                     }
                 }
                 if let Some(rt) = rt {
-                    rt.set_peak(peak);
+                    rt.level.set(level);
                 }
             }
             // Buses first, because some of them feed Master.
@@ -398,15 +424,13 @@ impl Engine {
                         *m += *v;
                     }
                 }
-                let peak = tail[0].iter().fold(0f32, |m, v| m.max(v.abs()));
-                self.bus_peaks[b].store(peak.to_bits(), Ordering::Relaxed);
+                self.bus_levels[b].set(levels_of(&tail[0]));
             }
             denoisers[0].process(&mut buses[0], &mix.noise[0]);
             rack.run(Owner::Bus(0), &mut buses[0]);
             let keep = mix.phones_before_master.then_some(&mut before_master[..]);
             master_fader(&mut buses[0], mix.master, keep);
-            let peak = buses[0].iter().fold(0f32, |m, v| m.max(v.abs()));
-            self.bus_peaks[0].store(peak.to_bits(), Ordering::Relaxed);
+            self.bus_levels[0].set(levels_of(&buses[0]));
 
             let default = default_name.lock().unwrap().clone();
             let phones = phones_source(&mix, &buses[0], &before_master, &solo);
@@ -704,6 +728,14 @@ pub fn interleave(buses: &[Vec<f32>], pick: AudioPick) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_keeps_left_and_right_apart() {
+        let level = Level::default();
+        level.set(levels_of(&[0.1, -0.7, -0.3, 0.2]));
+        assert_eq!(level.get(), [0.3, 0.7]);
+        assert_eq!(level.peak(), 0.7);
+    }
 
     #[test]
     fn a_device_named_twice_counts_once() {
@@ -1154,7 +1186,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
         });
-        let bus = |b: usize| f32::from_bits(engine.bus_peaks[b].load(Ordering::Relaxed));
+        let bus = |b: usize| engine.bus_levels[b].peak();
         // Input, Master, bus A: loud or quiet, for half a second on end.
         let settles = |wanted: [bool; 3]| {
             let mut since = Instant::now();
@@ -1228,7 +1260,7 @@ mod tests {
         let mut master = 0f32;
         let on_master = guest_heard
             && within_10s(|| {
-                master = f32::from_bits(engine.bus_peaks[0].load(Ordering::Relaxed));
+                master = engine.bus_levels[0].peak();
                 take_all(&link.sound, &mut back);
                 master > 0.3
             });

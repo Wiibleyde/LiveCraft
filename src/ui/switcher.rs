@@ -16,8 +16,8 @@ impl App {
         let right = area.right() - half + (half - mon_w) / 2.0;
 
         let name_of = |id: Option<u64>| {
-            id.and_then(|i| project.inputs.iter().find(|x| x.id == i))
-                .map_or(String::new(), |i| i.name.clone())
+            let n = id.and_then(|id| project.inputs.iter().position(|i| i.id == id));
+            n.map_or(String::new(), |n| format!("{}   {}", n + 1, project.inputs[n].name))
         };
         let l = Rect::from_min_size(pos2(left, top), vec2(mon_w, mon_h));
         let r = Rect::from_min_size(pos2(right, top), vec2(mon_w, mon_h));
@@ -64,7 +64,7 @@ impl App {
     fn transition_panel(&mut self, ui: &mut egui::Ui, project: &Project) {
         let width = ui.available_width();
         let clocks = project.show_clocks;
-        let fixed = if clocks { 150.0 } else { 80.0 };
+        let fixed = if clocks { 156.0 } else { 86.0 };
         let btn_h = ((ui.available_height() - fixed) / 7.0 - 5.0).clamp(20.0, 30.0);
         ui.spacing_mut().item_spacing = vec2(3.0, 5.0);
         ui.add_space(2.0);
@@ -110,11 +110,10 @@ impl App {
         let t = project.trans[slot];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
-            if column_button(ui, &t.kind.label(), width - 17.0, h, false).clicked() {
+            if column_button(ui, &t.kind.label(), width - 18.0, h, false).clicked() {
                 self.with(|s| s.auto(Instant::now(), slot));
             }
-            let open = egui::Button::new("").fill(BTN).min_size(vec2(16.0, h));
-            let menu = egui::containers::menu::MenuButton::from_button(open);
+            let menu = egui::containers::menu::MenuButton::from_button(menu_arrow(h));
             let (resp, _) = menu.ui(ui, |ui| {
                 ui.set_min_width(170.0);
                 let mut ms = t.ms;
@@ -146,16 +145,13 @@ impl App {
 
     fn overlay_button(&mut self, ui: &mut egui::Ui, project: &Project, slot: usize) {
         let on = project.overlays[slot].is_some();
-        let fill = if on { GREEN } else { BTN };
-        let label = RichText::new(format!("{}", slot + 1)).size(11.0).color(Color32::WHITE);
-        let b = egui::Button::new(label).fill(fill).min_size(vec2(24.0, 18.0));
         let name = |id: Option<u64>| {
             id.and_then(|id| project.inputs.iter().find(|i| i.id == id)).map(|i| i.name.clone())
         };
         let shown = name(project.overlays[slot])
             .or_else(|| name(project.overlay_last[slot]).map(|n| t!("switcher.overlay_last", name = n)))
             .unwrap_or_else(|| t!("switcher.overlay_takes_preview").to_string());
-        let r = ui.add(b).on_hover_text(shown);
+        let r = text_key(ui, &format!("{}", slot + 1), KEY, on.then_some(GREEN)).on_hover_text(shown);
         let r = named(r, t!("switcher.channel", n = slot + 1));
         if r.clicked() {
             self.with(|s| s.overlay_button(Instant::now(), slot));
@@ -186,6 +182,6 @@ impl App {
                 fg,
             );
         }
-        ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
     }
 }

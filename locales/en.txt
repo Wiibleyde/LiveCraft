@@ -744,6 +744,12 @@ audio_panel.follow_named = Follow {name}
 audio_panel.follow_tip = Auto mix: follows on air
 audio_panel.mute_named = Mute {name}
 audio_panel.mute_tip = Mute or unmute
+audio_panel.level_named = Level {name}
+audio_panel.fader_tip = {db}. Double click: 0 dB
+audio_panel.balance_named = Balance {name}
+audio_panel.balance_tip = Balance. Double click: centre
+audio_panel.to_master = To Master
+audio_panel.send_master_named = Send {name} to Master
 
 # src/model.rs
 model.kind.bars = Colour bars

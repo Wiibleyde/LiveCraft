@@ -44,7 +44,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(100.0);
                         for (n, name) in tab_names().into_iter().enumerate() {
-                            ui.selectable_value(&mut self.edit_tab, n, name);
+                            page_tab(ui, &mut self.edit_tab, n, name);
                         }
                     });
                     ui.separator();
@@ -206,7 +206,7 @@ impl App {
             Kind::ProductionClock { clock } => {
                 ui.horizontal(|ui| {
                     for n in 0..project.clocks.len() {
-                        let r = ui.selectable_value(clock, n, t!("tools.clock_n", n = n + 1));
+                        let r = choice(ui, clock, n, t!("tools.clock_n", n = n + 1));
                         named(r, t!("input_settings.production_clock_n", n = n + 1));
                     }
                 });
@@ -235,14 +235,10 @@ impl App {
                     ui.text_edit_singleline(sub);
                 }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        style,
-                        TitleStyle::LowerThird,
-                        t!("input_settings.style.lower_third"),
-                    );
-                    ui.selectable_value(style, TitleStyle::Centered, t!("input_settings.style.centred"));
-                    ui.selectable_value(style, TitleStyle::Ticker, t!("input_settings.style.ticker"));
-                    ui.selectable_value(style, TitleStyle::Countdown, t!("input_settings.style.countdown"));
+                    choice(ui, style, TitleStyle::LowerThird, t!("input_settings.style.lower_third"));
+                    choice(ui, style, TitleStyle::Centered, t!("input_settings.style.centred"));
+                    choice(ui, style, TitleStyle::Ticker, t!("input_settings.style.ticker"));
+                    choice(ui, style, TitleStyle::Countdown, t!("input_settings.style.countdown"));
                 });
                 ui.horizontal(|ui| {
                     ui.label(t!("input_settings.text"));
@@ -450,7 +446,7 @@ impl App {
                     });
                     ui.horizontal_wrapped(|ui| {
                         for (n, start) in chapters.iter().enumerate() {
-                            let r = ui.selectable_label(n == at, format!("{} · {}", n + 1, clock(*start)));
+                            let r = toggle(ui, n == at, format!("{} · {}", n + 1, clock(*start)));
                             if named(r, t!("input_settings.dvd_chapter_n", n = n + 1)).clicked() {
                                 self.select_item(&key, n as u64);
                             }
@@ -684,7 +680,8 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let on_air = rt.item();
             for n in 0..count {
-                let label = egui::Button::selectable(chosen == Some(n), format!("{}", n + 1));
+                let label = egui::Button::selectable(chosen == Some(n), format!("{}", n + 1))
+                    .frame_when_inactive(true);
                 let r = ui.add_enabled(n != on_air, label);
                 if named(r, t!("slides.choose_next_n", n = n + 1)).clicked() {
                     rt.choose_next((chosen != Some(n)).then_some(n));
@@ -723,11 +720,11 @@ impl App {
     fn tab_key(&mut self, ui: &mut egui::Ui, input: &mut Input, project: &Project) {
         let k = &mut input.key;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut k.mode, KeyMode::Off, t!("input_settings.key.none"));
-            ui.selectable_value(&mut k.mode, KeyMode::Colour, t!("input_settings.colour"));
-            ui.selectable_value(&mut k.mode, KeyMode::Chroma, t!("input_settings.key.chroma"));
-            ui.selectable_value(&mut k.mode, KeyMode::Luma, t!("input_settings.key.luma"));
-            ui.selectable_value(&mut k.mode, KeyMode::Fill, t!("input_settings.key.fill"));
+            choice(ui, &mut k.mode, KeyMode::Off, t!("input_settings.key.none"));
+            choice(ui, &mut k.mode, KeyMode::Colour, t!("input_settings.colour"));
+            choice(ui, &mut k.mode, KeyMode::Chroma, t!("input_settings.key.chroma"));
+            choice(ui, &mut k.mode, KeyMode::Luma, t!("input_settings.key.luma"));
+            choice(ui, &mut k.mode, KeyMode::Fill, t!("input_settings.key.fill"));
         });
         match k.mode {
             KeyMode::Off => {}
@@ -742,10 +739,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(t!("input_settings.key.colour_to_remove"));
                         ui.color_edit_button_srgb(&mut k.color);
-                        if ui
-                            .selectable_label(self.picking_colour, t!("input_settings.key.eyedropper"))
-                            .clicked()
-                        {
+                        if toggle(ui, self.picking_colour, t!("input_settings.key.eyedropper")).clicked() {
                             self.picking_colour = !self.picking_colour;
                         }
                     });
@@ -814,7 +808,7 @@ impl App {
         for (n, l) in input.layers.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut l.visible, "");
-                ui.selectable_value(&mut self.selected_layer, n, format!("{}", n + 1));
+                choice(ui, &mut self.selected_layer, n, format!("{}", n + 1));
                 let shown = names.get(n).cloned().unwrap_or_default();
                 egui::ComboBox::from_id_salt(("couche", n)).selected_text(shown).show_ui(ui, |ui| {
                     for i in &choices {
@@ -968,9 +962,9 @@ fn format_editor(ui: &mut egui::Ui, salt: &str, label: &str, format: &mut CellFo
         }
         CellFormat::Text { case, trim, max } => {
             ui.horizontal(|ui| {
-                ui.selectable_value(case, TextCase::AsIs, t!("input_settings.format.case_as_is"));
-                ui.selectable_value(case, TextCase::Upper, t!("input_settings.format.upper"));
-                ui.selectable_value(case, TextCase::Lower, t!("input_settings.format.lower"));
+                choice(ui, case, TextCase::AsIs, t!("input_settings.format.case_as_is"));
+                choice(ui, case, TextCase::Upper, t!("input_settings.format.upper"));
+                choice(ui, case, TextCase::Lower, t!("input_settings.format.lower"));
                 ui.checkbox(trim, t!("input_settings.format.trim"));
                 ui.add(egui::DragValue::new(max).prefix(format!("{} ", t!("input_settings.format.max"))));
             });
@@ -1142,7 +1136,7 @@ fn tab_correction(ui: &mut egui::Ui, input: &mut Input) {
             ui.add(egui::Slider::new(&mut values[n], range.clone()).text(col));
         }
     }
-    ui.add(egui::Slider::new(&mut c.hue, -180.0..=180.0).text(t!("input_settings.hue")));
+    ui.add(egui::Slider::new(&mut c.hue, -180.0..=180.0).trailing_fill(false).text(t!("input_settings.hue")));
     ui.add(egui::Slider::new(&mut c.saturation, 0.0..=2.0).text(t!("input_settings.saturation")));
     if ui.button(t!("input_settings.reset")).clicked() {
         let d = Colour::default();
@@ -1215,8 +1209,14 @@ fn tab_effects(ui: &mut egui::Ui, input: &mut Input, aspect: f32) {
 fn tab_position(ui: &mut egui::Ui, input: &mut Input) {
     let p = &mut input.position;
     ui.add(egui::Slider::new(&mut p.zoom, 0.05..=5.0).text(t!("input_settings.zoom")));
-    ui.add(egui::Slider::new(&mut p.pan_x, -2.0..=2.0).text(t!("input_settings.horizontal")));
-    ui.add(egui::Slider::new(&mut p.pan_y, -2.0..=2.0).text(t!("input_settings.vertical")));
+    ui.add(
+        egui::Slider::new(&mut p.pan_x, -2.0..=2.0)
+            .trailing_fill(false)
+            .text(t!("input_settings.horizontal")),
+    );
+    ui.add(
+        egui::Slider::new(&mut p.pan_y, -2.0..=2.0).trailing_fill(false).text(t!("input_settings.vertical")),
+    );
     ui.add(
         egui::Slider::new(&mut p.rotate, -std::f32::consts::PI..=std::f32::consts::PI)
             .text(t!("input_settings.rotation")),
@@ -1331,17 +1331,25 @@ fn tab_audio(ui: &mut egui::Ui, input: &mut Input, channels: Option<usize>) {
     }
     let has_channels = input.kind.has_channels();
     let a = &mut input.audio;
-    ui.add(egui::Slider::new(&mut a.gain_db, -20.0..=30.0).text(t!("input_settings.audio.gain_db")));
-    ui.add(egui::Slider::new(&mut a.balance, -1.0..=1.0).text(t!("input_settings.audio.balance")));
+    ui.add(
+        egui::Slider::new(&mut a.gain_db, -20.0..=30.0)
+            .trailing_fill(false)
+            .text(t!("input_settings.audio.gain_db")),
+    );
+    ui.add(
+        egui::Slider::new(&mut a.balance, -1.0..=1.0)
+            .trailing_fill(false)
+            .text(t!("input_settings.audio.balance")),
+    );
     ui.add(egui::Slider::new(&mut a.delay_ms, 0.0..=1000.0).text(t!("input_settings.audio.delay_ms")));
     ui.add(egui::Slider::new(&mut a.headphones, 0.0..=1.0).text(t!("input_settings.audio.headphones")));
     if has_channels {
         channel_picker(ui, &mut a.source, channels);
     }
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut a.channel, 0, t!("input_settings.audio.stereo"));
-        ui.selectable_value(&mut a.channel, 1, t!("input_settings.audio.left_only"));
-        ui.selectable_value(&mut a.channel, 2, t!("input_settings.audio.right_only"));
+        choice(ui, &mut a.channel, 0, t!("input_settings.audio.stereo"));
+        choice(ui, &mut a.channel, 1, t!("input_settings.audio.left_only"));
+        choice(ui, &mut a.channel, 2, t!("input_settings.audio.right_only"));
     });
     ui.horizontal(|ui| {
         ui.checkbox(&mut a.visible, t!("input_settings.audio.visible_in_mixer"));

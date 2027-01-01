@@ -259,7 +259,7 @@ impl Designer {
         let coloured = shared(ui, label, list, picked, colour, |ui, c, _| {
             ui.label(label);
             ui.color_edit_button_srgb(c);
-            if ui.selectable_label(*dropper, t!("input_settings.key.eyedropper")).clicked() {
+            if toggle(ui, *dropper, t!("input_settings.key.eyedropper")).clicked() {
                 *dropper = !*dropper;
             }
             false
@@ -289,9 +289,9 @@ impl Designer {
         let label = t!("tools.designer_mask");
         shared(ui, label, list, picked, mask, |ui, m, _| {
             ui.label(label);
-            ui.selectable_value(m, TitleMask::Off, t!("tools.designer_mask_off"));
-            ui.selectable_value(m, TitleMask::Inside, t!("tools.designer_mask_on"));
-            ui.selectable_value(m, TitleMask::Outside, t!("tools.inverted"));
+            choice(ui, m, TitleMask::Off, t!("tools.designer_mask_off"));
+            choice(ui, m, TitleMask::Inside, t!("tools.designer_mask_on"));
+            choice(ui, m, TitleMask::Outside, t!("tools.inverted"));
             use_as = *m;
             false
         });
@@ -307,8 +307,8 @@ impl Designer {
 impl Pictures<'_> {
     fn pick(&self, ui: &mut egui::Ui, on_output: &mut bool) -> Option<[u8; 3]> {
         ui.horizontal(|ui| {
-            ui.selectable_value(on_output, false, t!("input_settings.preview"));
-            ui.selectable_value(on_output, true, t!("input_settings.output"));
+            choice(ui, on_output, false, t!("input_settings.preview"));
+            choice(ui, on_output, true, t!("input_settings.output"));
         });
         let Some(tex) = (if *on_output { self.output } else { self.preview }) else {
             ui.label(RichText::new(t!("tools.designer_no_picture")).color(DIM));
