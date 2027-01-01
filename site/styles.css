@@ -644,6 +644,10 @@ code {
   box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.9);
 }
 
+.shot-wide {
+  grid-column: 1 / -1;
+}
+
 /* Tall windows, kept to the height of a screen. */
 .shot-stage .tall {
   width: auto;
