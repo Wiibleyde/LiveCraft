@@ -27,8 +27,6 @@
 
 ![LiveCraft, an open-source live video production desk: preview, program, input cards and audio mixer](docs/images/desk.png)
 
-<sub>The interface of the next version. 0.1.0-alpha.4 has the same functions with an older look.</sub>
-
 LiveCraft is a live video mixer and switcher in the family of software such as vMix and OBS-based
 setups: cut and fade between cameras, files, screens, web pages and network streams, add titles and
 overlays, mix sound, then record and stream the result. It is free, has no account and no
