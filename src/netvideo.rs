@@ -1,18 +1,21 @@
-//! NDI and OMT: pictures and sound over the local network, in and out (the
-//! program sent out is `net_out.rs`). Both runtimes are loaded the first time
+//! NDI and OMT: pictures and sound over the local network, in and out (what is
+//! sent out is `net_out.rs`). Both runtimes are loaded the first time
 //! someone uses them, so LiveCraft starts and works without them, and says
 //! what is missing when one is asked for.
 
+use crate::channels::Picker;
 use crate::clock::AUDIO_RATE;
 use crate::frame::{Frame, ROWS};
+use crate::model::ChannelPick;
 use crate::sources::{InputRt, Ring};
 use crate::{ndi, omt};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Net {
     Ndi,
     Omt,
@@ -50,7 +53,7 @@ impl Net {
         }
     }
 
-    fn receiver(self, source: &str) -> Result<Box<dyn Receiver>, String> {
+    pub(crate) fn receiver(self, source: &str) -> Result<Box<dyn Receiver>, String> {
         Ok(match self {
             Net::Ndi => Box::new(ndi::Receiver::new(source)?),
             Net::Omt => Box::new(omt::Receiver::new(source)?),
@@ -175,8 +178,9 @@ pub fn run_input(rt: &Arc<InputRt>, net: Net, source: &str, w: usize, h: usize) 
                     spare = rt.publish(out);
                 }
                 Got::Sound(s) => {
+                    rt.set_channels(s.channels);
                     if let Some(ring) = &rt.audio {
-                        hear(&s, &mut resampler, &mut stereo, ring);
+                        hear(&s, rt.pick(), &mut resampler, &mut stereo, ring);
                     }
                 }
             }
@@ -200,8 +204,14 @@ pub fn run_input(rt: &Arc<InputRt>, net: Net, source: &str, w: usize, h: usize) 
 /// cutting back sound that came late or piled up, oldest first, at once when
 /// a burst lands. Dropping the newest sound here instead would leave a sender
 /// that runs a little fast behind its picture for good.
-pub(crate) fn hear(s: &Sound, rs: &mut Resampler, stereo: &mut Vec<f32>, ring: &Ring) {
-    to_stereo(s, rs, stereo);
+pub(crate) fn hear(
+    s: &Sound,
+    pick: Option<ChannelPick>,
+    rs: &mut Resampler,
+    stereo: &mut Vec<f32>,
+    ring: &Ring,
+) {
+    to_stereo(s, pick, rs, stereo);
     ring.push(stereo);
 }
 
@@ -260,34 +270,39 @@ pub(crate) fn to_planar(stereo: &[f32], out: &mut Vec<f32>) {
     out.extend(stereo.iter().skip(1).step_by(2));
 }
 
-/// Carries a rate change across blocks, so their joins make no click.
+/// Carries the channels picked and a rate change across blocks, so their
+/// joins make no click.
 #[derive(Default)]
 pub(crate) struct Resampler {
+    picker: Picker,
+    /// The two sides picked, at the sender's rate.
+    picked: Vec<f32>,
     /// Where the next output sample falls in the next block; -1 is the last
     /// sample of the previous block.
     pos: f64,
     last: [f32; 2],
 }
 
-/// Interleaved stereo at the mixer's rate; mono goes to both sides, channels
-/// past the second are left out.
-pub(crate) fn to_stereo(s: &Sound, rs: &mut Resampler, out: &mut Vec<f32>) {
+/// Interleaved stereo at the mixer's rate, of the two channels picked. With
+/// none picked, mono goes to both sides and channels past the second are left
+/// out.
+pub(crate) fn to_stereo(s: &Sound, pick: Option<ChannelPick>, rs: &mut Resampler, out: &mut Vec<f32>) {
     out.clear();
     let n = s.samples;
     if n == 0 {
         return;
     }
-    let left = &s.data[..n];
-    let right = if s.channels > 1 { &s.data[s.plane..s.plane + n] } else { left };
+    let at = |i: usize, c: usize| s.data[c * s.plane + i];
     if s.rate as usize == AUDIO_RATE {
-        out.extend(left.iter().zip(right).flat_map(|(l, r)| [*l, *r]));
-        *rs = Resampler { pos: 0.0, last: [left[n - 1], right[n - 1]] };
+        rs.picker.read(pick, s.channels, n, at, out);
+        (rs.pos, rs.last) = (0.0, [out[2 * n - 2], out[2 * n - 1]]);
         return;
     }
+    rs.picked.clear();
+    rs.picker.read(pick, s.channels, n, at, &mut rs.picked);
     let step = s.rate as f64 / AUDIO_RATE as f64;
-    let planes = [left, right];
-    let last = rs.last;
-    let at = |i: isize, c: usize| if i < 0 { last[c] } else { planes[c][i as usize] };
+    let (last, picked) = (rs.last, &rs.picked);
+    let at = |i: isize, c: usize| if i < 0 { last[c] } else { picked[i as usize * 2 + c] };
     let mut pos = rs.pos;
     while pos < (n - 1) as f64 {
         let i = pos.floor();
@@ -298,7 +313,7 @@ pub(crate) fn to_stereo(s: &Sound, rs: &mut Resampler, out: &mut Vec<f32>) {
         }
         pos += step;
     }
-    *rs = Resampler { pos: pos - n as f64, last: [left[n - 1], right[n - 1]] };
+    (rs.pos, rs.last) = (pos - n as f64, [picked[2 * n - 2], picked[2 * n - 1]]);
 }
 
 #[cfg(test)]
@@ -365,8 +380,53 @@ mod tests {
         let plane = [0.1f32, 0.2, 0.3];
         let mut out = Vec::new();
         let s = Sound { data: &plane, channels: 1, samples: 3, plane: 3, rate: 48_000 };
-        to_stereo(&s, &mut Resampler::default(), &mut out);
+        to_stereo(&s, None, &mut Resampler::default(), &mut out);
         assert_eq!(out, [0.1, 0.1, 0.2, 0.2, 0.3, 0.3]);
+    }
+
+    /// Eight channels as an NDI or OMT sender gives them, at our rate and at
+    /// another, in planes with room between them: only the two picked are
+    /// heard, from the first block after they are, and with no click.
+    #[test]
+    fn only_the_picked_channels_of_a_sender_are_heard() {
+        for (rate, frames) in [(48_000u32, 1600), (96_000, 3200), (44_100, 1470)] {
+            let mut rs = Resampler::default();
+            let (mut all, mut out) = (Vec::new(), Vec::new());
+            for block in 0..90 {
+                let plane = frames + 32;
+                let mut data = vec![9f32; plane * 8];
+                for (n, v) in data.iter_mut().enumerate().filter(|(n, _)| n % plane < frames) {
+                    let t = (block * frames + n % plane) as f64 / rate as f64;
+                    let hz = crate::channeltest::pitch(n / plane) as f64;
+                    *v = (t * hz * std::f64::consts::TAU).sin() as f32 * 0.2;
+                }
+                let s = Sound { data: &data, channels: 8, samples: frames, plane, rate };
+                // Not at a tenth of a second, where every tone is at zero.
+                let pick = (block >= 47).then_some(ChannelPick { left: 5, right: 6 });
+                to_stereo(&s, pick, &mut rs, &mut out);
+                all.extend_from_slice(&out);
+            }
+            let heard = |stereo: &[f32]| {
+                [0, 1].map(|c| {
+                    let side: Vec<f32> = stereo.iter().skip(c).step_by(2).copied().collect();
+                    crate::channeltest::heard(&side)
+                })
+            };
+            assert_eq!(heard(&all[..2 * 48_000]), [vec![1], vec![2]], "{rate}: nothing chosen");
+            assert_eq!(heard(&all[2 * 80_000..]), [vec![5], vec![6]], "{rate}: 5 and 6");
+            let most = 0.2 * std::f32::consts::TAU * crate::channeltest::pitch(5) / 48_000.0;
+            let step = crate::channels::tests::steepest(&all);
+            assert!(step < most * 1.1, "{rate}: a step of {step} for {most}");
+        }
+    }
+
+    #[test]
+    fn a_channel_the_sender_does_not_have_is_silence() {
+        let data = [0.1f32, 0.2, 0.3, 0.4];
+        let s = Sound { data: &data, channels: 2, samples: 2, plane: 2, rate: 48_000 };
+        let mut out = Vec::new();
+        to_stereo(&s, Some(ChannelPick { left: 5, right: 2 }), &mut Resampler::default(), &mut out);
+        assert_eq!(out, [0.0, 0.3, 0.0, 0.4]);
     }
 
     #[test]
@@ -379,7 +439,7 @@ mod tests {
             let planes: Vec<f32> =
                 (0..2).flat_map(|_| (0..441).map(move |i| (block * 441 + i) as f32 / 44_100.0)).collect();
             let s = Sound { data: &planes, channels: 2, samples: 441, plane: 441, rate: 44_100 };
-            to_stereo(&s, &mut rs, &mut out);
+            to_stereo(&s, None, &mut rs, &mut out);
             all.extend_from_slice(&out);
         }
         let left: Vec<f32> = all.iter().step_by(2).copied().collect();

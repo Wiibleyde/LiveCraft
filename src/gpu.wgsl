@@ -13,6 +13,7 @@ struct Params {
     // Corner radius, mix weight 0..256, exact copy flag, dim factor 0..256.
     misc: vec4<f32>,
     // Turn: sin, cos, zoom, mirror. Cube: sin, cos, zoom.
+    // Shape: what the border fills, laid out as `shape` and `edge`.
     turn: vec4<f32>,
     // Turn: centre x, y, pan x, pan y.
     centre: vec4<f32>,
@@ -31,6 +32,11 @@ struct Params {
     // Process: colour on, key mode, dominant channel, fill present.
     // Lut: strength 0..256.
     flags: vec4<u32>,
+    // Shape mask: centre x, y, half width, half height.
+    shape: vec4<f32>,
+    // Shape mask: corner radius, pixels the edge fades over, then 1 for a
+    // rectangle, 2 for an ellipse, 0 for no mask, and 1 when inverted.
+    edge: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -59,6 +65,35 @@ fn outside_round(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
     let dx = max(r - x, x - (w - r));
     let dy = max(r - y, y - (h - r));
     return dx > 0.0 && dy > 0.0 && dx * dx + dy * dy > r * r;
+}
+
+// `Mask::cover` of `shape.rs`: how much a shape keeps here, 0 to 1.
+fn cover(shape: vec4<f32>, edge: vec4<f32>, pos: vec2<f32>) -> f32 {
+    var inside = 0.0;
+    let half = shape.zw;
+    let radius = edge.x;
+    if (half.x > 0.0 && half.y > 0.0) {
+        let p = abs(pos - shape.xy);
+        var d = -min(half.x, half.y);
+        if (edge.z > 1.5) {
+            let u = p / half;
+            let k = sqrt(u.x * u.x + u.y * u.y);
+            let g = u / half;
+            let slope = sqrt(g.x * g.x + g.y * g.y);
+            if (slope > 0.0) {
+                d = k * (k - 1.0) / slope;
+            }
+        } else {
+            let q = p - half + radius;
+            let o = max(q, vec2<f32>(0.0));
+            d = sqrt(o.x * o.x + o.y * o.y) + min(max(q.x, q.y), 0.0) - radius;
+        }
+        inside = clamp((0.5 - d) / edge.y, 0.0, 1.0);
+    }
+    if (edge.w > 0.5) {
+        return 1.0 - inside;
+    }
+    return inside;
 }
 
 fn scaled(p: vec4<u32>, k: f32) -> vec4<u32> {
@@ -95,7 +130,13 @@ fn fs_blit(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let up = p00 * (256u - wx) + p10 * wx;
     let down = p01 * (256u - wx) + p11 * wx;
     var v = (up * (256u - wy) + down * wy) >> vec4<u32>(16u);
-    let op = u32(P.colour.w);
+    var op = u32(P.colour.w);
+    if (P.edge.z > 0.5) {
+        op = u32(cover(P.shape, P.edge, pos.xy) * P.colour.w + 0.5);
+        if (op == 0u) {
+            discard;
+        }
+    }
     if (op != 255u) {
         v = v * op / 255u;
     }
@@ -107,7 +148,10 @@ fn fs_fill(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (P.misc.x > 0.0 && outside_round(pos.x - P.rect.x, pos.y - P.rect.y, P.rect.z, P.rect.w, P.misc.x)) {
         discard;
     }
-    let op = P.colour.w / 255.0;
+    var op = P.colour.w / 255.0;
+    if (P.edge.z > 0.5) {
+        op = op * cover(P.shape, P.edge, pos.xy);
+    }
     return vec4<f32>(P.colour.rgb / 255.0 * op, op);
 }
 
@@ -368,6 +412,19 @@ fn fs_mask(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let y = i32(pos.y);
     let m = texel(c, x, y).r;
     return put(scaled(texel(a, x, y), f32(m) / 255.0));
+}
+
+// `cut_to_shape` of `fx.rs`. The border's colour in P.colour, 1 in w if any.
+@fragment
+fn fs_shape(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let kept = u32(cover(P.shape, P.edge, pos.xy) * 255.0 + 0.5);
+    var v = texel(a, i32(pos.x), i32(pos.y)) * kept / 255u;
+    if (P.colour.w > 0.5 && v.a < 255u) {
+        let under = u32(cover(P.turn, P.centre, pos.xy) * 255.0 + 0.5);
+        let colour = vec4<u32>(vec3<u32>(P.colour.rgb), 255u);
+        v = v + colour * under / 255u * (255u - v.a) / 255u;
+    }
+    return put(v);
 }
 
 // NV12 for the encoders, as `nv12.rs` does it, sum for sum. Each pixel written

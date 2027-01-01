@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dsp::EQ_BANDS;
+use crate::layouts::{BUILTINS, Group};
 use crate::plugins::Owner;
 
 fn tab_names() -> [&'static str; 10] {
@@ -55,12 +56,16 @@ impl App {
                                 1 => tab_colour(ui, &mut input),
                                 2 => self.tab_key(ui, &mut input, project),
                                 3 => tab_correction(ui, &mut input),
-                                4 => tab_effects(ui, &mut input),
+                                4 => {
+                                    let aspect = project.out_w as f32 / project.out_h.max(1) as f32;
+                                    tab_effects(ui, &mut input, aspect);
+                                }
                                 5 => tab_position(ui, &mut input),
                                 6 => self.tab_layers(ui, &mut input, project),
                                 7 => tab_triggers(ui, &mut input),
                                 8 => {
-                                    tab_audio(ui, &mut input);
+                                    let channels = self.engine.rt(id).and_then(|rt| rt.channels());
+                                    tab_audio(ui, &mut input, channels);
                                     if input.kind.has_audio() {
                                         ui.separator();
                                         self.plugin_chain(ui, Owner::Input(id), &before.audio.plugins);
@@ -197,6 +202,18 @@ impl App {
                     ui.label(t!("input_settings.colour"));
                     ui.color_edit_button_srgb(color);
                 });
+            }
+            Kind::ProductionClock { clock } => {
+                ui.horizontal(|ui| {
+                    for n in 0..project.clocks.len() {
+                        let r = ui.selectable_value(clock, n, t!("tools.clock_n", n = n + 1));
+                        named(r, t!("input_settings.production_clock_n", n = n + 1));
+                    }
+                });
+                if ui.button(t!("input_settings.production_clock_open")).clicked() {
+                    self.clocks_open = true;
+                }
+                ui.label(RichText::new(t!("input_settings.production_clock_tip")).small().color(DIM));
             }
             Kind::Title {
                 text,
@@ -528,6 +545,7 @@ impl App {
                             ui.label(t!("slides.position", at = at, count = count));
                         }
                     });
+                    self.next_slide_editor(ui, id, rt, &number);
                     // The card has room for the start of it only.
                     if let Some(msg) = rt.status() {
                         ui.label(RichText::new(msg).color(ORANGE));
@@ -634,6 +652,52 @@ impl App {
         }
     }
 
+    /// The slide on air beside the one going next, which any other slide can
+    /// be chosen as before it is sent.
+    fn next_slide_editor(&mut self, ui: &mut egui::Ui, id: u64, rt: &crate::sources::InputRt, number: &str) {
+        let ctx = ui.ctx().clone();
+        let on_air = self.thumb(&ctx, id);
+        let next = self.next_slide(&ctx, id);
+        let size = vec2(200.0, 112.5);
+        ui.horizontal(|ui| {
+            for (picture, caption, name) in [
+                (on_air, t!("slides.on_air"), t!("slides.on_air_picture")),
+                (next, t!("slides.up_next"), t!("slides.up_next_picture")),
+            ] {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(caption).small().color(DIM));
+                    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                    if let Some((t, aspect)) = picture {
+                        ui.painter().image(t, fit(rect, aspect), full_uv(), Color32::WHITE);
+                    }
+                    named(r, name);
+                });
+            }
+        });
+        let count = rt.items();
+        if count == 0 {
+            return;
+        }
+        ui.label(t!("slides.choose_next"));
+        let chosen = rt.chosen_next();
+        ui.horizontal_wrapped(|ui| {
+            let on_air = rt.item();
+            for n in 0..count {
+                let label = egui::Button::selectable(chosen == Some(n), format!("{}", n + 1));
+                let r = ui.add_enabled(n != on_air, label);
+                if named(r, t!("slides.choose_next_n", n = n + 1)).clicked() {
+                    rt.choose_next((chosen != Some(n)).then_some(n));
+                }
+            }
+        });
+        let ready = rt.next_item().is_some();
+        let send = ui.add_enabled(ready, egui::Button::new(t!("slides.send_next")));
+        if send.clicked() {
+            self.call("NextPicture", &Args::new().input(number));
+        }
+    }
+
     /// A source picked from those seen on the network, or typed in full for
     /// one that is not on yet.
     fn net_source_editor(&mut self, ui: &mut egui::Ui, net: Net, source: &mut String) {
@@ -716,18 +780,10 @@ impl App {
         {
             ui.label(RichText::new(t!("input_settings.key.pick_hint")).small().color(DIM));
             let size = vec2(320.0, 320.0 / aspect);
-            let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-            ui.painter().image(tex, rect, full_uv(), Color32::WHITE);
-            if let (true, Some(pos)) = (r.clicked(), r.interact_pointer_pos()) {
-                let u = (pos.x - rect.left()) / rect.width();
-                let v = (pos.y - rect.top()) / rect.height();
-                if let Some(f) = self.engine.rt(input.id).and_then(|rt| rt.latest()) {
-                    let x = ((u * f.w as f32) as usize).min(f.w - 1);
-                    let y = ((v * f.h as f32) as usize).min(f.h - 1);
-                    let i = (y * f.w + x) * 4;
-                    input.key.color = [f.data[i], f.data[i + 1], f.data[i + 2]];
-                    self.picking_colour = false;
-                }
+            let picture = || self.engine.rt(input.id).and_then(|rt| rt.latest());
+            if let Some(c) = pick_colour(ui, tex, size, picture) {
+                input.key.color = c;
+                self.picking_colour = false;
             }
         }
     }
@@ -796,13 +852,24 @@ impl App {
             }
             for t in &project.layer_templates {
                 if ui.button(&t.name).clicked() {
-                    // A template brings the layout, not the pictures in it.
-                    for (l, m) in input.layers.iter_mut().zip(&t.layers) {
-                        l.placement = m.placement;
-                        l.crop = m.crop;
-                        l.border = m.border;
-                    }
+                    take_places(&mut input.layers, &t.layers);
                 }
+            }
+        });
+        ui.horizontal(|ui| {
+            let groups = [
+                (Group::Widescreen, t!("input_settings.layers.widescreen")),
+                (Group::Vertical, t!("input_settings.layers.vertical")),
+            ];
+            for (group, label) in groups {
+                ui.menu_button(label, |ui| {
+                    for b in BUILTINS.iter().filter(|b| b.group == group) {
+                        if ui.button(b.label()).clicked() {
+                            take_places(&mut input.layers, &b.layers());
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
         if let Some(l) = input.layers.get_mut(self.selected_layer) {
@@ -811,11 +878,20 @@ impl App {
                 RichText::new(t!("input_settings.layers.layer_n", n = self.selected_layer + 1)).strong(),
             );
             placement_editor(ui, &mut l.placement);
-            for (n, name) in crop_names().into_iter().enumerate() {
-                ui.add(egui::Slider::new(&mut l.crop[n], 0.0..=0.9).text(name));
-            }
-            border_editor(ui, &mut l.border);
+            crop_editor(ui, &mut l.crop);
+            shape_editor(ui, &mut l.shape, t!("widgets.none"), cropped_aspect(aspect, l.crop));
+            border_editor(ui, &mut l.border, !l.shape.is_on());
         }
+    }
+}
+
+/// A template brings the layout, not the pictures in it.
+fn take_places(layers: &mut [Layer], places: &[Layer]) {
+    for (l, m) in layers.iter_mut().zip(places) {
+        l.placement = m.placement;
+        l.crop = m.crop;
+        l.border = m.border;
+        l.shape = m.shape;
     }
 }
 
@@ -995,16 +1071,6 @@ fn delay_editor(ui: &mut egui::Ui, id: u64, source: &mut Option<u64>, ms: &mut u
     note(ui, t!("input_settings.delay.sound"));
 }
 
-/// Labels of the four crop sliders: left, right, top, bottom.
-fn crop_names() -> [&'static str; 4] {
-    [
-        t!("input_settings.crop_left"),
-        t!("input_settings.crop_right"),
-        t!("input_settings.crop_top"),
-        t!("input_settings.crop_bottom"),
-    ]
-}
-
 pub(super) fn category_name(c: &Category) -> String {
     if c.name.is_empty() { t!("input_settings.unnamed").to_string() } else { c.name.clone() }
 }
@@ -1084,7 +1150,7 @@ fn tab_correction(ui: &mut egui::Ui, input: &mut Input) {
     }
 }
 
-fn tab_effects(ui: &mut egui::Ui, input: &mut Input) {
+fn tab_effects(ui: &mut egui::Ui, input: &mut Input, aspect: f32) {
     let mut remove = None;
     let mut up = None;
     for (n, e) in input.effects.iter_mut().enumerate() {
@@ -1101,7 +1167,13 @@ fn tab_effects(ui: &mut egui::Ui, input: &mut Input) {
             if e.kind != EffectKind::AlphaMask {
                 ui.add(egui::Slider::new(&mut e.strength, 0.0..=1.0).text(t!("input_settings.strength")));
             }
-            if matches!(e.kind, EffectKind::Lut | EffectKind::AlphaMask) {
+            if e.kind == EffectKind::AlphaMask {
+                shape_editor(ui, &mut e.shape, t!("input_settings.effects.mask_image"), aspect);
+                if e.shape.is_on() {
+                    border_editor(ui, &mut e.border, false);
+                }
+            }
+            if e.kind == EffectKind::Lut || (e.kind == EffectKind::AlphaMask && !e.shape.is_on()) {
                 ui.horizontal(|ui| {
                     if ui.button(t!("input_settings.file")).clicked()
                         && let Some(p) = FileDialog::new().pick_file()
@@ -1213,16 +1285,59 @@ fn tab_triggers(ui: &mut egui::Ui, input: &mut Input) {
     }
 }
 
-fn tab_audio(ui: &mut egui::Ui, input: &mut Input) {
+/// Which of its source's channels an input plays, and how many there are to
+/// choose from once `channels` is known.
+fn channel_picker(ui: &mut egui::Ui, pick: &mut Option<ChannelPick>, channels: Option<usize>) {
+    let mut chosen = pick.is_some();
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut chosen, t!("input_settings.audio.choose_channels"))
+            .on_hover_text(t!("input_settings.audio.choose_channels_tip"));
+        if let Some(n) = channels {
+            ui.label(RichText::new(t!("input_settings.audio.source_channels", count = n)).color(DIM));
+        }
+    });
+    if chosen != pick.is_some() {
+        *pick = chosen.then(ChannelPick::default);
+    }
+    let Some(p) = pick else { return };
+    ui.horizontal(|ui| {
+        for (salt, name, side) in [
+            ("channel-left", t!("input_settings.audio.left"), &mut p.left),
+            ("channel-right", t!("input_settings.audio.right"), &mut p.right),
+        ] {
+            let label = ui.label(name).id;
+            egui::ComboBox::from_id_salt(salt)
+                .width(60.0)
+                .selected_text(side.to_string())
+                .show_ui(ui, |ui| {
+                    for n in 1..=ChannelPick::MOST {
+                        ui.selectable_value(side, n, n.to_string());
+                    }
+                })
+                .response
+                .labelled_by(label);
+        }
+    });
+    if let Some(n) = channels.filter(|n| p.sides().iter().any(|s| *s as usize > *n)) {
+        ui.label(RichText::new(t!("input_settings.audio.channel_missing", count = n)).small().color(ORANGE));
+    }
+    ui.label(RichText::new(t!("input_settings.audio.channels_then_sides")).small().color(DIM));
+}
+
+fn tab_audio(ui: &mut egui::Ui, input: &mut Input, channels: Option<usize>) {
     if !input.kind.has_audio() {
         ui.label(RichText::new(t!("input_settings.audio.no_audio")).color(DIM));
         return;
     }
+    let has_channels = input.kind.has_channels();
     let a = &mut input.audio;
     ui.add(egui::Slider::new(&mut a.gain_db, -20.0..=30.0).text(t!("input_settings.audio.gain_db")));
     ui.add(egui::Slider::new(&mut a.balance, -1.0..=1.0).text(t!("input_settings.audio.balance")));
     ui.add(egui::Slider::new(&mut a.delay_ms, 0.0..=1000.0).text(t!("input_settings.audio.delay_ms")));
     ui.add(egui::Slider::new(&mut a.headphones, 0.0..=1.0).text(t!("input_settings.audio.headphones")));
+    if has_channels {
+        channel_picker(ui, &mut a.source, channels);
+    }
     ui.horizontal(|ui| {
         ui.selectable_value(&mut a.channel, 0, t!("input_settings.audio.stereo"));
         ui.selectable_value(&mut a.channel, 1, t!("input_settings.audio.left_only"));
@@ -1232,6 +1347,8 @@ fn tab_audio(ui: &mut egui::Ui, input: &mut Input) {
         ui.checkbox(&mut a.visible, t!("input_settings.audio.visible_in_mixer"));
         ui.checkbox(&mut a.pfl, t!("input_settings.audio.pfl"));
     });
+    ui.separator();
+    noise_editor(ui, &mut a.noise);
     ui.separator();
     ui.label(RichText::new(t!("input_settings.audio.compressor")).strong());
     ui.add(egui::Slider::new(&mut a.comp_ratio, 1.0..=20.0).text(t!("input_settings.audio.ratio")));

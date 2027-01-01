@@ -1,8 +1,9 @@
 name: Release
 
-# A tag such as v0.2.0 builds, checks and publishes a release. Started by hand
-# from the Actions tab, it does everything but publish, and keeps the files as
-# a workflow artifact. See docs/releasing.md.
+# A tag such as v0.2.0 builds, checks and drafts a release, which
+# packaging/sign-release.ps1 then signs and publishes from the maintainer's
+# computer. Started by hand from the Actions tab, it drafts nothing and keeps
+# the files as a workflow artifact. See docs/releasing.md.
 on:
   push:
     tags: ['v*']
@@ -103,7 +104,7 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
-      - name: Publish the release
+      - name: Draft the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,8 +117,7 @@ jobs:
             } else {
               '> [!WARNING]'
               '> **Unsigned build.** No signing certificate was configured, so Windows SmartScreen will warn before'
-              '> running these files. Check them against `SHA256SUMS.txt` before trusting them. LiveCraft does not'
-              '> install an unsigned version by itself: install it from this page.'
+              '> running these files. Check them against `SHA256SUMS.txt` before trusting them.'
             }
             ''
             '**FFmpeg is not included.** LiveCraft needs it on your `PATH` or next to `livecraft.exe`, for example'
@@ -126,8 +126,11 @@ jobs:
             '- `*-setup.exe`: installs for the current user, no administrator needed (`/ALLUSERS` for everyone).'
             '- `*-portable.zip`: unzip and run `livecraft.exe`; nothing is written outside its folder but your session.'
             '- `SHA256SUMS.txt`: check with `sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` in PowerShell.'
+            '- `SHA256SUMS.txt.sig`: the signature LiveCraft checks before it installs an update by itself.'
             ''
             'Built for any x86-64 processor; see docs/releasing.md.'
+            ''
+            '[Code signing policy](https://github.com/Wiibleyde/LiveCraft/blob/main/CODE_SIGNING.md): free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).'
           )
           $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
           $notes -join "`n" | Set-Content -Encoding utf8 $notesFile
@@ -136,8 +139,9 @@ jobs:
           $extra = @()
           if ($version -match '-') { $extra += '--prerelease' }
           gh release create $env:GITHUB_REF_NAME (Get-ChildItem target/dist -File).FullName `
-            --verify-tag --title "LiveCraft $version" --notes-file $notesFile --generate-notes @extra
+            --draft --verify-tag --title "LiveCraft $version" --notes-file $notesFile --generate-notes @extra
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          "Draft ready. Sign and publish it: ``./packaging/sign-release.ps1 $env:GITHUB_REF_NAME -Key <private key>``" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Remove the signing certificate
         if: always() && env.HAS_CERT == 'true'

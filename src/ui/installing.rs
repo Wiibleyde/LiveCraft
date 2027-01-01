@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// What installing goes through; the tests put stand-ins in.
 #[derive(Clone, Copy)]
 pub(super) struct Hooks {
-    pub(super) able: fn() -> Result<String, String>,
+    pub(super) able: fn() -> Result<(), String>,
     pub(super) download: fn(&str, &Progress) -> Result<PathBuf, String>,
     pub(super) check_again: fn(&str) -> Result<PathBuf, String>,
     pub(super) launch: fn(&Path) -> Result<(), String>,
@@ -66,7 +66,7 @@ pub(super) struct Installer {
     pub(super) state: Installing,
     pub(super) window_open: bool,
     /// Whether this copy can replace itself; None until known.
-    able: Arc<Mutex<Option<Result<String, String>>>>,
+    able: Arc<Mutex<Option<Result<(), String>>>>,
     asked_able: bool,
     answer: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     /// Whether a version kept for the next start may install at this one:
@@ -87,7 +87,7 @@ impl Installer {
         }
     }
 
-    pub(super) fn able(&self) -> Option<Result<String, String>> {
+    pub(super) fn able(&self) -> Option<Result<(), String>> {
         self.able.lock().unwrap().clone()
     }
 
@@ -347,7 +347,7 @@ impl App {
             });
         }
         match self.installer.able() {
-            Some(Ok(_)) if self.holds_session() && self.saved.updates.newer(CURRENT).is_some() => {
+            Some(Ok(())) if self.holds_session() && self.saved.updates.newer(CURRENT).is_some() => {
                 if ui.button(t!("update.install")).clicked() {
                     self.open_installer();
                 }

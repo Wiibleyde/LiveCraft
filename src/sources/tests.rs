@@ -115,6 +115,20 @@ fn what_should_be_moving_is_live_feeds_and_files() {
     }
 }
 
+/// Only an NDI or OMT input's ring measures what of its sound came early.
+#[test]
+fn only_ndi_and_omt_sound_is_measured_as_coming_in_lumps() {
+    let in_lumps = |kind: Kind| {
+        let rt = start(&Input::new(1, "Son", kind), 64, 36, 25, false);
+        let measured = rt.audio.as_ref().map(|ring| ring.ahead().is_some());
+        rt.shutdown();
+        measured
+    };
+    assert_eq!(in_lumps(Kind::Ndi { source: String::new() }), Some(true));
+    assert_eq!(in_lumps(Kind::Omt { source: String::new() }), Some(true));
+    assert_eq!(in_lumps(Kind::Tone), Some(false));
+}
+
 fn secs(s: u64) -> Next {
     Next::After(Duration::from_secs(s))
 }
@@ -618,6 +632,74 @@ fn ring_pads_with_silence_and_drops_oldest() {
     r.pull(&mut out);
     assert_eq!(out[0], 1.0);
     assert_eq!(out[11], 0.0);
+}
+
+/// Sound put in the place of what waits joins it where it should, with no
+/// step, whether it comes before or after that place is played.
+#[test]
+fn spliced_sound_takes_over_at_its_frame() {
+    let ring = Ring::new(1.0);
+    ring.push(&[0.5; 2 * 2000]);
+    ring.pull(&mut [0.0; 2 * 100]);
+    let new: Vec<f32> = (0..1000).flat_map(|n| [-0.5 - n as f32 / 1e4; 2]).collect();
+    assert!(!ring.splice(40, &new[..2 * 60]), "all of it is past");
+    assert_eq!(ring.queued(), 1900);
+    // Frame 50 of the count is new's first: 50 of its frames are past.
+    assert!(ring.splice(50, &new));
+    assert_eq!((ring.queued(), ring.pushed(), ring.left()), (950, 1050, 100));
+    let mut out = vec![0.0; 2 * 950];
+    ring.pull(&mut out);
+    assert!(out.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01), "a step");
+    assert_eq!(out[2 * FADE..], new[2 * (50 + FADE)..], "then the new sound alone");
+    // Ahead of its place, what was there plays until then.
+    ring.push(&[0.5; 2 * 500]);
+    assert!(ring.splice(ring.left() + 300, &new));
+    let mut out = vec![0.0; 2 * 1300];
+    ring.pull(&mut out);
+    assert!(out[..2 * 300].iter().all(|v| *v == 0.5));
+    assert_eq!(out[2 * (300 + FADE)..], new[2 * FADE..]);
+}
+
+/// Faded out as it is taken, silent until told, then faded back in; nothing of
+/// the counts changes.
+#[test]
+fn a_hushed_ring_fades_out_and_back() {
+    let ring = Ring::new(1.0);
+    ring.push(&[0.5; 2 * 4000]);
+    let mut out = vec![0.0; 2 * 960];
+    ring.pull(&mut out);
+    assert!(out.iter().all(|v| *v == 0.5), "untouched");
+    ring.hush();
+    ring.pull(&mut out);
+    assert!(ring.hushed() && ring.hushing() && out[2 * FADE..].iter().all(|v| *v == 0.0));
+    assert!(out.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01));
+    ring.rise();
+    ring.pull(&mut out);
+    assert!(out[0] < 0.01 && out.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01));
+    assert!(out[2 * FADE..].iter().all(|v| *v == 0.5));
+    assert_eq!(ring.left(), 2880);
+}
+
+/// A project that chooses no channels asks ffmpeg for its sound as before.
+#[test]
+fn with_no_channels_chosen_ffmpeg_is_asked_as_before() {
+    let s16 = ["-f", "s16le", "-ar", "48000", "-ac", "2"];
+    assert_eq!(live_sound_args(false, false), [&["-map", "0:a:0?"][..], &s16].concat());
+    let timed = ["-map", "0:a:0?", "-af", "aresample=async=1:first_pts=0"];
+    assert_eq!(live_sound_args(true, false), [&timed[..], &s16].concat());
+    let file = playback::Spec::file("a.mkv".into(), false, 0, 0, 1.0, true);
+    let plain = ["-i", "a.mkv", "-vn"];
+    assert_eq!(file.sound_args(0, None), [&plain[..], &s16, &["pipe:1"]].concat());
+    let slow = playback::Spec::file("a.mkv".into(), true, 0, 0, 0.5, true);
+    let start = ["-ss", "1.500", "-stream_loop", "-1", "-i", "a.mkv", "-af", "atempo=0.5000", "-vn"];
+    assert_eq!(slow.sound_args(1500, None), [&start[..], &s16, &["pipe:1"]].concat());
+
+    let picked = Some(ChannelPick { left: 5, right: 6 });
+    let args = slow.sound_args(0, picked);
+    assert!(args.contains(&"pan=stereo|c0=c4|c1=c5,atempo=0.5000".to_string()), "{args:?}");
+    let live = live_sound_args(true, true);
+    assert!(live[3].starts_with("pan=16c|") && live[3].ends_with(",aresample=async=1:first_pts=0"));
+    assert!(!live.contains(&"-ac".to_string()), "all of them come");
 }
 
 #[test]

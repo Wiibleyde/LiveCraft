@@ -102,9 +102,12 @@ pub struct Engine {
     pub(crate) outputs: Outputs,
     /// Whether streaming is wanted, and the restarts waiting for a dropped stream.
     pub(crate) stream_wish: Mutex<crate::outputs::StreamWish>,
-    /// NDI and OMT senders of the program.
+    /// The NDI and OMT outputs sending, in the order of the project's list.
     pub net: Mutex<Vec<NetOut>>,
+    /// Held by a start, and by what moves the places in the list it works on.
+    pub(crate) net_starting: Mutex<()>,
     pub replay: Mutex<ReplayState>,
+    pub(crate) exports: crate::replay_export::Exports,
     /// Failure message from an output that stopped by itself.
     pub output_error: Mutex<Option<String>>,
     /// Why a script stopped, for the window's message line. Kept apart from
@@ -128,10 +131,18 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(project: Project) -> Arc<Self> {
+    /// The first number no input has had, as far as the project remembers.
+    fn first_free_id(project: &Project) -> u64 {
+        let inputs = project.inputs.iter().map(|i| i.id).max().unwrap_or(0);
+        inputs.max(project.replay.highest_input()) + 1
+    }
+
+    pub fn start(mut project: Project) -> Arc<Self> {
         crate::platform::tie_children_to_this_process();
         let (w, h) = (project.out_w, project.out_h);
-        let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let next = Self::first_free_id(&project);
+        let mut replay = ReplayState::default();
+        replay.open(std::mem::take(&mut project.replay));
         let engine = Arc::new(Self {
             state: Mutex::new(State::new(project, Instant::now())),
             rts: Mutex::new(HashMap::new()),
@@ -150,7 +161,9 @@ impl Engine {
             outputs: Outputs::default(),
             stream_wish: Mutex::new(Default::default()),
             net: Mutex::new(Vec::new()),
-            replay: Mutex::new(ReplayState::default()),
+            net_starting: Mutex::new(()),
+            replay: Mutex::new(replay),
+            exports: Default::default(),
             output_error: Mutex::new(None),
             script_error: Mutex::new(None),
             output_failure: Mutex::new(None),
@@ -174,6 +187,7 @@ impl Engine {
             Self::data_loop,
             Self::plugin_loop,
             Self::list_length_loop,
+            Self::production_clock_loop,
         ];
         for job in jobs {
             let e = engine.clone();
@@ -322,13 +336,24 @@ impl Engine {
         }
     }
 
-    pub fn load_project(&self, project: Project) {
+    /// The project with what the replay keeps in it, as it is saved.
+    pub fn project_to_save(&self) -> Project {
+        let replay = self.replay.lock().unwrap().to_save();
+        let mut project = self.state.lock().unwrap().project.clone();
+        project.replay = replay;
+        project
+    }
+
+    pub fn load_project(&self, mut project: Project) {
         // Anything recording a single input must not end up on another one
         // that happens to carry the same number in the new project.
         self.stop_multi_at_once(|_| true);
         self.stop_srt();
+        let net_starting = self.net_starting.lock().unwrap();
+        self.stop_net_inputs();
         self.replay_stop();
-        let next = project.inputs.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let next = Self::first_free_id(&project);
+        self.replay.lock().unwrap().open(std::mem::take(&mut project.replay));
         self.next_id.fetch_max(next, Ordering::Relaxed);
         let (w, h) = (project.out_w, project.out_h);
         {
@@ -336,15 +361,18 @@ impl Engine {
             let (version, padlock) = (s.version, s.padlock);
             let (ftb, ftb_level) = (s.ftb, s.ftb_level);
             // Opening a project mid-show must not reset the show clock.
-            let clock = s.clock;
+            let (clock, message) = (s.clock, std::mem::take(&mut s.clock_message));
             *s = State::new(project, Instant::now());
             s.version = version + 1;
             s.padlock = padlock;
             s.ftb = ftb;
             s.ftb_level = ftb_level;
             s.clock = clock;
+            s.clock_message = message;
             s.note_project_on_air();
         }
+        self.match_net_outs();
+        drop(net_starting);
         *self.program.lock().unwrap() = Arc::new(Frame::solid(w, h, [0, 0, 0]));
         self.program_seq.fetch_add(1, Ordering::Release);
         self.thumbs.lock().unwrap().clear();
@@ -358,6 +386,11 @@ impl Engine {
     /// between them follows; links to anything left behind are dropped.
     pub fn append_project(&self, project: Project) {
         let map: HashMap<u64, u64> = project.inputs.iter().map(|i| (i.id, self.new_id())).collect();
+        for (id, by) in &project.replay.offsets {
+            if let Some(new) = map.get(id) {
+                self.replay.lock().unwrap().set_offset(*new, *by);
+            }
+        }
         let renumber = |v: &mut Option<u64>| *v = v.and_then(|id| map.get(&id).copied());
         let tabs = self.state.lock().unwrap().project.categories.clone();
         for mut input in project.inputs {

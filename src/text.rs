@@ -128,13 +128,38 @@ pub fn measure_with(font: &FontArc, text: &str, px: f32) -> f32 {
 /// Draws `text` with its top-left at (x, y). `bold` strikes it twice, offset by
 /// a fraction of a pixel, because the embedded font only has a light weight.
 pub fn draw(frame: &mut Frame, text: &str, x: f32, y: f32, px: f32, rgb: [u8; 3], bold: bool) {
+    draw_spaced(frame, text, (x, y), px, 0.0, rgb, bold);
+}
+
+/// `draw` with `spacing` more pixels between letters, or fewer when negative.
+pub fn draw_spaced(
+    frame: &mut Frame,
+    text: &str,
+    (x, y): (f32, f32),
+    px: f32,
+    spacing: f32,
+    rgb: [u8; 3],
+    bold: bool,
+) {
     let offsets: &[f32] = if bold { &[0.0, px / 40.0] } else { &[0.0] };
     for off in offsets {
-        draw_with(default_font(), frame, text, x + off, y, px, rgb);
+        draw_run(default_font(), frame, text, (x + off, y), px, spacing, rgb);
     }
 }
 
 pub fn draw_with(font: &FontArc, frame: &mut Frame, text: &str, x: f32, y: f32, px: f32, rgb: [u8; 3]) {
+    draw_run(font, frame, text, (x, y), px, 0.0, rgb);
+}
+
+fn draw_run(
+    font: &FontArc,
+    frame: &mut Frame,
+    text: &str,
+    (x, y): (f32, f32),
+    px: f32,
+    spacing: f32,
+    rgb: [u8; 3],
+) {
     let f = font.as_scaled(px);
     let baseline = y + f.ascent();
     let mut pen = x;
@@ -146,7 +171,7 @@ pub fn draw_with(font: &FontArc, frame: &mut Frame, text: &str, x: f32, y: f32, 
             pen += f.kern(l, id);
         }
         let glyph = id.with_scale_and_position(px, point(pen, baseline));
-        pen += f.h_advance(id);
+        pen += f.h_advance(id) + spacing;
         last = Some(id);
         let Some(outline) = font.outline_glyph(glyph) else { continue };
         let b = outline.px_bounds();

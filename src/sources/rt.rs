@@ -119,6 +119,10 @@ pub struct InputRt {
     pub(super) select: AtomicI64,
     pub(super) item: AtomicU64,
     pub(super) items: AtomicU64,
+    /// The slide chosen to go on air next, -1 when none: see `next_item`.
+    chosen_next: AtomicI64,
+    /// What goes on air next, small, and how many times it changed.
+    next_picture: Mutex<(u64, Option<Arc<Frame>>)>,
     /// On air, in preview or going to an output. A source nobody is watching
     /// only has its card to feed, and can do far less.
     showing: AtomicBool,
@@ -127,8 +131,18 @@ pub struct InputRt {
     /// Counts each time playback or a countdown reached its end.
     completions: AtomicU64,
     pub audio: Option<Arc<Ring>>,
+    /// The source's channels to play, as `pick` reads them: left and right in
+    /// a byte each, 0 when nothing is chosen.
+    pick: AtomicU32,
+    /// How many channels its source has, 0 until known.
+    channels: AtomicU32,
     peak: AtomicU32,
     replay: Mutex<Option<ReplayPlay>>,
+    /// A replay clip is asked for, playing or paused, until it ends.
+    replay_loaded: AtomicBool,
+    replay_stop: AtomicBool,
+    /// The playing clip's speed, as `f32` bits: it may change on the way.
+    replay_speed: AtomicU32,
     pub(super) strokes: Mutex<Vec<Stroke>>,
     pub(super) strokes_gen: AtomicU64,
     /// Processes started for this input. A source that keeps restarting
@@ -190,6 +204,11 @@ impl InputRt {
         Self::build(Some(Ring::new(0.3)), true, Some(Arc::default()), None)
     }
 
+    /// An NDI or OMT input's: its sound comes with each picture, in a lump.
+    pub(crate) fn for_lumps() -> Arc<Self> {
+        Self::build(Some(Ring::in_lumps(1.0)), true, None, None)
+    }
+
     /// A live network input, played by stream time. Its ring holds more than
     /// others', for the latency it may need (`playout`).
     pub(crate) fn for_network(fps: u32, buffer_ms: u32) -> Arc<Self> {
@@ -221,12 +240,19 @@ impl InputRt {
             select: AtomicI64::new(-1),
             item: AtomicU64::new(0),
             items: AtomicU64::new(0),
+            chosen_next: AtomicI64::new(-1),
+            next_picture: Mutex::new((0, None)),
             showing: AtomicBool::new(true),
             end_ms: AtomicU64::new(0),
             completions: AtomicU64::new(0),
             audio: audio.map(Arc::new),
+            pick: AtomicU32::new(0),
+            channels: AtomicU32::new(0),
             peak: AtomicU32::new(0),
             replay: Mutex::new(None),
+            replay_loaded: AtomicBool::new(false),
+            replay_stop: AtomicBool::new(false),
+            replay_speed: AtomicU32::new(1.0f32.to_bits()),
             strokes: Mutex::new(Vec::new()),
             strokes_gen: AtomicU64::new(0),
             launches: AtomicU64::new(0),
@@ -308,6 +334,31 @@ impl InputRt {
         }
     }
 
+    /// The channels to play, told by the sound loop as they are chosen. The
+    /// source follows at its next step, without losing its place.
+    pub(crate) fn set_pick(&self, pick: Option<ChannelPick>) {
+        let kept = pick.map_or(0, |p| {
+            let [left, right] = p.sides().map(u32::from);
+            left << 8 | right
+        });
+        self.pick.store(kept, Ordering::Relaxed);
+    }
+
+    pub(crate) fn pick(&self) -> Option<ChannelPick> {
+        let kept = self.pick.load(Ordering::Relaxed);
+        (kept != 0).then_some(ChannelPick { left: (kept >> 8) as u8, right: kept as u8 })
+    }
+
+    /// How many channels its source has, once known.
+    pub fn channels(&self) -> Option<usize> {
+        Some(self.channels.load(Ordering::Relaxed) as usize).filter(|n| *n > 0)
+    }
+
+    /// 0 when it is not known.
+    pub(crate) fn set_channels(&self, n: usize) {
+        self.channels.store(n as u32, Ordering::Relaxed);
+    }
+
     /// Whether the mixer composes on the card, as it last told this input.
     pub(crate) fn on_card(&self) -> bool {
         self.on_card.load(Ordering::Relaxed)
@@ -350,6 +401,37 @@ impl InputRt {
     /// How many items it has, 0 until known.
     pub fn items(&self) -> u64 {
         self.items.load(Ordering::Relaxed)
+    }
+
+    /// The item chosen to go on air next, if one was.
+    pub fn chosen_next(&self) -> Option<u64> {
+        u64::try_from(self.chosen_next.load(Ordering::Relaxed)).ok()
+    }
+
+    /// Chooses the item that goes on air next, or none to follow the order.
+    pub fn choose_next(&self, n: Option<u64>) {
+        let n = n.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
+        self.chosen_next.store(n, Ordering::Relaxed);
+    }
+
+    /// What goes on air next: the item chosen, otherwise the one after the
+    /// item shown. None past the last one, or before the items are known.
+    pub fn next_item(&self) -> Option<u64> {
+        let count = self.items();
+        let next = self.chosen_next().unwrap_or(self.item() + 1);
+        (next < count).then_some(next)
+    }
+
+    /// A picture of what goes on air next, and a number that changes with it.
+    pub fn next_picture(&self) -> (u64, Option<Arc<Frame>>) {
+        lock(&self.next_picture).clone()
+    }
+
+    pub(crate) fn set_next_picture(&self, f: Option<Frame>) {
+        // Counted across inputs: a restarted one must not reuse a number the
+        // window already drew for the one it replaced.
+        static CHANGES: AtomicU64 = AtomicU64::new(1);
+        *lock(&self.next_picture) = (CHANGES.fetch_add(1, Ordering::Relaxed), f.map(Arc::new));
     }
 
     /// How many times playback or a countdown has reached its end.
@@ -481,8 +563,45 @@ impl InputRt {
 
     /// Plays a replay clip on the Replay input.
     pub fn play_replay(&self, play: ReplayPlay) {
+        let mut waiting = lock(&self.replay);
+        self.set_replay_speed(play.speed);
+        self.replay_stop.store(false, Ordering::Relaxed);
+        self.replay_loaded.store(true, Ordering::Relaxed);
         self.playing.store(true, Ordering::Relaxed);
-        *lock(&self.replay) = Some(play);
+        *waiting = Some(play);
+    }
+
+    /// Whether a clip is playing, paused or about to.
+    pub fn replay_loaded(&self) -> bool {
+        self.replay_loaded.load(Ordering::Relaxed)
+    }
+
+    /// Ends the clip where it is; its last picture stays.
+    pub fn stop_replay(&self) {
+        let mut waiting = lock(&self.replay);
+        *waiting = None;
+        self.replay_stop.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn replay_stopped(&self) -> bool {
+        self.replay_stop.load(Ordering::Relaxed)
+    }
+
+    /// The clip is over, unless another was asked for meanwhile.
+    pub(crate) fn end_replay(&self) {
+        let waiting = lock(&self.replay);
+        if waiting.is_none() {
+            self.replay_loaded.store(false, Ordering::Relaxed);
+            self.playing.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_replay_speed(&self, speed: f32) {
+        self.replay_speed.store(speed.max(0.01).to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn replay_speed(&self) -> f32 {
+        f32::from_bits(self.replay_speed.load(Ordering::Relaxed))
     }
 
     /// The clip asked for, once.
@@ -737,11 +856,20 @@ impl InputRt {
     }
 
     pub(crate) fn kill_children(&self) {
-        for mut c in lock(&self.children).drain(..) {
-            thread::spawn(move || {
-                crate::platform::end_process_tree(&mut c);
-                let _ = c.wait();
-            });
-        }
+        lock(&self.children).drain(..).for_each(end_child);
     }
+
+    /// Ends the child with this id alone: a file's sound is decoded apart
+    /// from its pictures.
+    pub(crate) fn kill_child(&self, pid: u32) {
+        lock(&self.children).extract_if(.., |c| c.id() == pid).for_each(end_child);
+    }
+}
+
+/// Ends a child on the side, as that can take a moment.
+fn end_child(mut c: Child) {
+    thread::spawn(move || {
+        crate::platform::end_process_tree(&mut c);
+        let _ = c.wait();
+    });
 }

@@ -75,7 +75,7 @@ impl App {
                     open_settings |= gear(ui, BTN).on_hover_text(t!("audio_panel.settings")).clicked();
                     open_fx |= fx_button(
                         ui,
-                        !project.master_plugins.is_empty(),
+                        !project.master_plugins.is_empty() || project.master_noise.enabled,
                         &t!("plugin_chain.button_named", name = t!("audio_panel.master")),
                     );
                 });
@@ -162,8 +162,11 @@ impl App {
                 if icon_button(ui, Icon::Speaker(!muted), muted.then_some(RED)).clicked() {
                     muted = !muted;
                 }
-                open_fx =
-                    fx_button(ui, !cfg.plugins.is_empty(), &t!("plugin_chain.button_named", name = name));
+                open_fx = fx_button(
+                    ui,
+                    !cfg.plugins.is_empty() || cfg.noise.enabled,
+                    &t!("plugin_chain.button_named", name = name),
+                );
             });
         });
         if open_fx {

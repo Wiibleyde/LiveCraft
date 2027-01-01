@@ -153,16 +153,17 @@
           <li class="card">
             <span class="card-num" aria-hidden="true">03</span>
             <h3>A real audio mixer</h3>
-            <p>Master and buses A to G, a gate, compressor, ten-band EQ and delay on every input, solo and
-              headphones, several output devices. CLAP plug-ins on any input, bus or Master, saved with the
+            <p>Master and buses A to G, noise suppression, a gate, compressor, ten-band EQ and delay on every input, solo and
+              headphones, several output devices. Each input plays the two channels chosen among up to 16 of its
+              source. CLAP plug-ins on any input, bus or Master, saved with the
               project.</p>
           </li>
           <li class="card">
             <span class="card-num" aria-hidden="true">04</span>
             <h3>Record and stream, several at once</h3>
-            <p>Two recorders, up to five stream destinations and separate recordings per input, with sound and
-              picture on one shared clock. SRT output, and the program as an NDI or OMT source. NVENC, Quick Sync
-              and AMF when your FFmpeg has them.</p>
+            <p>Two recorders, up to five stream destinations over RTMP or SRT and separate recordings per input, with sound and
+              picture on one shared clock. SRT output, and up to eight NDI or OMT sources: the program, the
+              preview, a multiview or a clean input. NVENC, Quick Sync and AMF when your FFmpeg has them.</p>
           </li>
           <li class="card">
             <span class="card-num" aria-hidden="true">05</span>
@@ -190,8 +191,8 @@
             <li>Picture-in-picture</li>
             <li>Virtual sets with a moving camera</li>
             <li>Colour correction, keys and LUTs</li>
-            <li>Titles, tickers and countdowns</li>
-            <li>Instant replay with events and tags</li>
+            <li>Titles, tickers and countdowns, and a title designer with masks</li>
+            <li>Instant replay, up to 16 angles, with events and tags</li>
             <li>Playlists and triggers</li>
             <li>Data sources from CSV</li>
             <li>Scripts</li>
@@ -241,9 +242,9 @@
           <figure class="shot">
             <div class="shot-stage">
               <img src="images/replay-window.png" width="540" height="185" loading="lazy"
-                alt="Replay window: a list of inputs to record, up to eight, and a Start recording button.">
+                alt="Replay window: a list of inputs to record and a Start recording button.">
             </div>
-            <figcaption><strong>Instant replay.</strong> Pick up to eight cameras to record, then mark events and
+            <figcaption><strong>Instant replay.</strong> Pick up to 16 cameras to record, then mark events and
               play them back.</figcaption>
           </figure>
         </div>
@@ -310,6 +311,7 @@
               <a href="https://github.com/Wiibleyde/LiveCraft/releases" data-asset="sums">Checksums (SHA256SUMS.txt)</a>
               <a href="https://github.com/Wiibleyde/LiveCraft/releases" data-asset="release" hidden>Release notes</a>
               <a href="https://github.com/Wiibleyde/LiveCraft/releases">All releases</a>
+              <a href="https://github.com/Wiibleyde/LiveCraft/blob/main/CODE_SIGNING.md">Code signing policy</a>
             </p>
             <h4 id="install" class="dl-subtitle">Install in three steps</h4>
             <ol class="steps">
@@ -322,6 +324,9 @@
             <p class="note">Web inputs also need Chrome, Chromium or Edge, and presentations need Microsoft PowerPoint
               or LibreOffice. NDI and OMT are optional and loaded only when used.
               <a href="https://github.com/Wiibleyde/LiveCraft/wiki/Installing">Install guide</a></p>
+            <p class="note">Free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>,
+              certificate by <a href="https://signpath.org/">SignPath Foundation</a>.
+              <a href="https://github.com/Wiibleyde/LiveCraft/blob/main/CODE_SIGNING.md">Code signing policy</a></p>
           </article>
 
           <article class="card dl" aria-labelledby="dl-source">
@@ -423,6 +428,7 @@ cargo run --release</code></pre>
           <li><a href="https://github.com/Wiibleyde/LiveCraft/wiki">Docs</a></li>
           <li><a href="https://github.com/Wiibleyde/LiveCraft/blob/main/ROADMAP.md">Roadmap</a></li>
           <li><a href="https://github.com/Wiibleyde/LiveCraft/blob/main/SECURITY.md">Security</a></li>
+          <li><a href="https://github.com/Wiibleyde/LiveCraft/blob/main/CODE_SIGNING.md">Code signing policy</a></li>
         </ul>
       </nav>
       <nav aria-labelledby="footer-community">

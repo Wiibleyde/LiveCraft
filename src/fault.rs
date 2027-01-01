@@ -78,6 +78,11 @@ const WORDS: &[(&str, u8)] = &[
     ("-138", DESTINATION | NETWORK),
     ("rtmp", DESTINATION),
     ("tcp", DESTINATION),
+    // libsrt speaks under tags as "SRT.cn", and names its options "SRTO_...".
+    (":srt.", DESTINATION),
+    ("srto_", DESTINATION | LASTING),
+    ("badsecret", LASTING),
+    ("error:unsecure", LASTING),
     // The file cannot be made or written, whatever the encoder does.
     ("no such file", DESTINATION | LASTING),
     ("permission denied", DESTINATION | LASTING),
@@ -327,6 +332,33 @@ mod tests {
         ("tls: End of file", D, false, false),
         ("[flv @ 0] Failed to update header with correct duration.", U, true, false),
         ("[h264_nvenc @ 0] Encoder not found", U, true, true),
+        // SRT: a wrong passphrase cannot heal, a server refusing a stream id
+        // still held by the publisher before can.
+        ("[srt @ 0] Connection to srt://h:1?latency=2 failed: I/O error", D, true, false),
+        (
+            "10:34:20.973000/!W:SRT.cn: @390: processConnectResponse: rejecting per reception of a rejection HS response: ERROR:BADSECRET",
+            D,
+            true,
+            true,
+        ),
+        (
+            "10:34:33.025000/!W:SRT.cn: @328: processConnectResponse: rejecting per reception of a rejection HS response: ERROR:UNSECURE",
+            D,
+            true,
+            true,
+        ),
+        (
+            "10:36:28.034000/!W:SRT.cn: @284: processConnectResponse: rejecting per reception of a rejection HS response: ERROR:PEER",
+            D,
+            true,
+            false,
+        ),
+        (
+            "[srt @ 0] failed to set option SRTO_PASSPHRASE on socket: Operation not supported: Bad parameters",
+            D,
+            true,
+            true,
+        ),
     ];
 
     #[test]

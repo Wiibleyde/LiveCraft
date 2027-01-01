@@ -3,7 +3,8 @@
 //! source frame, so an input left untouched costs nothing.
 
 use crate::frame::{Frame, ROWS};
-use crate::model::{Colour, Effect, EffectKind, Input, Key, KeyMode, Position};
+use crate::model::{Colour, Effect, EffectKind, Input, Key, KeyMode, Position, ShapeKind};
+use crate::shape::{Mask, border_size};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -54,6 +55,28 @@ impl Frame {
         opacity: u8,
         radius: f32,
     ) {
+        let op = opacity as u32;
+        self.blit_covered(src, crop, [x, y, w, h], opacity, |px, py| {
+            if radius > 0.0 && outside_round(px - x, py - y, w, h, radius) { 0 } else { op }
+        });
+    }
+
+    /// `blit_region`, cut to a shape.
+    pub fn blit_shape(&mut self, src: &Frame, crop: [f32; 4], at: [f32; 4], opacity: u8, mask: &Mask) {
+        let op = opacity as f32;
+        self.blit_covered(src, crop, at, opacity, |px, py| (mask.cover(px, py) * op + 0.5) as u32);
+    }
+
+    /// Draws part of `src` into a box, `cover` giving the opacity, up to 255,
+    /// at each pixel's centre.
+    fn blit_covered(
+        &mut self,
+        src: &Frame,
+        crop: [f32; 4],
+        [x, y, w, h]: [f32; 4],
+        opacity: u8,
+        cover: impl Fn(f32, f32) -> u32 + Sync,
+    ) {
         if w < 1.0 || h < 1.0 || opacity == 0 || src.w == 0 || src.h == 0 {
             return;
         }
@@ -65,7 +88,6 @@ impl Frame {
         let (sw, sh) = (src.w as f32, src.h as f32);
         let (u0, v0) = (crop[0] * sw, crop[2] * sh);
         let (us, vs) = ((1.0 - crop[0] - crop[1]) * sw / w, (1.0 - crop[2] - crop[3]) * sh / h);
-        let op = opacity as u32;
         let stride = self.w * 4;
         // Where each column reads is the same on every row: worked out once.
         let columns: Vec<(u32, u32, u32)> = (x0..x1)
@@ -92,7 +114,8 @@ impl Frame {
                 if top[a + 3] | top[b + 3] | bottom[a + 3] | bottom[b + 3] == 0 {
                     continue;
                 }
-                if radius > 0.0 && outside_round(px as f32 + 0.5 - x, py - y, w, h, radius) {
+                let op = cover(px as f32 + 0.5, py);
+                if op == 0 {
                     continue;
                 }
                 let mut s = [0u32; 4];
@@ -107,6 +130,23 @@ impl Frame {
     }
 
     pub fn fill_round(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: [u8; 3], opacity: u8) {
+        self.fill_covered([x, y, w, h], rgb, opacity, |px, py| {
+            if radius > 0.0 && outside_round(px - x, py - y, w, h, radius) { 0.0 } else { 1.0 }
+        });
+    }
+
+    /// Fills a shape with a colour, inside `at` only.
+    pub fn fill_shape(&mut self, at: [f32; 4], mask: &Mask, rgb: [u8; 3], opacity: u8) {
+        self.fill_covered(at, rgb, opacity, |px, py| mask.cover(px, py));
+    }
+
+    fn fill_covered(
+        &mut self,
+        [x, y, w, h]: [f32; 4],
+        rgb: [u8; 3],
+        opacity: u8,
+        cover: impl Fn(f32, f32) -> f32 + Sync,
+    ) {
         let (x0, x1) = (x.max(0.0) as usize, (x + w).min(self.w as f32).max(0.0) as usize);
         let (y0, y1) = (y.max(0.0) as usize, (y + h).min(self.h as f32).max(0.0) as usize);
         if x0 >= x1 || y0 >= y1 {
@@ -116,12 +156,12 @@ impl Frame {
         let op = opacity as f32 / 255.0;
         let stride = self.w * 4;
         self.data[y0 * stride..y1 * stride].par_chunks_mut(stride).enumerate().for_each(|(n, row)| {
-            let py = (y0 + n) as f32 + 0.5 - y;
+            let py = (y0 + n) as f32 + 0.5;
             for px in x0..x1 {
-                if radius > 0.0 && outside_round(px as f32 + 0.5 - x, py, w, h, radius) {
-                    continue;
+                let kept = cover(px as f32 + 0.5, py);
+                if kept > 0.0 {
+                    over(&mut row[px * 4..px * 4 + 4], s, op * kept);
                 }
-                over(&mut row[px * 4..px * 4 + 4], s, op);
             }
         });
     }
@@ -561,6 +601,10 @@ fn apply_effect(f: &mut Frame, e: &Effect) {
                 });
             });
         }
+        EffectKind::AlphaMask if e.shape.is_on() => {
+            let (mask, border) = shape_masks(e, f.w, f.h);
+            within_crop(f, e.crop, |out| cut_to_shape(out, &mask, border.as_ref(), e.border.color));
+        }
         EffectKind::AlphaMask => {
             let Some(mask) = load_mask(&e.path, f.w, f.h) else { return };
             within_crop(f, e.crop, |out| {
@@ -573,6 +617,49 @@ fn apply_effect(f: &mut Frame, e: &Effect) {
             });
         }
     }
+}
+
+/// An alpha mask's shape on a picture this size, and what its border fills.
+pub fn shape_masks(e: &Effect, w: usize, h: usize) -> (Mask, Option<Mask>) {
+    let (w, h) = (w as f32, h as f32);
+    let thickness = border_size(&e.border, 1.0, w.max(h)).0;
+    let mut shape = e.shape;
+    if thickness > 0.0 && !shape.inverted {
+        // Nothing shows outside the picture: a large shape leaves room for its border.
+        let room = [w, h].map(|side| (1.0 - 2.0 * thickness / side).max(0.01));
+        if shape.kind == ShapeKind::Ellipse {
+            // Both sides together, so a circle stays one.
+            let k = (room[0] / shape.w).min(room[1] / shape.h).min(1.0);
+            (shape.w, shape.h) = (shape.w * k, shape.h * k);
+        } else {
+            (shape.w, shape.h) = (shape.w.min(room[0]), shape.h.min(room[1]));
+        }
+    }
+    let mask = Mask::of(&shape, [0.0, 0.0, w, h]);
+    (mask, (thickness > 0.0).then(|| mask.bordered(thickness)))
+}
+
+fn cut_to_shape(f: &mut Frame, mask: &Mask, border: Option<&Mask>, rgb: [u8; 3]) {
+    let colour = [rgb[0] as u32, rgb[1] as u32, rgb[2] as u32, 255];
+    let level = |m: &Mask, x: f32, y: f32| (m.cover(x, y) * 255.0 + 0.5) as u32;
+    let stride = f.w * 4;
+    f.data.par_chunks_mut(stride).with_min_len(ROWS).enumerate().for_each(|(y, row)| {
+        let y = y as f32 + 0.5;
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = x as f32 + 0.5;
+            let kept = level(mask, x, y);
+            let mut v = p.map(|c| c as u32 * kept / 255);
+            if let Some(border) = border
+                && v[3] < 255
+            {
+                let (under, seen) = (level(border, x, y), 255 - v[3]);
+                for (v, c) in v.iter_mut().zip(colour) {
+                    *v += c * under / 255 * seen / 255;
+                }
+            }
+            *p = v.map(|c| c.min(255) as u8);
+        }
+    });
 }
 
 /// Which way a colour leaves its cell, from how the three fractions compare.
@@ -794,6 +881,7 @@ pub fn load_mask(path: &str, w: usize, h: usize) -> Option<Arc<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Border, Shape};
 
     #[test]
     fn crossing_crops_are_empty_and_harmless() {
@@ -957,6 +1045,21 @@ mod tests {
                     assert!(o[k].abs_diff(c[k]) <= 1, "{size} {c:?} {o:?}");
                 }
             }
+        }
+    }
+
+    /// A shape as large as the picture still shows its whole border.
+    #[test]
+    fn a_full_size_shape_keeps_its_border_inside_the_picture() {
+        for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
+            let mut f = Frame::solid(1920, 1080, [0, 0, 255]);
+            let shape = Shape { kind, ..Shape::default() };
+            let border = Border { color: [255, 0, 0], thickness: 20.0, radius: 0.0 };
+            let mask = Effect { kind: EffectKind::AlphaMask, shape, border, ..Effect::default() };
+            apply_effect(&mut f, &mask);
+            let at = |x: usize, y: usize| f.data[(y * 1920 + x) * 4];
+            // The middle of the top side, then the centre.
+            assert_eq!([at(960, 10), at(960, 40), at(960, 540)], [255, 0, 0], "{kind:?}");
         }
     }
 

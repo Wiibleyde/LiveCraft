@@ -2,6 +2,7 @@
 //! transitions, audio routing. Everything here is plain data.
 
 use crate::desk::OVERLAYS;
+pub use crate::net_outs::{NetOutCfg, NetOuts, NetSound};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -13,12 +14,60 @@ pub enum TitleStyle {
     Countdown,
 }
 
+/// Whether an object of a designed title cuts those under it instead of being
+/// drawn over them.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum TitleMask {
+    #[default]
+    Off,
+    /// They are kept inside it only.
+    Inside,
+    /// They are kept outside it only.
+    Outside,
+}
+
 /// A shape inside a designed title.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum TitleObject {
-    Text { text: String, x: f32, y: f32, size: f32, color: [u8; 3], bold: bool },
-    Rect { x: f32, y: f32, w: f32, h: f32, color: [u8; 3], alpha: u8 },
-    Image { path: String, x: f32, y: f32, w: f32, h: f32 },
+    Text {
+        text: String,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: [u8; 3],
+        bold: bool,
+        /// Added between letters, as a fraction of `size`.
+        #[serde(default)]
+        spacing: f32,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [u8; 3],
+        alpha: u8,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+    Image {
+        path: String,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        #[serde(default)]
+        mask: TitleMask,
+    },
+}
+
+impl TitleObject {
+    pub fn mask(&self) -> TitleMask {
+        let (Self::Text { mask, .. } | Self::Rect { mask, .. } | Self::Image { mask, .. }) = self;
+        *mask
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -49,6 +98,13 @@ pub enum Kind {
     Bars,
     Motion,
     Clock,
+    /// One of the two production clocks drawn large, with the operator's
+    /// message for the presenter under it.
+    ProductionClock {
+        /// Which production clock, from 0.
+        #[serde(default)]
+        clock: usize,
+    },
     Tone,
     Solid {
         color: [u8; 3],
@@ -376,6 +432,7 @@ impl Kind {
             Kind::Bars => t!("model.kind.bars"),
             Kind::Motion => t!("model.kind.motion"),
             Kind::Clock => t!("model.kind.clock"),
+            Kind::ProductionClock { .. } => t!("model.kind.production_clock"),
             Kind::Tone => t!("model.kind.tone"),
             Kind::Solid { .. } => t!("model.kind.solid"),
             Kind::Image { .. } => t!("model.kind.image"),
@@ -410,7 +467,7 @@ impl Kind {
     pub fn api_type(&self) -> &'static str {
         match self {
             Kind::Bars | Kind::Solid { .. } | Kind::Scene | Kind::Motion => "Colour",
-            Kind::Clock => "Xaml",
+            Kind::Clock | Kind::ProductionClock { .. } => "Xaml",
             Kind::Tone | Kind::Microphone { .. } | Kind::SystemAudio => "AudioInput",
             Kind::Image { .. } => "Image",
             Kind::Video { .. } => "Video",
@@ -452,6 +509,12 @@ impl Kind {
                 | Kind::VideoCall { .. }
                 | Kind::VideoDelay { .. }
         )
+    }
+
+    /// Sources that may bring more than two channels, to choose from with
+    /// `AudioCfg::source`.
+    pub fn has_channels(&self) -> bool {
+        self.has_audio() && !matches!(self, Kind::Tone | Kind::VideoCall { .. } | Kind::VideoDelay { .. })
     }
 
     pub fn has_picture(&self) -> bool {
@@ -614,6 +677,85 @@ impl Default for Border {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum ShapeKind {
+    #[default]
+    None,
+    Rectangle,
+    Ellipse,
+}
+
+/// A shape a picture is cut to. Its place and size are fractions of the
+/// picture, once cropped.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// Its centre.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Of a rectangle's corners: 1 rounds its shorter sides whole.
+    pub rounding: f32,
+    /// How far in the edge fades: 1 reaches the centre.
+    pub softness: f32,
+    /// Keeps what is outside the shape.
+    pub inverted: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            kind: ShapeKind::None,
+            x: 0.5,
+            y: 0.5,
+            w: 1.0,
+            h: 1.0,
+            rounding: 0.0,
+            softness: 0.0,
+            inverted: false,
+        }
+    }
+}
+
+impl Shape {
+    pub fn is_on(&self) -> bool {
+        self.kind != ShapeKind::None
+    }
+
+    /// Part way to another shape. From or to none, it opens from or grows into
+    /// the whole picture. Shapes of two kinds have nothing in between.
+    pub fn lerp(self, o: Shape, t: f32) -> Shape {
+        if t >= 1.0 || self == o {
+            return o;
+        }
+        let whole = |like: Shape| {
+            // An ellipse around the picture's corners.
+            let side = if like.kind == ShapeKind::Ellipse { 1.42 } else { 1.0 };
+            Shape { kind: like.kind, w: side, h: side, ..Shape::default() }
+        };
+        let (a, b) = match (self.is_on(), o.is_on()) {
+            (false, true) => (whole(o), o),
+            (true, false) => (self, whole(self)),
+            _ => (self, o),
+        };
+        if a.kind != b.kind || a.inverted != b.inverted {
+            return o;
+        }
+        let mid = |a: f32, b: f32| a + (b - a) * t;
+        Shape {
+            x: mid(a.x, b.x),
+            y: mid(a.y, b.y),
+            w: mid(a.w, b.w),
+            h: mid(a.h, b.h),
+            rounding: mid(a.rounding, b.rounding),
+            softness: mid(a.softness, b.softness),
+            ..b
+        }
+    }
+}
+
 /// One of up to ten pictures shown on top of an input.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Layer {
@@ -623,11 +765,21 @@ pub struct Layer {
     /// Left, right, top, bottom, as fractions of the source to remove.
     pub crop: [f32; 4],
     pub border: Border,
+    /// Replaces the border's own rounding.
+    #[serde(default)]
+    pub shape: Shape,
 }
 
 impl Layer {
     pub fn new(input: u64, placement: Placement) -> Self {
-        Self { input, visible: true, placement, crop: [0.0; 4], border: Border::default() }
+        Self {
+            input,
+            visible: true,
+            placement,
+            crop: [0.0; 4],
+            border: Border::default(),
+            shape: Shape::default(),
+        }
     }
 }
 
@@ -760,6 +912,10 @@ pub struct Effect {
     pub path: String,
     /// Limits the effect to part of the picture. Left, right, top, bottom.
     pub crop: [f32; 4],
+    /// An alpha mask's, instead of its image, with the border around it. Its
+    /// place is in the whole picture, whatever the crop.
+    pub shape: Shape,
+    pub border: Border,
 }
 
 /// A third-party sound plug-in in a chain, with its own saved settings.
@@ -778,6 +934,46 @@ pub struct PluginSlot {
     pub state: String,
 }
 
+/// Noise suppression on an input, a bus or Master.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct NoiseCfg {
+    pub enabled: bool,
+    /// From 0, the sound as it came, to 1, only what is left of it.
+    pub amount: f32,
+}
+
+impl Default for NoiseCfg {
+    fn default() -> Self {
+        Self { enabled: false, amount: 1.0 }
+    }
+}
+
+/// The channels of its source an input plays on its left and its right,
+/// counted from 1: the same one twice puts it on both.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct ChannelPick {
+    pub left: u8,
+    pub right: u8,
+}
+
+impl Default for ChannelPick {
+    fn default() -> Self {
+        Self { left: 1, right: 2 }
+    }
+}
+
+impl ChannelPick {
+    /// The highest channel that can be chosen, as many as SDI carries.
+    pub const MOST: u8 = 16;
+
+    /// Left and right, within 1 to `MOST` whatever a file says.
+    pub fn sides(self) -> [u8; 2] {
+        [self.left, self.right].map(|n| n.clamp(1, Self::MOST))
+    }
+}
+
 /// Per-input sound settings.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -792,13 +988,17 @@ pub struct AudioCfg {
     pub bus_levels: [f32; BUSES + 1],
     pub gain_db: f32,
     pub delay_ms: f32,
-    /// 0 stereo, 1 left only, 2 right only.
+    /// The source's channels to play, when chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ChannelPick>,
+    /// 0 stereo, 1 left only, 2 right only: of the two sides `source` gives.
     pub channel: u8,
     pub headphones: f32,
     pub eq: [f32; 10],
     pub comp_ratio: f32,
     pub comp_threshold: f32,
     pub gate_threshold: f32,
+    pub noise: NoiseCfg,
     pub visible: bool,
     pub pfl: bool,
     /// Run after the built-in treatment, before the fader.
@@ -824,12 +1024,14 @@ impl Default for AudioCfg {
             bus_levels: [1.0; BUSES + 1],
             gain_db: 0.0,
             delay_ms: 0.0,
+            source: None,
             channel: 0,
             headphones: 1.0,
             eq: [0.0; 10],
             comp_ratio: 1.0,
             comp_threshold: -20.0,
             gate_threshold: -90.0,
+            noise: NoiseCfg::default(),
             visible: true,
             pfl: false,
             plugins: Vec::new(),
@@ -1294,6 +1496,11 @@ pub struct OverlayCfg {
     /// Closes by itself after this long; 0 stays on.
     pub duration_ms: u32,
     pub border: Border,
+    /// Of a picture-in-picture: left, right, top, bottom, as fractions of the
+    /// source to remove. What is left keeps its place, as in a layer.
+    pub crop: [f32; 4],
+    /// Of a picture-in-picture. Replaces the border's own rounding.
+    pub shape: Shape,
 }
 
 impl Default for OverlayCfg {
@@ -1305,6 +1512,8 @@ impl Default for OverlayCfg {
             effect_ms: 500,
             duration_ms: 0,
             border: Border::default(),
+            crop: [0.0; 4],
+            shape: Shape::default(),
         }
     }
 }
@@ -1528,8 +1737,12 @@ pub const EDITING_PROFILES: [EditingProfile; 3] = [
 #[serde(default)]
 pub struct StreamCfg {
     pub enabled: bool,
+    /// An rtmp://, rtmps:// or srt:// address.
     pub url: String,
+    /// The stream key, or the stream id of an srt:// address.
     pub key: String,
+    /// Of an srt:// address, empty for none.
+    pub passphrase: String,
     /// Shares the encoder of destination 1 instead of its own quality.
     pub shared: bool,
     pub kbps: u32,
@@ -1547,6 +1760,7 @@ impl Default for StreamCfg {
             enabled: false,
             url: "rtmp://".into(),
             key: String::new(),
+            passphrase: String::new(),
             shared: true,
             kbps: 6000,
             audio_kbps: 160,
@@ -1554,6 +1768,43 @@ impl Default for StreamCfg {
             size: String::new(),
             rate_div: 1,
         }
+    }
+}
+
+impl StreamCfg {
+    /// Moves the stream id and passphrase written inside an srt:// address to
+    /// their own fields, which the screen hides and the session seals.
+    pub fn take_secrets(&mut self) {
+        if crate::srt::secrets(&self.url).is_empty() {
+            return;
+        }
+        let parts = crate::srt::split(&self.url);
+        self.url = parts.plain;
+        for (field, found) in [(&mut self.key, parts.stream_id), (&mut self.passphrase, parts.passphrase)] {
+            if !found.is_empty() {
+                *field = found;
+            }
+        }
+    }
+
+    /// The whole address, secrets included, as ffmpeg is given it.
+    pub fn address(&self) -> String {
+        if crate::srt::is_srt(&self.url) {
+            let mut c = self.clone();
+            c.take_secrets();
+            return crate::srt::join(&c.url, c.key.trim(), c.passphrase.trim());
+        }
+        let base = self.url.trim().trim_end_matches('/');
+        let key = self.key.trim();
+        if key.is_empty() { base.to_string() } else { format!("{base}/{key}") }
+    }
+
+    /// What must not be shown nor logged, as it is sent.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut found = vec![self.key.trim().to_string(), self.passphrase.trim().to_string()];
+        found.extend(crate::srt::secrets(&self.url));
+        found.retain(|s| !s.is_empty());
+        found
     }
 }
 
@@ -1566,6 +1817,72 @@ pub enum Route {
     MultiView,
     MultiView2,
     Input(u64),
+}
+
+/// The input counts a multiview can show.
+pub const MULTIVIEW_SIZES: [usize; 5] = [8, 10, 12, 16, 24];
+
+/// What a multiview shows: Preview and Output on top or not, how many inputs,
+/// and which ones.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MultiviewCfg {
+    pub on_top: bool,
+    /// One of `MULTIVIEW_SIZES`.
+    pub cells: usize,
+    /// The inputs in their order, or `picks` cell by cell.
+    pub chosen: bool,
+    pub picks: Vec<Option<u64>>,
+}
+
+impl MultiviewCfg {
+    pub fn new(on_top: bool, cells: usize) -> Self {
+        Self { on_top, cells, chosen: false, picks: Vec::new() }
+    }
+
+    /// The input count, held to one the layouts know.
+    pub fn size(&self) -> usize {
+        MULTIVIEW_SIZES.into_iter().find(|n| *n >= self.cells).unwrap_or(24)
+    }
+
+    /// Columns and rows of the inputs, and the share of the height they take.
+    /// With Preview and Output on top, cells keep the shape of the output and
+    /// the two big pictures take what is left.
+    pub fn grid(&self) -> (usize, usize, f32) {
+        let n = self.size();
+        if self.on_top {
+            let (cols, rows) = match n {
+                8 => (4, 2),
+                10 => (5, 2),
+                12 => (6, 2),
+                16 => (8, 2),
+                _ => (8, 3),
+            };
+            (cols, rows, rows as f32 / cols as f32)
+        } else {
+            let (cols, rows) = match n {
+                8 => (4, 2),
+                10 => (5, 2),
+                12 => (4, 3),
+                16 => (4, 4),
+                _ => (6, 4),
+            };
+            (cols, rows, 1.0)
+        }
+    }
+
+    /// The input in each cell.
+    pub fn inputs(&self, order: &[u64]) -> Vec<Option<u64>> {
+        (0..self.size())
+            .map(|n| if self.chosen { self.picks.get(n).copied().flatten() } else { order.get(n).copied() })
+            .collect()
+    }
+}
+
+impl Default for MultiviewCfg {
+    fn default() -> Self {
+        Self::new(true, 8)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -1597,21 +1914,6 @@ impl Default for SrtOut {
     }
 }
 
-/// The program with Master sound, offered on the network as an NDI or OMT source.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-#[serde(default)]
-pub struct NetOutCfg {
-    pub enabled: bool,
-    /// What receivers see after the computer's name.
-    pub name: String,
-}
-
-impl Default for NetOutCfg {
-    fn default() -> Self {
-        Self { enabled: false, name: "LiveCraft".into() }
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct BusCfg {
@@ -1619,13 +1921,22 @@ pub struct BusCfg {
     pub muted: bool,
     pub send_to_master: bool,
     pub device: String,
+    /// On the summed bus, before its plug-ins.
+    pub noise: NoiseCfg,
     /// Run on the summed bus, before its level.
     pub plugins: Vec<PluginSlot>,
 }
 
 impl Default for BusCfg {
     fn default() -> Self {
-        Self { level: 1.0, muted: false, send_to_master: false, device: String::new(), plugins: Vec::new() }
+        Self {
+            level: 1.0,
+            muted: false,
+            send_to_master: false,
+            device: String::new(),
+            noise: NoiseCfg::default(),
+            plugins: Vec::new(),
+        }
     }
 }
 
@@ -1694,15 +2005,19 @@ pub struct Project {
     pub playlist: Playlist,
     pub clocks: [ClockCfg; 2],
     pub show_clocks: bool,
+    /// Filled as the project is saved: a running desk keeps it in its replay.
+    pub replay: crate::replay::SavedReplay,
     pub records: [RecordCfg; 2],
     pub streams: [StreamCfg; 5],
     pub srt: [SrtOut; 4],
-    pub ndi_out: NetOutCfg,
-    pub omt_out: NetOutCfg,
+    /// Flat, as it also reads and writes the two fields it replaced.
+    #[serde(flatten)]
+    pub net_outs: NetOuts,
     pub master_level: f32,
     pub master_muted: bool,
     pub buses: [BusCfg; BUSES],
     pub master_device: String,
+    pub master_noise: NoiseCfg,
     /// Run on the Master sum, before its level.
     pub master_plugins: Vec<PluginSlot>,
     pub headphones_device: String,
@@ -1712,6 +2027,8 @@ pub struct Project {
     pub ftb_audio: bool,
     pub fullscreen_route: [Route; 2],
     pub fullscreen_monitor: [usize; 2],
+    /// `Route::MultiView` and `Route::MultiView2`.
+    pub multiviews: [MultiviewCfg; 2],
     pub shortcuts: Vec<Shortcut>,
     pub scripts: Vec<Script>,
     pub data_sources: Vec<DataSource>,
@@ -1736,7 +2053,11 @@ pub fn without_passphrase(url: &str) -> String {
 impl Project {
     /// A project file travels; keys and passphrases stay on this computer.
     pub fn without_secrets(mut self) -> Self {
-        self.streams.iter_mut().for_each(|s| s.key.clear());
+        for s in &mut self.streams {
+            s.take_secrets();
+            s.key.clear();
+            s.passphrase.clear();
+        }
         self.srt.iter_mut().for_each(|o| o.url = without_passphrase(&o.url));
         for i in &mut self.inputs {
             match &mut i.kind {
@@ -1784,15 +2105,16 @@ impl Project {
             playlist: Playlist::default(),
             clocks: [ClockCfg::new(ClockType::TimeRemaining, 2), ClockCfg::new(ClockType::Clock, 0)],
             show_clocks: true,
+            replay: Default::default(),
             records: [RecordCfg::new(true, 25000), RecordCfg::new(false, 6000)],
             streams: Default::default(),
             srt: Default::default(),
-            ndi_out: NetOutCfg::default(),
-            omt_out: NetOutCfg::default(),
+            net_outs: NetOuts::default(),
             master_level: 1.0,
             master_muted: false,
             buses: Default::default(),
             master_device: String::new(),
+            master_noise: NoiseCfg::default(),
             master_plugins: Vec::new(),
             headphones_device: String::new(),
             headphones_level: 1.0,
@@ -1800,6 +2122,7 @@ impl Project {
             ftb_audio: true,
             fullscreen_route: [Route::Output, Route::Output],
             fullscreen_monitor: [2, 3],
+            multiviews: [MultiviewCfg::new(true, 8), MultiviewCfg::new(false, 16)],
             shortcuts: Vec::new(),
             scripts: Vec::new(),
             data_sources: Vec::new(),

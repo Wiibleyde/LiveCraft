@@ -35,13 +35,11 @@ pub use windows::bind_as_lesser;
 #[cfg(windows)]
 pub use windows::registry;
 #[cfg(windows)]
-pub mod signature;
-#[cfg(windows)]
 pub use windows::{
     Library, LocalListener, LocalStream, ProcessTree, announce_running, connect_local, end_process_tree,
     end_process_tree_by_id, handle_count, has_exited, open_in_browser, open_sealed, optical_drives,
-    pass_on_foreground_leave, prepare_child, raise_window, read_some, seal, start_apart, system_language,
-    tie_children_to_this_process,
+    pass_on_foreground_leave, prepare_child, raise_this_thread, raise_window, read_some, seal, start_apart,
+    system_language, tie_children_to_this_process,
 };
 
 #[cfg(all(unix, test))]
@@ -50,7 +48,8 @@ pub use unix::socket_path;
 pub use unix::{
     Library, LocalListener, LocalStream, ProcessTree, announce_running, connect_local, end_process_tree,
     end_process_tree_by_id, handle_count, has_exited, open_in_browser, open_sealed, optical_drives,
-    prepare_child, raise_window, read_some, seal, system_language, tie_children_to_this_process,
+    prepare_child, raise_this_thread, raise_window, read_some, seal, system_language,
+    tie_children_to_this_process,
 };
 
 /// The windows a plug-in editor opens inside.

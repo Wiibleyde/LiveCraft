@@ -44,6 +44,9 @@ administrator rights.
 3. Alpha builds are not signed yet, so Windows SmartScreen may warn: click **More info**, then
    **Run anyway**. Checksums are in `SHA256SUMS.txt` next to the files.
 
+**[Code signing policy](CODE_SIGNING.md)**: free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
 Released builds are for Windows. Linux and macOS run from source for now (experimental, see
 [Platforms](#platforms)); packaged builds for them will follow.
 
@@ -75,11 +78,14 @@ settings.
 ## Features
 
 **Inputs.** Video files, image sequences, photo folders, lists, images, audio files, PowerPoint
-presentations, DVDs (a drive, a `VIDEO_TS` folder or an `.iso`, with titles and chapters), cameras and
+presentations (the next slide shown before it goes on air, any slide can be cued), DVDs (a drive, a
+`VIDEO_TS` folder or an `.iso`, with titles and chapters), cameras and
 microphones, screen capture, system audio, network streams (SRT, RTMP, RTSP, TS), NDI and OMT sources, web
 pages, video calls from a guest's browser with the program sent back, solid colours, test cards, clocks,
-and titles with presets, tickers, countdowns and a simple designer. Interlaced cameras, streams and files
-are deinterlaced, by themselves or on demand.
+a production clock for the presenter with a message from the operator, and titles with presets, tickers,
+countdowns and a designer (letter spacing, several objects set at once, an eyedropper on the preview or the
+output, objects used as masks). Interlaced cameras, streams and files are deinterlaced, by themselves or
+on demand.
 
 **Virtual sets.** Keyed presenters stand in a decor, behind a desk, and a virtual camera glides
 between presets from a card button, a named function or remote control. Two decors are drawn by
@@ -89,19 +95,22 @@ LiveCraft itself; any image or video can replace them.
 transition slots, a T-bar, fade to black and Quick Play.
 
 **Layers and overlays.** Scenes with layers, eight overlay channels that remember what they showed,
-picture-in-picture with borders, and a second mixer as an input.
+picture-in-picture placed by dragging it over the output, with crop, borders and shapes (rounded
+rectangle, ellipse), and a second mixer as an input.
 
 **Picture.** Colour correction, chroma, luma and colour keys, LUTs (`.cube` and PNG), blur, sharpen
-and alpha masks, plus scopes and safe areas.
+and alpha masks from an image or a shape, plus scopes and safe areas.
 
-**Audio.** Master and buses A to G, per-input gate, compressor, ten-band EQ, delay, solo and
-headphones, with several output devices. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
+**Audio.** Master and buses A to G, noise suppression on any of them or on an input, per-input gate,
+compressor, ten-band EQ, delay, solo and headphones, with several output devices. An input plays the two channels chosen
+among up to 16 of its source. [CLAP](https://cleveraudio.org) plug-ins on any input, bus
 or Master, with their own windows and their settings saved in the project. LiveCraft looks for them
 in the standard CLAP folders and in `CLAP_PATH`.
 
-**Outputs.** Two recorders, up to five stream destinations sharing one encode, with sound and picture
+**Outputs.** Two recorders, up to five stream destinations (RTMP or SRT) sharing one encode, with sound and picture
 kept on one shared clock over long recordings, separate recordings per
-input, SRT output, the program with sound as an NDI or OMT source, fullscreen and external windows,
+input, SRT output, up to eight NDI or OMT sources, each with its own picture (program, preview, multiview or an
+input) and sound (Master, a bus or the input's own), fullscreen and external windows,
 multiview. New recordings and streams use the graphics card's H.264 encoder by default (NVENC, Quick Sync or
 AMF, the first that passes a test encode), and libx264 when none does. A saved project keeps the codec it had. A recording can be set by quality (0 to 100) instead of a bitrate, which gives a steady picture
 quality at a size that follows the picture; streams and replay buffers keep their bitrate.
@@ -112,7 +121,8 @@ the separate recordings per input and recordings with an editing profile always 
 (they take only a division of the rate), as a smaller size on those would cost processor time. When the
 processor composes, every output is made at the project's size, and only the frame rate division applies.
 
-**Show tools.** Instant replay with events and tags and marks that stay exact when frames are dropped, playlists, triggers, data sources from CSV,
+**Show tools.** Instant replay on up to 16 angles, each with its own offset in frames, with events and tags and
+marks that stay exact when frames are dropped, driven from the window, a control surface or a script, and exported by function as one MP4 per angle; playlists, triggers, data sources from CSV,
 scripts, VISCA PTZ control, a telestrator, video delays that show an input again with its sound up to
 ten seconds later, and a web controller for phones and tablets.
 
@@ -205,8 +215,8 @@ The full list is in the [roadmap](ROADMAP.md).
 `--livecheck` runs the path of a real show through devices Windows sees as real. A
 [Softcam](https://github.com/tshino/softcam) virtual camera shows a counting pattern and
 [VB-CABLE](https://vb-audio.com/Cable/) carries a 1 kHz tone; LiveCraft opens them as a camera and a
-microphone, streams program over RTMP and SRT to its own [MediaMTX](https://github.com/bluenviron/mediamtx)
-on free local ports, then reads both streams back and checks that the count keeps moving and the tone
+microphone, streams program over RTMP and SRT (two stream destinations sharing one encode, and an SRT output)
+to its own [MediaMTX](https://github.com/bluenviron/mediamtx) on free local ports, then reads every stream back and checks that the count keeps moving and the tone
 is there. CI runs it on every pull request, along with three deliberately broken runs
 (`--break freeze`, `--break silence`, `--break drop`) that must fail.
 

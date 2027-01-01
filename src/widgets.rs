@@ -1,8 +1,9 @@
 //! Small drawing helpers and window content that holds no state of its own.
 
 use crate::frame::Frame;
-use crate::model::{Border, Input, Layer, Placement, Project};
+use crate::model::{Border, Input, Layer, NoiseCfg, Placement, Project, Shape, ShapeKind};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
+use std::sync::Arc;
 
 pub const BG: Color32 = Color32::from_rgb(19, 19, 20);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 29);
@@ -424,18 +425,160 @@ pub fn placement_editor(ui: &mut egui::Ui, p: &mut Placement) {
         }
     });
     ui.add(egui::Slider::new(&mut p.scale, 0.05..=1.0).text(t!("widgets.size")));
-    ui.add(egui::Slider::new(&mut p.x, -0.5..=1.0).text(t!("widgets.horizontal")));
-    ui.add(egui::Slider::new(&mut p.y, -0.5..=1.0).text(t!("widgets.vertical")));
+    ui.add(egui::Slider::new(&mut p.x, -1.0..=1.0).text(t!("widgets.horizontal")));
+    ui.add(egui::Slider::new(&mut p.y, -1.0..=1.0).text(t!("widgets.vertical")));
 }
 
-pub fn border_editor(ui: &mut egui::Ui, b: &mut Border) {
+/// `rounding`: whether the border's own corners are used, not a shape's.
+pub fn border_editor(ui: &mut egui::Ui, b: &mut Border, rounding: bool) {
     ui.horizontal(|ui| {
         ui.label(t!("widgets.border"));
         ui.color_edit_button_srgb(&mut b.color);
         ui.add(egui::DragValue::new(&mut b.thickness).range(0.0..=40.0).suffix(" px"));
-        ui.label(t!("widgets.rounding"));
-        ui.add(egui::DragValue::new(&mut b.radius).range(0.0..=200.0).suffix(" px"));
+        if rounding {
+            ui.label(t!("widgets.rounding"));
+            ui.add(egui::DragValue::new(&mut b.radius).range(0.0..=200.0).suffix(" px"));
+        }
     });
+}
+
+/// The shape a picture is cut to. `none` names the choice of no shape, and
+/// `aspect` is the picture's own, once cropped.
+pub fn shape_editor(ui: &mut egui::Ui, s: &mut Shape, none: &str, aspect: f32) {
+    ui.horizontal(|ui| {
+        ui.label(t!("widgets.shape"));
+        ui.selectable_value(&mut s.kind, ShapeKind::None, none);
+        ui.selectable_value(&mut s.kind, ShapeKind::Rectangle, t!("widgets.shape_rectangle"));
+        ui.selectable_value(&mut s.kind, ShapeKind::Ellipse, t!("widgets.shape_ellipse"));
+        if s.kind == ShapeKind::Ellipse && ui.button(t!("widgets.shape_circle")).clicked() {
+            // Both sides stay within the sliders below.
+            let across = (s.w * aspect).min(s.h).max(0.05 * aspect.max(1.0)).min(aspect.min(1.0));
+            (s.w, s.h) = (across / aspect, across);
+        }
+    });
+    if !s.is_on() {
+        return;
+    }
+    ui.checkbox(&mut s.inverted, t!("widgets.shape_inverted"));
+    ui.add(egui::Slider::new(&mut s.x, 0.0..=1.0).text(t!("widgets.shape_x")));
+    ui.add(egui::Slider::new(&mut s.y, 0.0..=1.0).text(t!("widgets.shape_y")));
+    ui.add(egui::Slider::new(&mut s.w, 0.05..=1.0).text(t!("widgets.shape_width")));
+    ui.add(egui::Slider::new(&mut s.h, 0.05..=1.0).text(t!("widgets.shape_height")));
+    if s.kind == ShapeKind::Rectangle {
+        ui.add(egui::Slider::new(&mut s.rounding, 0.0..=1.0).text(t!("widgets.shape_rounding")));
+    }
+    ui.add(egui::Slider::new(&mut s.softness, 0.0..=1.0).text(t!("widgets.shape_softness")));
+}
+
+/// The picture an eyedropper is used on, and the colour clicked in it. `tex`
+/// may be smaller than `picture`, which is only asked for on a click.
+pub fn pick_colour(
+    ui: &mut egui::Ui,
+    tex: egui::TextureId,
+    size: egui::Vec2,
+    picture: impl FnOnce() -> Option<Arc<Frame>>,
+) -> Option<[u8; 3]> {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    ui.painter().image(tex, rect, full_uv(), Color32::WHITE);
+    let r = named(r, t!("widgets.eyedropper_picture")).on_hover_cursor(egui::CursorIcon::Crosshair);
+    let pos = r.interact_pointer_pos().filter(|_| r.clicked())?;
+    let f = picture()?;
+    let x = (((pos.x - rect.left()) / rect.width() * f.w as f32) as usize).min(f.w - 1);
+    let y = (((pos.y - rect.top()) / rect.height() * f.h as f32) as usize).min(f.h - 1);
+    let i = (y * f.w + x) * 4;
+    Some([f.data[i], f.data[i + 1], f.data[i + 2]])
+}
+
+/// The shape of what a crop leaves of a picture.
+pub fn cropped_aspect(aspect: f32, crop: [f32; 4]) -> f32 {
+    aspect * (1.0 - crop[0] - crop[1]).max(0.01) / (1.0 - crop[2] - crop[3]).max(0.01)
+}
+
+pub fn noise_editor(ui: &mut egui::Ui, n: &mut NoiseCfg) {
+    ui.checkbox(&mut n.enabled, RichText::new(t!("widgets.noise")).strong());
+    let ms = crate::dsp::NOISE_FRAMES * 1000 / crate::clock::AUDIO_RATE;
+    ui.label(RichText::new(t!("widgets.noise_hint", ms = ms)).small().color(DIM));
+    if n.enabled {
+        ui.add(egui::Slider::new(&mut n.amount, 0.0..=1.0).text(t!("widgets.noise_amount")));
+    }
+}
+
+/// The box a picture is placed in: the output's shape, at a fixed width.
+fn layout_area(ui: &mut egui::Ui, aspect: f32) -> Rect {
+    let width = 340.0;
+    let (area, _) = ui.allocate_exact_size(vec2(width, width / aspect), Sense::hover());
+    ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+    area
+}
+
+/// Follows a drag of a placed picture: it moves, or with Shift resizes.
+fn drag_placement(ui: &egui::Ui, resp: &egui::Response, p: &mut Placement, area: Rect) {
+    if !resp.dragged() {
+        return;
+    }
+    let d = resp.drag_delta();
+    if ui.input(|i| i.modifiers.shift) {
+        p.scale = (p.scale + d.x / area.width()).clamp(0.05, 1.0);
+    } else {
+        p.x += d.x / area.width();
+        p.y += d.y / area.height();
+    }
+}
+
+/// The names of a crop's sides, in the order they are kept.
+pub fn crop_names() -> [&'static str; 4] {
+    [
+        t!("input_settings.crop_left"),
+        t!("input_settings.crop_right"),
+        t!("input_settings.crop_top"),
+        t!("input_settings.crop_bottom"),
+    ]
+}
+
+pub fn crop_editor(ui: &mut egui::Ui, crop: &mut [f32; 4]) {
+    for (side, name) in crop.iter_mut().zip(crop_names()) {
+        ui.add(egui::Slider::new(side, 0.0..=0.9).text(name));
+    }
+}
+
+/// Places one picture over what it covers: drag to move, with Shift to resize.
+/// Its frame is what the crop leaves of it.
+pub fn placement_canvas(
+    ui: &mut egui::Ui,
+    behind: Option<egui::TextureId>,
+    p: &mut Placement,
+    crop: [f32; 4],
+    label: &str,
+    aspect: f32,
+) {
+    let area = layout_area(ui, aspect);
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    if let Some(t) = behind {
+        painter.image(t, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    let frame = |p: &Placement| {
+        let at = |x: f32, y: f32| area.min + area.size() * vec2(p.x + x * p.scale, p.y + y * p.scale);
+        Rect::from_min_max(at(crop[0], crop[2]), at(1.0 - crop[1], 1.0 - crop[3]))
+    };
+    let id = ui.scope_id().with("placement");
+    // Dragged outside, it must still be there to be caught again.
+    let held = frame(p).intersect(area);
+    let held = if held.is_positive() { held } else { area };
+    let resp = named(ui.interact(held, id, Sense::click_and_drag()), label);
+    drag_placement(ui, &resp, p, area);
+    let r = frame(p);
+    if !r.is_positive() {
+        return;
+    }
+    painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(ORANGE.r(), ORANGE.g(), ORANGE.b(), 50));
+    painter.rect_stroke(r, 0.0, Stroke::new(1.5, ORANGE), egui::StrokeKind::Inside);
+    painter.text(
+        r.left_top() + vec2(4.0, 3.0),
+        egui::Align2::LEFT_TOP,
+        label,
+        egui::FontId::proportional(11.0),
+        Color32::WHITE,
+    );
 }
 
 /// Layout box: drag a layer to move it, with Shift to resize it.
@@ -446,9 +589,7 @@ pub fn layers_canvas(
     selected: usize,
     aspect: f32,
 ) -> Option<usize> {
-    let width = 340.0;
-    let (area, _) = ui.allocate_exact_size(vec2(width, width / aspect), Sense::hover());
-    ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+    let area = layout_area(ui, aspect);
     let mut clicked = None;
     for (n, l) in layers.iter_mut().enumerate() {
         if !l.visible {
@@ -463,15 +604,7 @@ pub fn layers_canvas(
         if resp.clicked() || resp.drag_started() {
             clicked = Some(n);
         }
-        if resp.dragged() {
-            let d = resp.drag_delta();
-            if ui.input(|i| i.modifiers.shift) {
-                l.placement.scale = (l.placement.scale + d.x / area.width()).clamp(0.05, 1.0);
-            } else {
-                l.placement.x += d.x / area.width();
-                l.placement.y += d.y / area.height();
-            }
-        }
+        drag_placement(ui, &resp, &mut l.placement, area);
         let color = if n == selected { ORANGE } else { BRIGHT_BLUE };
         let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 50);
         ui.painter().rect_filled(r, 0.0, fill);

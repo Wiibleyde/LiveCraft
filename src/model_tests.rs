@@ -35,19 +35,29 @@ fn older_files_keep_opening() {
     let p = v.as_object_mut().unwrap();
     p.remove("overlay_last");
     p.remove("layer_templates");
+    p.remove("multiviews");
     p.remove("hardware_decoding");
     p.remove("master_plugins");
+    p.remove("master_noise");
     for bus in p["buses"].as_array_mut().unwrap() {
         bus.as_object_mut().unwrap().remove("plugins");
+        bus.as_object_mut().unwrap().remove("noise");
     }
+    p.remove("net_outs");
+    p.remove("replay");
     p.remove("ndi_out");
     p.remove("omt_out");
+    for overlay in p["overlay_cfg"].as_array_mut().unwrap() {
+        overlay.as_object_mut().unwrap().remove("crop");
+        overlay.as_object_mut().unwrap().remove("shape");
+    }
     // Outputs saved before they had a size and rate of their own.
     for list in ["records", "streams", "srt"] {
         for output in p[list].as_array_mut().unwrap() {
             let o = output.as_object_mut().unwrap();
             o.remove("size");
             o.remove("rate_div");
+            o.remove("passphrase");
         }
     }
     for input in p["inputs"].as_array_mut().unwrap() {
@@ -57,6 +67,8 @@ fn older_files_keep_opening() {
         let audio = i["audio"].as_object_mut().unwrap();
         audio.remove("delay_ms");
         audio.remove("plugins");
+        audio.remove("noise");
+        audio.remove("source");
         if let Some(title) = i["kind"].get_mut("Title").and_then(|t| t.as_object_mut()) {
             title.remove("font");
             title.remove("size");
@@ -65,8 +77,19 @@ fn older_files_keep_opening() {
     let back: Project = serde_json::from_value(v).unwrap();
     assert_eq!(back.inputs.len(), Project::sample().inputs.len());
     assert!(back.hardware_decoding, "the card helps unless someone turned it off");
-    assert_eq!(back.ndi_out, NetOutCfg::default(), "les sorties réseau restent éteintes");
-    assert!(!back.omt_out.enabled);
+    assert_eq!(back.net_outs, NetOuts::default(), "les sorties réseau restent éteintes");
+    let noise = back.inputs.iter().map(|i| i.audio.noise).chain(back.buses.iter().map(|b| b.noise));
+    assert!(noise.chain([back.master_noise]).all(|n| !n.enabled), "the sound is left as it was");
+    assert!(back.overlay_cfg.iter().all(|c| c.crop == [0.0; 4]), "overlays keep their whole picture");
+    assert!(back.inputs.iter().all(|i| i.audio.source.is_none()), "each input keeps the sound it had");
+    assert_eq!(back.replay, Default::default(), "no angle is moved");
+    let [first, second] = &back.multiviews;
+    assert_eq!(
+        (first.on_top, first.size(), second.on_top, second.size()),
+        (true, 8, false, 16),
+        "the two layouts of before"
+    );
+    assert!(!first.chosen && !second.chosen);
     assert!(
         back.inputs.iter().all(|i| i.deinterlace.is_none()),
         "a file saved before the setting chose nothing"
@@ -75,7 +98,22 @@ fn older_files_keep_opening() {
     let own = |size: &str, div: u32| (size.is_empty(), div);
     assert!(back.records.iter().all(|r| own(&r.size, r.rate_div) == (true, 1)));
     assert!(back.streams.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
+    assert!(back.streams.iter().all(|s| s.passphrase.is_empty()));
     assert!(back.srt.iter().all(|s| own(&s.size, s.rate_div) == (true, 1)));
+}
+
+/// Layers, overlays and masks saved before there were shapes stay as they were.
+#[test]
+fn older_layers_and_masks_have_no_shape() {
+    let layer = r#"{"input":1,"visible":true,"placement":{"x":0.1,"y":0.1,"scale":0.5},
+        "crop":[0.0,0.0,0.0,0.0],"border":{"color":[1,2,3],"thickness":4.0,"radius":5.0}}"#;
+    let layer: Layer = serde_json::from_str(layer).unwrap();
+    assert_eq!((layer.shape, layer.border.radius), (Shape::default(), 5.0));
+    let mask =
+        r#"{"kind":"AlphaMask","enabled":true,"strength":0.4,"path":"m.png","crop":[0.0,0.0,0.0,0.0]}"#;
+    let mask: Effect = serde_json::from_str(mask).unwrap();
+    assert!(!mask.shape.is_on() && mask.path == "m.png");
+    assert!(!OverlayCfg::default().shape.is_on());
 }
 
 /// A camera's pictures carry no flag, so Auto looks at every one of them and
@@ -103,6 +141,26 @@ fn a_project_saved_before_deinterlacing_opens_with_its_cameras_off() {
     let chosen = r#"{"inputs":[{"id":1,"name":"Cam","kind":{"Camera":{"device":"x","ptz_host":""}},"deinterlace":"Auto"}]}"#;
     let p: Project = serde_json::from_str(chosen).unwrap();
     assert_eq!(p.inputs[0].deinterlacing(), Deinterlace::Auto);
+}
+
+/// Channels are written only once chosen, and kept in range whatever a file
+/// edited by hand says.
+#[test]
+fn the_channels_chosen_are_saved_and_nothing_is_written_until_then() {
+    let old = r#"{"inputs":[{"id":1,"name":"NDI","kind":{"Ndi":{"source":"x"}},"audio":{"volume":0.5,"channel":1}}]}"#;
+    let mut p: Project = serde_json::from_str(old).unwrap();
+    assert_eq!((p.inputs[0].audio.source, p.inputs[0].audio.channel), (None, 1));
+    assert!(!serde_json::to_string(&p).unwrap().contains(r#""source":null"#));
+    p.inputs[0].audio.source = Some(ChannelPick { left: 5, right: 6 });
+    let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.inputs[0].audio.source, Some(ChannelPick { left: 5, right: 6 }));
+    let odd = old.replace(r#""channel":1"#, r#""source":{"left":0,"right":99}"#);
+    let p: Project = serde_json::from_str(&odd).unwrap();
+    assert_eq!(p.inputs[0].audio.source.unwrap().sides(), [1, 16]);
+    assert!(p.inputs[0].kind.has_channels());
+    for k in [Kind::Tone, Kind::Bars, Kind::VideoDelay { source: None, ms: 0 }] {
+        assert!(!k.has_channels(), "{k:?}");
+    }
 }
 
 #[test]
@@ -147,13 +205,43 @@ fn an_editor_only_writes_what_it_changed() {
 fn a_project_file_leaves_its_secrets_behind() {
     let mut p = Project::blank();
     p.streams[0].key = "cle".into();
+    p.streams[1].url = "srt://h:9000?StreamID=abc&latency=200&passphrase=abc".into();
+    p.streams[2].passphrase = "abc".into();
     p.srt[0].url = "srt://h:9000?mode=caller&passphrase=abc&latency=200".into();
     let url = "srt://h:1?passphrase=abc".to_string();
     p.inputs.push(Input::new(1, "N", Kind::Network { url, buffer_ms: 0 }));
     let p = p.without_secrets();
     assert_eq!(p.streams[0].key, "");
+    assert_eq!(p.streams[1].url, "srt://h:9000?latency=200");
+    assert!(p.streams.iter().all(|s| s.key.is_empty() && s.passphrase.is_empty()));
     assert_eq!(p.srt[0].url, "srt://h:9000?mode=caller&latency=200");
     assert_eq!(p.inputs[0].kind, Kind::Network { url: "srt://h:1".into(), buffer_ms: 0 });
+}
+
+/// The key and passphrase of an srt:// destination are put in its address in
+/// place, wherever they were typed, and those of the address win: it was
+/// pasted whole.
+#[test]
+fn an_srt_destination_is_addressed_with_its_key_and_passphrase() {
+    let dest = |url: &str, key: &str, passphrase: &str| StreamCfg {
+        url: url.into(),
+        key: key.into(),
+        passphrase: passphrase.into(),
+        ..StreamCfg::default()
+    };
+    let whole = "srt://h:9000?latency=200&streamid=publish%3Aa%20b&passphrase=0123%2F56789";
+    assert_eq!(dest(" SRT://h:9000?latency=200 ", " publish:a b ", "0123/56789").address(), whole);
+    let pasted = "srt://h:9000?passphrase=0123%2f56789&latency=200&streamid=publish:a%20b";
+    let mut c = dest(pasted, "old", "");
+    assert_eq!(c.address(), whole);
+    assert_eq!(c.secrets(), ["old", "publish:a b", "0123/56789"]);
+    c.take_secrets();
+    assert_eq!(c, dest("srt://h:9000?latency=200", "publish:a b", "0123/56789"));
+    // One that holds none is left as it is being typed.
+    let mut typed = dest("SRT://h:9000?", "k", "");
+    typed.take_secrets();
+    assert_eq!(typed.url, "SRT://h:9000?");
+    assert_eq!(dest("rtmp://h/app/", " k ", "unused").address(), "rtmp://h/app/k");
 }
 
 #[test]

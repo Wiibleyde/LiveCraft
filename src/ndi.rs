@@ -319,7 +319,7 @@ impl Sender {
     pub fn new(name: &str) -> Result<Self, String> {
         let api = api()?;
         let name = CString::new(name).map_err(|_| t!("ndi.bad_name"))?;
-        // The program is already paced by the mixer: a second clock here would
+        // Pictures are already paced by the mixer: a second clock here would
         // only make the mixer wait.
         let settings =
             SendCreate { name: name.as_ptr(), groups: null(), clock_video: false, clock_audio: false };
@@ -337,7 +337,8 @@ impl netvideo::Sender for Sender {
         let frame = VideoFrame {
             xres: f.w as i32,
             yres: f.h as i32,
-            // The program is opaque: saying so spares the receivers the alpha.
+            // Premultiplied, so without its alpha a picture is over black, as
+            // the program is: saying there is none spares the receivers it.
             fourcc: RGBX,
             rate_n: fps as i32,
             rate_d: 1,

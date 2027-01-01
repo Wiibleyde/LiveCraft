@@ -53,6 +53,31 @@ impl SetMove {
     }
 }
 
+/// An input's layers gliding from where they stood to a layout's places.
+#[derive(Clone)]
+pub struct LayerGlide {
+    pub from: Vec<Layer>,
+    pub started: Instant,
+    pub ms: u32,
+}
+
+impl LayerGlide {
+    fn progress(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.started).as_secs_f32() * 1000.0 / self.ms.max(1) as f32).min(1.0)
+    }
+}
+
+/// `from` part way to `to`: place, crop and shape move, the rest is the layer's own.
+fn layer_between(from: &Layer, to: &Layer, t: f32) -> Layer {
+    let mut l = *to;
+    l.placement = from.placement.lerp(to.placement, t);
+    l.shape = from.shape.lerp(to.shape, t);
+    for k in 0..4 {
+        l.crop[k] = from.crop[k] + (to.crop[k] - from.crop[k]) * t;
+    }
+    l
+}
+
 /// The parts of the project the mixer reads, rebuilt only on change.
 pub struct Snapshot {
     pub version: u64,
@@ -61,6 +86,7 @@ pub struct Snapshot {
     pub w: usize,
     pub h: usize,
     pub fps: u32,
+    pub multiviews: [MultiviewCfg; 2],
 }
 
 /// What closing an input removed, so Undo can put it all back.
@@ -124,6 +150,9 @@ impl ShowClock {
 pub struct State {
     pub project: Project,
     pub clock: ShowClock,
+    /// The line the Production Clock inputs show the presenter under the
+    /// clock. Like the show clock, it lasts for the session only.
+    pub clock_message: String,
     pub trans: Option<Trans>,
     /// Hand-held transition position, 0..1, while the T-bar is off its rest.
     pub tbar: f32,
@@ -139,6 +168,7 @@ pub struct State {
     pub playlist_next: Option<Instant>,
     pub mix_fades: HashMap<u64, MixFade>,
     pub set_moves: HashMap<u64, SetMove>,
+    pub layer_glides: HashMap<u64, LayerGlide>,
     pub undo: Option<Closed>,
     /// Inputs that Pause Inputs stopped, the ones to start again.
     pub paused_by_desk: Vec<u64>,
@@ -156,6 +186,7 @@ impl State {
         Self {
             project,
             clock: ShowClock::default(),
+            clock_message: String::new(),
             trans: None,
             tbar: 0.0,
             overlay_shown: shown,
@@ -170,6 +201,7 @@ impl State {
             playlist_next: None,
             mix_fades: HashMap::new(),
             set_moves: HashMap::new(),
+            layer_glides: HashMap::new(),
             undo: None,
             paused_by_desk: Vec::new(),
             padlock: false,
@@ -188,10 +220,12 @@ impl State {
         self.project.inputs.iter_mut().find(|i| i.id == id)
     }
 
-    /// The stream keys of the project, trimmed as they are sent, for hiding
-    /// them wherever a text may hold one (`outputs::mask_keys`).
+    /// The stream keys of the project, trimmed as they are sent, and the SRT
+    /// passphrases and stream ids, for hiding them wherever a text may hold
+    /// one (`outputs::mask_keys`).
     pub fn stream_keys(&self) -> Vec<String> {
-        self.project.streams.iter().map(|d| d.key.trim().to_string()).collect()
+        let streams = self.project.streams.iter().flat_map(StreamCfg::secrets);
+        streams.chain(self.project.srt.iter().flat_map(|o| crate::srt::secrets(&o.url))).collect()
     }
 
     /// For sound-only changes: the picture has nothing to redo.
@@ -213,6 +247,7 @@ impl State {
             w: p.out_w,
             h: p.out_h,
             fps: p.fps,
+            multiviews: p.multiviews.clone(),
         });
         self.snapshot = Some(snap.clone());
         snap
@@ -570,6 +605,7 @@ impl State {
         // The resting view is the chosen preset itself, so nothing else
         // needs to change when a move ends.
         self.set_moves.retain(|_, m| m.progress(now) < 1.0);
+        self.layer_glides.retain(|_, g| g.progress(now) < 1.0);
     }
 
     fn finish_mix_fades(&mut self, now: Instant) {
@@ -627,6 +663,44 @@ impl State {
             Some(m) => m.from.toward(target, m.progress(now)),
             None => target,
         })
+    }
+
+    /// Moves an input's layers to a layout's places, the first layer to the
+    /// first place and so on; the pictures in them stay. Over `ms` they glide
+    /// there from where they stand, even part way through another glide.
+    pub fn apply_layout(&mut self, id: u64, layout: &LayerTemplate, ms: u32, now: Instant) -> bool {
+        let Some(from) = self.layer_view(id, now) else { return false };
+        let Some(input) = self.input_mut(id) else { return false };
+        for (l, place) in input.layers.iter_mut().zip(&layout.layers) {
+            l.placement = place.placement;
+            l.crop = place.crop;
+            l.border = place.border;
+            l.shape = place.shape;
+        }
+        let moved = input.layers != from;
+        if ms > 0 && moved {
+            self.layer_glides.insert(id, LayerGlide { from, started: now, ms });
+        } else {
+            self.layer_glides.remove(&id);
+        }
+        true
+    }
+
+    /// An input's layers as they stand at `now`.
+    pub fn layer_view(&self, id: u64, now: Instant) -> Option<Vec<Layer>> {
+        let layers = &self.input(id)?.layers;
+        let Some(g) = self.layer_glides.get(&id) else { return Some(layers.clone()) };
+        let p = g.progress(now);
+        let t = p * p * (3.0 - 2.0 * p);
+        // A layer added, removed or moved since the glide started rests where it is.
+        let start = |n: usize, l: &Layer| g.from.get(n).filter(|f| f.input == l.input);
+        Some(
+            layers
+                .iter()
+                .enumerate()
+                .map(|(n, l)| start(n, l).map_or(*l, |f| layer_between(f, l, t)))
+                .collect(),
+        )
     }
 
     pub fn on_air(&self) -> HashSet<u64> {
@@ -769,6 +843,7 @@ impl State {
                 s.route = Route::Output;
             }
         }
+        p.net_outs.iter_mut().for_each(|o| o.forget_input(id));
         let mut index = 0;
         let mut removed_before = 0;
         p.playlist.items.retain(|item| {
@@ -792,6 +867,7 @@ impl State {
         }
         self.mix_fades.remove(&id);
         self.set_moves.remove(&id);
+        self.layer_glides.remove(&id);
         self.undo = Some(closed);
         self.solo.remove(&id);
         self.version += 1;

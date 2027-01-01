@@ -8,6 +8,11 @@ pub fn s16_args() -> [String; 6] {
     ["-f", "s16le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2"].map(String::from)
 }
 
+/// The same with all the channels the filter before it gives.
+pub fn s16_every_args() -> [String; 4] {
+    ["-f", "s16le", "-ar", &AUDIO_RATE.to_string()].map(String::from)
+}
+
 /// One sample as a float, full scale being 1.
 pub fn from_s16(sample: i16) -> f32 {
     sample as f32 / 32768.0

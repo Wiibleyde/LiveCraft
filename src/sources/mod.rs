@@ -23,11 +23,12 @@ pub(crate) use rt::*;
 use synth::*;
 pub(crate) use synth::{PastEnd, Viewer};
 
+use crate::channels::{self, FADE, Picker, SoundLog};
 use crate::clock::AUDIO_RATE;
 use crate::decode::{self, Hardware};
 use crate::deinterlace::{self, Origin};
 use crate::frame::Frame;
-use crate::model::{Deinterlace, Input, Kind, ListItem, TitleObject, TitleStyle};
+use crate::model::{ChannelPick, Deinterlace, Input, Kind, ListItem, TitleObject, TitleStyle};
 use crate::netvideo::{self, Net};
 use crate::nv12::{Matrix, Nv12};
 use crate::playout::{self, Playout};
@@ -77,6 +78,8 @@ pub fn start_seeded(
     let waits = input.kind.has_timeline() || countdown;
     let rt = if let Kind::VideoCall { .. } = input.kind {
         InputRt::for_call()
+    } else if let Kind::Ndi { .. } | Kind::Omt { .. } = input.kind {
+        InputRt::for_lumps()
     } else if let Kind::Network { url, buffer_ms } = &input.kind
         && !crate::audio::may_run_ahead(url)
     {
@@ -85,6 +88,7 @@ pub fn start_seeded(
         InputRt::new(has_audio, !waits)
     };
     rt.set_deinterlace(input.deinterlacing());
+    rt.set_pick(input.audio.source);
     rt.seed(seed);
     if let Some(r) = resume {
         if waits {
@@ -129,6 +133,8 @@ fn run(rt: Arc<InputRt>, kind: Kind, w: usize, h: usize, fps: u32, hardware: boo
         }
         // These are built by the mixer, which sees all the inputs.
         Kind::Scene | Kind::Mix { .. } | Kind::VirtualSet { .. } | Kind::VideoDelay { .. } => {}
+        // Drawn by the engine, which reads the clocks (`production_clock.rs`).
+        Kind::ProductionClock { .. } => {}
         Kind::Tone => {
             if let Some(ring) = &rt.audio {
                 run_tone(&rt, ring);

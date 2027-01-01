@@ -269,6 +269,114 @@ fn overlay_picture_in_picture_stays_in_its_box() {
     assert_eq!(out.data[(10 * 100 + 10) * 4 + 1], 0);
 }
 
+#[test]
+fn a_cropped_overlay_keeps_its_place_as_it_wipes_on() {
+    // Red on the left half of the source, green on the right.
+    let mut pic = Frame::solid(100, 100, [255, 0, 0]);
+    pic.fill_round(50.0, 0.0, 50.0, 100.0, 0.0, [0, 255, 0], 255);
+    let pic = Arc::new(pic);
+    let cfg = OverlayCfg {
+        pip: true,
+        placement: Placement { x: 0.2, y: 0.2, scale: 0.6 },
+        crop: [0.5, 0.0, 0.0, 0.5],
+        effect: TransKind::Wipe,
+        ..OverlayCfg::default()
+    };
+    let shown = |t: f32| {
+        let mut out = Frame::solid(100, 100, [0, 0, 0]);
+        draw_overlay(&mut out, &pic, &OverlayDraw { id: 1, t, cfg });
+        [(30, 30), (55, 30), (75, 30), (55, 60)].map(|(x, y)| {
+            let i = (y * 100 + x) * 4;
+            [out.data[i], out.data[i + 1]]
+        })
+    };
+    let (black, green) = ([0, 0], [0, 255]);
+    assert_eq!(shown(1.0), [black, green, green, black], "only the top right quarter is left");
+    assert_eq!(shown(0.5), [black, green, black, black], "half of what is left, from its own edge");
+}
+
+/// A round camera bubble with its border, over what is behind.
+#[test]
+fn a_layer_is_cut_to_a_circle_with_its_border_around_it() {
+    let pic = Arc::new(Frame::solid(1920, 1080, [0, 0, 255]));
+    let mut l = Layer::new(1, Placement { x: 0.25, y: 0.25, scale: 0.5 });
+    l.border = Border { color: [255, 0, 0], thickness: 20.0, radius: 0.0 };
+    l.shape = Shape { kind: ShapeKind::Ellipse, w: 9.0 / 16.0, ..Shape::default() };
+    let seen = |l: &Layer, x: usize, y: usize| {
+        let mut out = Frame::solid(1920, 1080, [0, 90, 0]);
+        draw_layer(&mut out, &pic, l, 255);
+        let i = (y * 1920 + x) * 4;
+        [out.data[i], out.data[i + 1], out.data[i + 2]]
+    };
+    let (under, border, picture) = ([0, 90, 0], [255, 0, 0], [0, 0, 255]);
+    // 540 across, centred on 960, 540; the border is 10 thick at half size.
+    assert_eq!(seen(&l, 960, 540), picture);
+    for reach in [(270, 0), (0, 270), (191, 191)] {
+        let at = |by: f32| {
+            let long = ((reach.0 * reach.0 + reach.1 * reach.1) as f32).sqrt();
+            let k = (270.0 + by) / long;
+            (960 + (reach.0 as f32 * k) as usize, 540 + (reach.1 as f32 * k) as usize)
+        };
+        let [inside, on, outside] = [-4.0, 5.0, 14.0].map(|by| {
+            let (x, y) = at(by);
+            seen(&l, x, y)
+        });
+        assert_eq!([inside, on, outside], [picture, border, under], "towards {reach:?}");
+    }
+
+    l.shape.inverted = true;
+    let corner = seen(&l, 500, 290);
+    assert_eq!([seen(&l, 960, 540), corner, seen(&l, 470, 540)], [under, picture, under]);
+    assert_eq!(seen(&l, 960 + 265, 540), border, "the border lies inside the hole");
+}
+
+/// The shape stays where it is while a wipe uncovers it.
+#[test]
+fn a_wipe_uncovers_an_overlays_shape_without_squeezing_it() {
+    let pic = Arc::new(Frame::solid(200, 200, [255, 255, 255]));
+    let cfg = OverlayCfg {
+        pip: true,
+        placement: Placement::FULL,
+        effect: TransKind::Wipe,
+        shape: Shape { kind: ShapeKind::Ellipse, w: 0.8, h: 0.8, ..Shape::default() },
+        border: Border { color: [90, 0, 0], thickness: 48.0, radius: 0.0 },
+        ..OverlayCfg::default()
+    };
+    let drawn = |t: f32| {
+        let mut out = Frame::solid(200, 200, [0, 0, 0]);
+        draw_overlay(&mut out, &pic, &OverlayDraw { id: 1, t, cfg });
+        out
+    };
+    let (half, whole) = (drawn(0.5), drawn(1.0));
+    let red = |f: &Frame, x: usize, y: usize| f.data[(y * 200 + x) * 4];
+    for y in 0..200 {
+        for x in 0..200 {
+            let expected = if x < 100 { red(&whole, x, y) } else { 0 };
+            assert_eq!(red(&half, x, y), expected, "{x}, {y}");
+        }
+    }
+    assert_eq!([red(&whole, 5, 5), red(&whole, 18, 100), red(&whole, 100, 100)], [0, 90, 255]);
+}
+
+/// From a full picture to a round bubble, the first and last moments look like
+/// what they leave and reach.
+#[test]
+fn a_shape_opens_and_closes_smoothly_between_two_layers() {
+    let none = Shape::default();
+    let round = Shape { kind: ShapeKind::Ellipse, w: 0.5, h: 0.8, softness: 0.2, ..none };
+    let box_ = [0.0, 0.0, 160.0, 90.0];
+    let corner = |s: Shape| Mask::of(&s, box_).cover(1.5, 1.5);
+    assert!(corner(none.lerp(round, 0.001)) > 0.9, "the whole picture at first");
+    assert_eq!(corner(none.lerp(round, 0.9)), 0.0);
+    assert!(corner(round.lerp(none, 0.999)) > 0.9, "the whole picture at last");
+    assert_eq!((none.lerp(round, 1.0), round.lerp(none, 1.0)), (round, none));
+    let small = Shape { w: 0.3, h: 0.6, softness: 0.0, ..round };
+    let half = round.lerp(small, 0.5);
+    assert!((half.w - 0.4).abs() < 1e-6 && (half.softness - 0.1).abs() < 1e-6, "{half:?}");
+    let square = Shape { kind: ShapeKind::Rectangle, ..none };
+    assert_eq!(round.lerp(square, 0.5), square, "nothing lies between two kinds");
+}
+
 /// Someone in front of a green screen, standing in the middle.
 fn presenter(w: usize, h: usize) -> Frame {
     let mut f = Frame::solid(w, h, [0, 255, 0]);
@@ -463,4 +571,169 @@ fn a_round_of_input_cards_is_not_restarted_before_it_ends() {
         ids.sort();
         assert_eq!(ids, (1..=8).collect::<Vec<u64>>(), "each card once per round: {made:?}");
     }
+}
+
+fn colour_of(id: u64) -> [u8; 3] {
+    [(id * 10) as u8, 250 - (id * 10) as u8, ((id * 37) % 200 + 40) as u8]
+}
+
+/// Twenty-four inputs of their own colour, the first on air and the second in Preview.
+fn multiview_desk(cfg: MultiviewCfg) -> (Plan, HashMap<u64, Arc<InputRt>>) {
+    let (w, h) = (960, 540);
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (w, h);
+    p.inputs = (1..=24).map(|id| Input::new(id, format!("{id}"), Kind::Bars)).collect();
+    p.program = Some(1);
+    p.preview = Some(2);
+    p.multiviews[1] = cfg;
+    let rts = (1..=24)
+        .map(|id| {
+            let rt = InputRt::new(false, true);
+            rt.publish(Frame::solid(w, h, colour_of(id)));
+            (id, rt)
+        })
+        .collect();
+    (State::new(p, Instant::now()).plan(Instant::now(), Vec::new()), rts)
+}
+
+fn at(f: &Frame, x: f32, y: f32) -> [u8; 3] {
+    let i = ((y as usize).min(f.h - 1) * f.w + (x as usize).min(f.w - 1)) * 4;
+    [f.data[i], f.data[i + 1], f.data[i + 2]]
+}
+
+/// Each layout puts each input in its cell, Preview and Output above when
+/// asked, with tally borders where they were before: on the two big pictures,
+/// or on the inputs when those are alone.
+#[test]
+fn every_multiview_layout_puts_each_input_in_its_cell_with_its_tally() {
+    const GREEN: [u8; 3] = [10, 160, 30];
+    const ORANGE: [u8; 3] = [242, 140, 0];
+    const DARK: [u8; 3] = [8, 8, 10];
+    for on_top in [true, false] {
+        for size in MULTIVIEW_SIZES {
+            let cfg = MultiviewCfg::new(on_top, size);
+            let (plan, rts) = multiview_desk(cfg.clone());
+            let c = Ctx { plan: &plan, rts: &rts };
+            let f = multiview(&mut Mixer::default(), &c, true);
+            let (big, grid) = super::multiview::cells(&cfg, f.w, f.h);
+            assert_eq!(grid.len(), size);
+            let name = format!("{size} inputs, on top {on_top}");
+            if let Some([preview, output]) = big {
+                assert_eq!(
+                    at(&f, preview[0] + preview[2] / 2.0, preview[1] + preview[3] / 2.0),
+                    colour_of(2),
+                    "{name}"
+                );
+                assert_eq!(
+                    at(&f, output[0] + output[2] / 2.0, output[1] + output[3] / 2.0),
+                    colour_of(1),
+                    "{name}"
+                );
+                assert_eq!(at(&f, preview[0] + 1.0, preview[1] + 1.0), ORANGE, "{name}");
+                assert_eq!(at(&f, output[0] + 1.0, output[1] + 1.0), GREEN, "{name}");
+            }
+            for (n, [x, y, w, h]) in grid.iter().copied().enumerate() {
+                let id = n as u64 + 1;
+                assert_eq!(at(&f, x + w / 2.0, y + h / 3.0), colour_of(id), "{name}: cell {n}");
+                let tally = match id {
+                    _ if on_top => DARK,
+                    1 => GREEN,
+                    2 => ORANGE,
+                    _ => DARK,
+                };
+                assert_eq!(at(&f, x + 1.0, y + 1.0), tally, "{name}: border of cell {n}");
+                assert!(
+                    y + h <= f.h as f32 + 0.01 && x + w <= f.w as f32 + 0.01,
+                    "{name}: cell {n} leaves the frame"
+                );
+            }
+        }
+    }
+}
+
+/// Screens and outputs of one route share its picture within a tick, and the
+/// next tick makes it again.
+#[test]
+fn a_route_is_composed_once_a_tick() {
+    let (plan, rts) = multiview_desk(MultiviewCfg::new(true, 8));
+    let c = Ctx { plan: &plan, rts: &rts };
+    let engine = Engine::start(Project::blank());
+    let mut m = Mixer::default();
+    let first = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    let second = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    engine.feed_outputs(&mut m, &c, 0);
+    let next = engine.route_frame(Route::MultiView, &mut m, &c).unwrap();
+    assert!(!Arc::ptr_eq(&first, &next));
+    engine.shutdown();
+}
+
+/// Inputs chosen cell by cell, an empty cell left dark, and the saved
+/// project keeps them.
+#[test]
+fn a_multiview_shows_the_inputs_chosen_for_its_cells() {
+    let mut cfg = MultiviewCfg::new(false, 10);
+    cfg.chosen = true;
+    cfg.picks = vec![Some(24), None, Some(3), Some(99)];
+    let (plan, rts) = multiview_desk(cfg.clone());
+    let c = Ctx { plan: &plan, rts: &rts };
+    let f = multiview(&mut Mixer::default(), &c, true);
+    let (_, grid) = super::multiview::cells(&cfg, f.w, f.h);
+    let middle = |n: usize| at(&f, grid[n][0] + grid[n][2] / 2.0, grid[n][1] + grid[n][3] / 3.0);
+    assert_eq!(middle(0), colour_of(24));
+    assert_eq!(middle(1), [8, 8, 10], "nothing chosen");
+    assert_eq!(middle(2), colour_of(3));
+    assert_eq!(middle(3), [8, 8, 10], "a closed input");
+    assert_eq!(middle(9), [8, 8, 10], "past the choices");
+    let saved: MultiviewCfg = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(saved, cfg);
+}
+
+/// Half way through a glide to a layout, each layer is half way there, on
+/// the picture too; at the end it rests on the layout's place.
+#[test]
+fn layers_glide_to_a_layout_and_are_half_way_at_half_time() {
+    let (w, h) = (640, 360);
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (w, h);
+    p.inputs = vec![
+        Input::new(1, "Rouge", Kind::Bars),
+        Input::new(2, "Scène", Kind::Scene).with_layers(vec![
+            Layer::new(1, Placement { x: 0.0, y: 0.0, scale: 0.2 }),
+            Layer::new(1, Placement { x: 0.5, y: 0.0, scale: 0.5 }),
+        ]),
+    ];
+    let red = InputRt::new(false, true);
+    red.publish(Frame::solid(w, h, [255, 0, 0]));
+    let rts = HashMap::from([(1, red)]);
+    let t0 = Instant::now();
+    let mut s = State::new(p, t0);
+    let mut cropped = Layer::new(0, Placement { x: 0.5, y: 0.5, scale: 0.5 });
+    cropped.crop = [0.2, 0.0, 0.0, 0.0];
+    let layout = LayerTemplate {
+        name: String::new(),
+        layers: vec![Layer::new(0, Placement { x: 0.6, y: 0.4, scale: 0.4 }), cropped],
+    };
+    assert!(s.apply_layout(2, &layout, 1000, t0));
+    let half = s.layer_view(2, t0 + Duration::from_millis(500)).unwrap();
+    let p = half[0].placement;
+    assert!((p.x - 0.3).abs() < 1e-4 && (p.y - 0.2).abs() < 1e-4 && (p.scale - 0.3).abs() < 1e-4, "{p:?}");
+    let second = half[1];
+    assert!((second.placement.y - 0.25).abs() < 1e-4 && (second.crop[0] - 0.1).abs() < 1e-4, "{second:?}");
+    let left_edge = |f: &Frame| (0..f.w).find(|&x| red_at(f, x, f.h * 35 / 100)).unwrap();
+    let plan = s.plan(t0 + Duration::from_millis(500), Vec::new());
+    let f = Mixer::default().picture(2, &Ctx { plan: &plan, rts: &rts }, 0).unwrap();
+    assert!((left_edge(&f) as i32 - (0.3 * w as f32) as i32).abs() <= 1, "the picture is half way too");
+    s.advance(t0 + Duration::from_millis(1000), 0.5);
+    assert!(s.layer_glides.is_empty(), "the glide is over");
+    assert_eq!(
+        s.layer_view(2, t0 + Duration::from_secs(2)).unwrap()[0].placement,
+        layout.layers[0].placement
+    );
+    assert_eq!(s.input(2).unwrap().layers[0].input, 1, "the picture in the layer stays");
+}
+
+fn red_at(f: &Frame, x: usize, y: usize) -> bool {
+    let i = (y * f.w + x) * 4;
+    f.data[i] > 150 && f.data[i + 1] < 80 && f.data[i + 3] > 200
 }

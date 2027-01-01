@@ -6,9 +6,9 @@ use crate::clock::AUDIO_RATE;
 use crate::clock::{self, Pace};
 use crate::delay;
 use crate::drift::{Drift, Take};
-use crate::dsp::Chain;
+use crate::dsp::{Chain, Denoiser};
 use crate::engine::{Engine, delays_to_run};
-use crate::model::{AudioCfg, AudioPick, BUSES, Kind, PHONES, ReturnSound};
+use crate::model::{AudioCfg, AudioPick, BUSES, Kind, NoiseCfg, PHONES, ReturnSound};
 use crate::playout::{self, Playout};
 use crate::plugins::{Owner, Rack};
 use crate::sources::Ring;
@@ -146,7 +146,8 @@ struct Strip {
     call: Option<ReturnSound>,
     /// A Video Delay: its source, and how many frames later it plays it.
     delay: Option<(Option<u64>, usize)>,
-    /// A Video Delay plays this input's sound later.
+    /// A Video Delay plays this input's sound later, or a network output
+    /// sends it as it is.
     tapped: bool,
 }
 
@@ -154,6 +155,8 @@ struct Mix {
     strips: Vec<Strip>,
     master: f32,
     buses: Vec<(f32, bool)>,
+    /// Master's, then each bus's.
+    noise: Vec<NoiseCfg>,
     headphones: f32,
     phones_before_master: bool,
     /// Which device carries what: 0 Master, 1 to 7 buses, 8 headphones.
@@ -163,6 +166,7 @@ struct Mix {
 
 impl Engine {
     fn read_mix(&self) -> Mix {
+        let sent = self.net_own_sounds();
         let s = self.state.lock().unwrap();
         let p = &s.project;
         let air = s.on_air();
@@ -185,7 +189,7 @@ impl Engine {
                     _ => None,
                 },
                 delay: delays.iter().find(|d| d.id == i.id).map(|d| (d.source, delay::sound_frames(d.ms))),
-                tapped: delays.iter().any(|d| d.source == Some(i.id)),
+                tapped: sent.contains(&i.id) || delays.iter().any(|d| d.source == Some(i.id)),
             })
             .collect();
         // A delay takes its source's block of this turn: sources first, then
@@ -216,6 +220,7 @@ impl Engine {
             strips,
             master,
             buses,
+            noise: std::iter::once(p.master_noise).chain(p.buses.iter().map(|b| b.noise)).collect(),
             headphones: p.headphones_level * p.headphones_level,
             phones_before_master: p.headphones_before_master,
             routes,
@@ -225,6 +230,7 @@ impl Engine {
 
     pub(crate) fn audio_loop(self: Arc<Self>) {
         clap::this_thread_is_audio();
+        crate::platform::raise_this_thread();
         // Asking the system about devices can be slow, so it happens beside
         // the sound, which must not miss a block.
         self.list_audio_devices();
@@ -253,11 +259,13 @@ impl Engine {
         let mut before_master = vec![0f32; BLOCK];
         // What each video call guest adds to Master, to take back out of
         // what they hear. It is taken out of `dry`, Master as the inputs
-        // send it, before the plug-ins of buses and Master: those change the
-        // guest's voice in the mix, which would then no longer cancel.
+        // send it, before the noise suppression and plug-ins of buses and
+        // Master: those change the guest's voice in the mix, which would then
+        // no longer cancel.
         let mut own: HashMap<u64, Vec<f32>> = HashMap::new();
         let mut dry = vec![0f32; BLOCK];
         let mut back = vec![0f32; BLOCK];
+        let mut denoisers: Vec<Denoiser> = (0..=BUSES).map(|_| Denoiser::default()).collect();
         let mut rack = Rack::new(&self.plugins);
         let mut pace = Pace::new(clock::now(), (AUDIO_RATE / FRAMES) as u32);
         let (mut skipped, mut hurried) = (0, false);
@@ -275,9 +283,10 @@ impl Engine {
             });
             own.retain(|id, _| mix.strips.iter().any(|s| s.id == *id));
             own.values_mut().for_each(|v| v.fill(0.0));
-            // Another project's delays have the last one's numbers, not its sound.
+            // Another project's inputs have the last one's numbers, not its sound.
             if std::mem::replace(&mut project, self.project_generation.load(Ordering::Acquire)) != project {
                 lines.clear();
+                chains.clear();
             }
             lines.retain(|id, _| mix.strips.iter().any(|s| s.id == *id && s.delay.is_some()));
             taps.clear();
@@ -291,6 +300,7 @@ impl Engine {
                     lines.entry(strip.id).or_default().step(fresh, skipped as usize, frames, &mut tmp);
                 } else {
                     let Some(rt) = &rt else { continue };
+                    rt.set_pick(strip.cfg.source);
                     let Some(ring) = &rt.audio else { continue };
                     if !rt.is_playing() && !strip.always_on {
                         rt.set_peak(0.0);
@@ -311,6 +321,7 @@ impl Engine {
                                 if hurried {
                                     drift.hurry();
                                 }
+                                drift.lumped(ring.ahead());
                                 let take = drift.take(ring.queued(), FRAMES, held(ring, strip.may_wait));
                                 ring.discard(take.discard);
                                 drift.play_timed(&take, &mut tmp, &mut |b| ring.pull(b));
@@ -379,6 +390,7 @@ impl Engine {
             for b in 1..=BUSES {
                 let (level, to_master) = mix.buses[b - 1];
                 let (head, tail) = buses.split_at_mut(b);
+                denoisers[b].process(&mut tail[0], &mix.noise[b]);
                 rack.run(Owner::Bus(b as u8), &mut tail[0]);
                 tail[0].iter_mut().for_each(|v| *v = (*v * level).clamp(-1.0, 1.0));
                 if to_master {
@@ -389,6 +401,7 @@ impl Engine {
                 let peak = tail[0].iter().fold(0f32, |m, v| m.max(v.abs()));
                 self.bus_peaks[b].store(peak.to_bits(), Ordering::Relaxed);
             }
+            denoisers[0].process(&mut buses[0], &mix.noise[0]);
             rack.run(Owner::Bus(0), &mut buses[0]);
             let keep = mix.phones_before_master.then_some(&mut before_master[..]);
             master_fader(&mut buses[0], mix.master, keep);
@@ -399,6 +412,7 @@ impl Engine {
             let phones = phones_source(&mix, &buses[0], &before_master, &solo);
             play_routes(&mix, &buses, phones, &mut devices, &default);
             self.feed_encoders(&buses, pace.stamp());
+            self.feed_net_sound(&buses, &taps);
             self.finish_ended();
             self.feed_calls(&mix, &buses, (&dry, &own), &mut back);
             rack.idle();
@@ -426,9 +440,6 @@ impl Engine {
     fn feed_encoders(&self, buses: &[Vec<f32>], at: u64) {
         let pcm = |pick: AudioPick| interleave(buses, pick);
         self.outputs.for_each_fed(|enc| enc.push_audio(pcm(enc.pick), at));
-        for out in self.net.lock().unwrap().iter() {
-            out.push_audio(&buses[0]);
-        }
         for cam in self.replay.lock().unwrap().cams.iter() {
             cam.encoder.push_audio(pcm(cam.encoder.pick), at);
         }
@@ -714,6 +725,7 @@ mod tests {
                 strips: Vec::new(),
                 master: 0.0,
                 buses: Vec::new(),
+                noise: Vec::new(),
                 headphones: 1.0,
                 phones_before_master: before,
                 routes: Vec::new(),
@@ -1059,7 +1071,7 @@ mod tests {
             let n = mono.len();
             let sound =
                 crate::netvideo::Sound { data: &planes, channels: 2, samples: n, plane: n, rate: 44_100 };
-            crate::netvideo::hear(&sound, &mut resampler, &mut stereo, ring);
+            crate::netvideo::hear(&sound, None, &mut resampler, &mut stereo, ring);
         })
     }
 
@@ -1113,6 +1125,60 @@ mod tests {
                 assert!(s.quiet + s.missing <= short, "{why}, {} + {} silent", s.quiet, s.missing);
             }
         }
+    }
+
+    /// A noisy guest, quietened on their input, on one bus, then on Master:
+    /// each switch acts there and nowhere before.
+    #[test]
+    fn noise_is_suppressed_on_an_input_a_bus_or_master() {
+        use crate::model::{Input, Project};
+        use crate::sources::InputRt;
+        let engine = Engine::start(Project::blank());
+        let mut guest = Input::new(2, "Invité", crate::call::new_call());
+        (guest.audio.follow, guest.audio.buses) = (false, 0b11);
+        let rt = InputRt::for_call();
+        engine.rts.lock().unwrap().insert(2, rt.clone());
+        engine.state.lock().unwrap().project.inputs.push(guest);
+        rt.call.as_ref().unwrap().set_connected(true);
+        let hall = rt.audio.clone().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let blowing = stop.clone();
+        let fan = thread::spawn(move || {
+            let noise = crate::dsp::tests::fan(AUDIO_RATE * 4, 0.1);
+            let mut blocks = noise.chunks(480).cycle();
+            while !blowing.load(Ordering::Relaxed) {
+                while hall.room() >= 960 {
+                    let block: Vec<f32> = blocks.next().unwrap().iter().flat_map(|v| [*v, *v]).collect();
+                    hall.push(&block);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let bus = |b: usize| f32::from_bits(engine.bus_peaks[b].load(Ordering::Relaxed));
+        // Input, Master, bus A: loud or quiet, for half a second on end.
+        let settles = |wanted: [bool; 3]| {
+            let mut since = Instant::now();
+            within_10s(|| {
+                let now = [rt.peak(), bus(0), bus(1)].map(|p| p > 0.1);
+                if now != wanted {
+                    since = Instant::now();
+                }
+                since.elapsed() > Duration::from_millis(500)
+            })
+        };
+        let set = |edit: &dyn Fn(&mut Project)| edit(&mut engine.state.lock().unwrap().project);
+        let on = NoiseCfg { enabled: true, amount: 1.0 };
+        let mut seen = vec![settles([true, true, true])];
+        set(&|p| p.buses[0].noise = on);
+        seen.push(settles([true, true, false]));
+        set(&|p| (p.buses[0].noise, p.master_noise) = (NoiseCfg::default(), on));
+        seen.push(settles([true, false, true]));
+        set(&|p| (p.master_noise, p.inputs[0].audio.noise) = (NoiseCfg::default(), on));
+        seen.push(settles([false, false, false]));
+        stop.store(true, Ordering::Relaxed);
+        let _ = fan.join();
+        engine.shutdown();
+        assert_eq!(seen, [true; 4], "nothing on, bus A, Master, the input");
     }
 
     /// The trap of any return feed: the guest hears their own voice come

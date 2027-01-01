@@ -208,6 +208,34 @@ fn a_production_clock_can_show_the_show_and_its_buttons_start_pause_and_reset_it
     end(h);
 }
 
+/// Added from the menu, a production clock opens its settings, where the
+/// clock it shows is picked; the message typed in the Clocks window reaches
+/// the desk, and is cleared from there.
+#[test]
+fn a_production_clock_is_added_from_the_menu_and_the_clocks_window_sends_the_message() {
+    let mut h = desk(small_project());
+    click(&mut h, "Ajouter une entrée");
+    click(&mut h, "Couleur et mires");
+    click(&mut h, "Horloge de production");
+    let id = project(&h).inputs.iter().find(|i| matches!(i.kind, Kind::ProductionClock { .. })).map(|i| i.id);
+    let id = id.expect("the menu adds a production clock");
+    assert_eq!(h.state().editing, Some(id), "its settings open at once");
+    click(&mut h, "Afficher l'horloge de production 2");
+    let kind = project(&h).inputs.iter().find(|i| i.id == id).unwrap().kind.clone();
+    assert_eq!(kind, Kind::ProductionClock { clock: 1 });
+    click(&mut h, "Horloges et message…");
+    h.get_by_label("Texte du message").focus();
+    h.run_steps(2);
+    h.get_by_label("Texte du message").type_text("2 minutes");
+    h.run_steps(2);
+    click(&mut h, "Envoyer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "2 minutes");
+    assert!(h.query_by_label_contains("Affiché : 2 minutes").is_some(), "the window says what is shown");
+    click(&mut h, "Effacer le message");
+    assert_eq!(h.state().with(|s| s.clock_message.clone()), "");
+    end(h);
+}
+
 #[test]
 fn loading_a_project_does_not_reset_a_running_show_clock() {
     let h = desk(small_project());
@@ -486,6 +514,494 @@ fn every_settings_tab_and_tool_window_opens() {
     end(h);
 }
 
+/// The overlay's box is dragged over the output to move it, and with Shift to
+/// resize it; what is saved follows the pointer.
+#[test]
+fn an_overlay_picture_is_placed_by_dragging_its_box() {
+    let mut p = small_project();
+    p.overlay_cfg[2].pip = true;
+    p.overlay_cfg[2].placement = Placement { x: 0.1, y: 0.2, scale: 0.4 };
+    let mut h = desk(p);
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 2;
+    h.run_steps(4);
+    let cfg = |h: &Harness<'static, App>| project(h).overlay_cfg[2];
+    let drag = |h: &mut Harness<'static, App>, by: egui::Vec2, modifiers: egui::Modifiers| {
+        let from = h.get_by_role_and_label(egui::accesskit::Role::Button, "Incrustation 3").rect().center();
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(from + by * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(from + by);
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    };
+    // The box is 340 points wide, at the output's 16:9.
+    let (w, hgt) = (340.0, 340.0 * 9.0 / 16.0);
+    drag(&mut h, vec2(0.25 * w, 0.3 * hgt), egui::Modifiers::NONE);
+    let moved = cfg(&h).placement;
+    assert!((moved.x - 0.35).abs() < 0.01 && (moved.y - 0.5).abs() < 0.01, "{moved:?}");
+    assert_eq!(moved.scale, 0.4, "moving keeps the size");
+    drag(&mut h, vec2(-0.1 * w, 0.0), egui::Modifiers::SHIFT);
+    let sized = cfg(&h).placement;
+    assert!((sized.scale - 0.3).abs() < 0.01, "{sized:?}");
+    assert_eq!((sized.x, sized.y), (moved.x, moved.y), "resizing keeps the place");
+
+    let left = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Coupe gauche");
+    left.set_value_accesskit(0.5);
+    h.run_steps(3);
+    assert_eq!(cfg(&h).crop, [0.5, 0.0, 0.0, 0.0]);
+    let shown = h.get_by_role_and_label(egui::accesskit::Role::Button, "Incrustation 3").rect();
+    assert!((shown.width() - 0.15 * w).abs() < 1.5, "the box is what the crop leaves: {shown:?}");
+    drag(&mut h, vec2(-0.9 * w, 0.0), egui::Modifiers::NONE);
+    let x = cfg(&h).placement.x;
+    assert!((x + 0.55).abs() < 0.01, "a cropped picture reaches the edges: {x}");
+    end(h);
+}
+
+/// On the smallest main window, the last settings of an overlay are reached by
+/// scrolling.
+#[test]
+fn the_overlay_settings_scroll_on_a_small_window() {
+    let mut p = small_project();
+    p.overlay_cfg[0].pip = true;
+    p.overlay_cfg[0].shape.kind = crate::model::ShapeKind::Rectangle;
+    let mut h = desk(p);
+    h.set_size(vec2(1100.0, 640.0));
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 0;
+    h.run_steps(4);
+    let border = |h: &Harness<'static, App>| h.get_by_label("Bordure").rect();
+    assert!(border(&h).bottom() > 640.0, "nothing to scroll to: {:?}", border(&h));
+    h.get_by_label("Bordure").scroll_to_me();
+    h.run_steps(10);
+    assert!(border(&h).bottom() < 640.0, "{:?}", border(&h));
+    end(h);
+}
+
+/// A shape is chosen on an overlay, on a layer and on an input's alpha mask.
+#[test]
+fn shapes_are_chosen_on_overlays_layers_and_inputs() {
+    use crate::model::{Effect, EffectKind, ShapeKind};
+    let mut p = small_project();
+    p.overlay_cfg[0].pip = true;
+    p.inputs[0].layers = vec![Layer::new(p.inputs[1].id, Placement { x: 0.1, y: 0.1, scale: 0.5 })];
+    p.inputs[0].effects = vec![Effect { kind: EffectKind::AlphaMask, enabled: true, ..Effect::default() }];
+    let id = p.inputs[0].id;
+    let mut h = desk(p);
+
+    h.state_mut().overlays_open = true;
+    h.state_mut().overlay_pick = 0;
+    h.run_steps(4);
+    click_shown(&mut h, "Ellipse");
+    click_shown(&mut h, "En faire un cercle");
+    click_shown(&mut h, "Inversé (garder l'extérieur)");
+    let shape = project(&h).overlay_cfg[0].shape;
+    assert_eq!((shape.kind, shape.inverted, shape.h), (ShapeKind::Ellipse, true, 1.0));
+    assert!((shape.w * 16.0 / 9.0 - 1.0).abs() < 0.001, "round at 16:9: {shape:?}");
+    h.state().engine.state.lock().unwrap().project.overlay_cfg[0].shape.h = 0.06;
+    h.run_steps(3);
+    click_shown(&mut h, "En faire un cercle");
+    let shape = project(&h).overlay_cfg[0].shape;
+    assert!((shape.w * 16.0 / 9.0 - shape.h).abs() < 0.001, "round even when small: {shape:?}");
+    h.state_mut().overlays_open = false;
+
+    h.state_mut().editing = Some(id);
+    h.state_mut().edit_tab = 6;
+    h.state_mut().selected_layer = 0;
+    h.run_steps(4);
+    click_shown(&mut h, "Rectangle");
+    let rounded = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Coins arrondis");
+    rounded.set_value_accesskit(0.5);
+    h.run_steps(3);
+    let layer = project(&h).inputs[0].layers[0].shape;
+    assert_eq!((layer.kind, layer.rounding), (ShapeKind::Rectangle, 0.5));
+
+    h.state_mut().edit_tab = 4;
+    h.run_steps(4);
+    assert!(h.query_by_label("Fichier…").is_some(), "the mask is an image until a shape is chosen");
+    click_shown(&mut h, "Ellipse");
+    assert!(h.query_by_label("Fichier…").is_none());
+    assert_eq!(project(&h).inputs[0].effects[0].shape.kind, ShapeKind::Ellipse);
+    end(h);
+}
+
+fn text_object(text: &str, x: f32, y: f32, size: f32, color: [u8; 3]) -> TitleObject {
+    let (text, mask) = (text.into(), TitleMask::Off);
+    TitleObject::Text { text, x, y, size, color, bold: false, spacing: 0.0, mask }
+}
+
+fn shape_object(x: f32, y: f32, color: [u8; 3]) -> TitleObject {
+    TitleObject::Rect { x, y, w: 0.5, h: 0.2, color, alpha: 200, mask: TitleMask::Off }
+}
+
+/// The title 50 open in the designer, over a red preview and a blue output.
+fn designing(objects: Vec<TitleObject>) -> Harness<'static, App> {
+    let mut p = small_project();
+    p.inputs.push(Input::new(50, "Titre", Kind::Designed { objects, anim_ms: 500 }));
+    p.inputs.push(Input::new(51, "Rouge", Kind::Solid { color: [200, 30, 30] }));
+    p.inputs.push(Input::new(52, "Bleu", Kind::Solid { color: [20, 40, 210] }));
+    (p.preview, p.program) = (Some(51), Some(52));
+    let mut h = desk(p);
+    h.state_mut().designer_for = Some(50);
+    h.run_steps(4);
+    h
+}
+
+fn designed(h: &Harness<'static, App>, id: u64) -> Vec<TitleObject> {
+    match project(h).inputs.into_iter().find(|i| i.id == id).map(|i| i.kind) {
+        Some(Kind::Designed { objects, .. }) => objects,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn click_holding(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, label: &str) {
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    click(h, label);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+}
+
+fn slide(h: &mut Harness<'static, App>, label: &str, value: f64) {
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, label).set_value_accesskit(value);
+    h.run_steps(3);
+}
+
+/// Several objects are chosen with Ctrl and Shift, or their boxes; a setting
+/// changes for all of them and nothing else does, and they move together.
+#[test]
+fn title_objects_are_chosen_and_set_together() {
+    let before = vec![
+        shape_object(0.05, 0.6, [20, 24, 34]),
+        text_object("Nom", 0.1, 0.65, 0.1, [255, 255, 255]),
+        text_object("Rôle", 0.3, 0.8, 0.05, [200, 200, 0]),
+    ];
+    let mut h = designing(before.clone());
+    let objects = |h: &Harness<'static, App>| designed(h, 50);
+    assert_eq!(objects(&h), before, "opening the window changes nothing");
+
+    click(&mut h, "2. Nom");
+    click_holding(&mut h, egui::Modifiers::COMMAND, "3. Rôle");
+    slide(&mut h, "Espacement des lettres", 0.25);
+    let mut expected = before.clone();
+    for o in &mut expected[1..] {
+        if let TitleObject::Text { spacing, .. } = o {
+            *spacing = 0.25;
+        }
+    }
+    assert_eq!(objects(&h), expected, "sizes, colours, texts and places stay as different as they were");
+
+    // Dragged with the pointer, over many frames.
+    let rail = h.get_by_role_and_label(egui::accesskit::Role::Slider, "X").rect();
+    let from = pos2(rail.left() + rail.height() / 2.0 + 0.125 * rail.width(), rail.center().y);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    for step in 1..=6 {
+        h.hover_at(from + vec2(6.0 * step as f32, 0.0));
+        h.run_steps(1);
+    }
+    h.drop_at(from + vec2(36.0, 0.0));
+    h.run_steps(2);
+    let place = |o: &TitleObject| match o {
+        TitleObject::Text { x, y, .. } | TitleObject::Rect { x, y, .. } | TitleObject::Image { x, y, .. } => {
+            (*x, *y)
+        }
+    };
+    let moved: Vec<_> = objects(&h).iter().map(place).collect();
+    assert_eq!(moved[0], (0.05, 0.6), "the shape was not chosen");
+    assert!(moved[1].0 > 0.2, "{moved:?}");
+    assert!((moved[2].0 - moved[1].0 - 0.2).abs() < 1e-5, "the gap is kept: {moved:?}");
+    assert_eq!((moved[1].1, moved[2].1), (0.65, 0.8));
+    slide(&mut h, "X", 1.0);
+    let moved: Vec<_> = objects(&h).iter().map(place).collect();
+    assert!(
+        (moved[2].0 - 1.0).abs() < 1e-5 && (moved[1].0 - 0.8).abs() < 1e-5,
+        "even at the edge: {moved:?}"
+    );
+
+    // The colours differ: the one shown is that of the object in front.
+    click(&mut h, "Égaliser : Couleur");
+    let colours = |h: &Harness<'static, App>| {
+        let colour = |o: &TitleObject| match o {
+            TitleObject::Text { color, .. } | TitleObject::Rect { color, .. } => *color,
+            TitleObject::Image { .. } => unreachable!(),
+        };
+        objects(h).iter().map(colour).collect::<Vec<_>>()
+    };
+    assert_eq!(colours(&h), [[20, 24, 34], [200, 200, 0], [200, 200, 0]]);
+    assert!(h.query_by_label("Égaliser : Couleur").is_none());
+
+    // Only what a shape and texts share is offered once all three are chosen.
+    click(&mut h, "Choisir 1. Forme");
+    assert!(h.query_by_label("Pipette").is_some());
+    let slider = |h: &Harness<'static, App>, label| {
+        h.query_by_role_and_label(egui::accesskit::Role::Slider, label).is_some()
+    };
+    assert!(slider(&h, "Y") && !slider(&h, "Taille") && !slider(&h, "Largeur"));
+    click(&mut h, "1. Forme");
+    assert!(slider(&h, "Largeur") && !slider(&h, "Taille"));
+    click_holding(&mut h, egui::Modifiers::SHIFT, "3. Rôle");
+    click(&mut h, "Retirer");
+    assert_eq!(objects(&h), []);
+    end(h);
+}
+
+/// Pasted settings leave each object its text, its place and its mask, and
+/// reach the objects of another title.
+#[test]
+fn copied_settings_are_pasted_on_other_objects() {
+    let mut model = text_object("Modèle", 0.1, 0.1, 0.2, [250, 120, 0]);
+    if let TitleObject::Text { bold, spacing, mask, .. } = &mut model {
+        (*bold, *spacing, *mask) = (true, 0.4, TitleMask::Inside);
+    }
+    let shape = shape_object(0.2, 0.3, [1, 2, 3]);
+    let image =
+        TitleObject::Image { path: "logo.png".into(), x: 0.8, y: 0.1, w: 0.1, h: 0.1, mask: TitleMask::Off };
+    let start = vec![model.clone(), text_object("Nom", 0.5, 0.6, 0.05, [9, 9, 9]), shape, image.clone()];
+    let mut h = designing(start);
+    click(&mut h, "1. Modèle (masque)");
+    click(&mut h, "Copier les réglages");
+    click(&mut h, "2. Nom");
+    click_holding(&mut h, egui::Modifiers::SHIFT, "4. Image logo");
+    click(&mut h, "Coller les réglages");
+    let mut name = text_object("Nom", 0.5, 0.6, 0.2, [250, 120, 0]);
+    if let TitleObject::Text { bold, spacing, .. } = &mut name {
+        (*bold, *spacing) = (true, 0.4);
+    }
+    // A shape takes the colour alone, and an image has nothing of a text's.
+    let expected = [model, name.clone(), shape_object(0.2, 0.3, [250, 120, 0]), image];
+    assert_eq!(designed(&h, 50), expected);
+
+    h.state().with(|s| {
+        let objects = vec![text_object("Ailleurs", 0.5, 0.6, 0.05, [9, 9, 9])];
+        s.project.inputs.push(Input::new(60, "Autre", Kind::Designed { objects, anim_ms: 500 }));
+    });
+    h.state_mut().designer_for = Some(60);
+    h.run_steps(3);
+    click(&mut h, "Coller les réglages");
+    if let TitleObject::Text { text, .. } = &mut name {
+        *text = "Ailleurs".into();
+    }
+    assert_eq!(designed(&h, 60), [name]);
+    end(h);
+}
+
+/// The eyedropper takes the colour clicked in the preview or the output.
+#[test]
+fn the_title_eyedropper_takes_a_colour_from_the_preview_or_the_output() {
+    let texts = ["Un", "Deux"].map(|t| text_object(t, 0.1, 0.1, 0.1, [255; 3]));
+    let mut h = designing(texts.to_vec());
+    let is = |p: Option<Arc<crate::frame::Frame>>, c: [u8; 3]| p.is_some_and(|f| f.data[..3] == c);
+    settle(&mut h, "both monitors show their colour", |h| {
+        let e = &h.state().engine;
+        let program = e.program.lock().unwrap().clone();
+        is(e.preview.lock().unwrap().clone(), [200, 30, 30]) && is(Some(program), [20, 40, 210])
+    });
+    let colours = |h: &Harness<'static, App>| {
+        let colour = |o: &TitleObject| match o {
+            TitleObject::Text { color, .. } => *color,
+            _ => unreachable!(),
+        };
+        designed(h, 50).iter().map(colour).collect::<Vec<_>>()
+    };
+    let window = |h: &mut Harness<'static, App>, label: &str| {
+        let button = h.get_all_by_label(label).last().unwrap();
+        button.click();
+        h.run_steps(3);
+    };
+    click(&mut h, "Pipette");
+    click_shown(&mut h, "Image de la pipette");
+    assert_eq!(colours(&h), [[255; 3], [200, 30, 30]], "only the object chosen");
+    assert!(h.query_by_label("Image de la pipette").is_none(), "one colour, then it is put away");
+    click(&mut h, "Choisir 1. Un");
+    click(&mut h, "Pipette");
+    window(&mut h, "Sortie");
+    click_shown(&mut h, "Image de la pipette");
+    assert_eq!(colours(&h), [[20, 40, 210]; 2]);
+    end(h);
+}
+
+/// An object made a mask cuts the title that is really drawn, and only what is
+/// under it: brought behind the others, it cuts nothing.
+#[test]
+fn a_title_object_becomes_a_mask_and_changes_places() {
+    let mut cut = shape_object(0.0, 0.0, [0, 0, 255]);
+    if let TitleObject::Rect { h, alpha, .. } = &mut cut {
+        (*h, *alpha) = (1.0, 255);
+    }
+    let mut full = cut.clone();
+    if let TitleObject::Rect { w, .. } = &mut full {
+        *w = 1.0;
+    }
+    let mut h = designing(vec![full, cut]);
+    let opaque = |h: &Harness<'static, App>, at: f32| {
+        let f = h.state().engine.rt(50).and_then(|rt| rt.latest())?;
+        Some(f.data[((f.h / 2) * f.w + (at * f.w as f32) as usize) * 4 + 3] == 255)
+    };
+    let shows = |left: bool, right: bool| {
+        move |h: &Harness<'static, App>| (opaque(h, 0.25), opaque(h, 0.75)) == (Some(left), Some(right))
+    };
+    settle(&mut h, "both shapes are drawn", shows(true, true));
+    click_shown(&mut h, "Oui");
+    settle(&mut h, "the left half is kept", shows(true, false));
+    click_shown(&mut h, "Inversé");
+    settle(&mut h, "the right half is kept", shows(false, true));
+    click_shown(&mut h, "Reculer");
+    assert_eq!(designed(&h, 50)[0].mask(), TitleMask::Outside);
+    settle(&mut h, "nothing under it to cut", shows(true, true));
+    click_shown(&mut h, "Avancer");
+    settle(&mut h, "over the other again", shows(false, true));
+    end(h);
+}
+
+/// Values no slider reaches, from a file written by hand, are left alone until
+/// moved; and a small window still reaches the last setting.
+#[test]
+fn the_designer_leaves_odd_values_alone_and_scrolls_on_a_small_window() {
+    let mut start: Vec<_> =
+        (0..12).map(|n| text_object(&format!("Ligne {n}"), 0.1, 0.05 * n as f32, 0.05, [9; 3])).collect();
+    start[0] = text_object("Hors cadre", -0.2, 1.3, 0.6, [255; 3]);
+    let mut h = designing(start.clone());
+    h.set_size(vec2(1100.0, 640.0));
+    h.run_steps(4);
+    click_shown(&mut h, "1. Hors cadre");
+    click_holding(&mut h, egui::Modifiers::SHIFT, "3. Ligne 2");
+    h.run_steps(3);
+    assert_eq!(designed(&h, 50), start);
+    click_shown(&mut h, "Pipette");
+    settle(&mut h, "the preview is shown", |h| h.query_by_label("Image de la pipette").is_some());
+    let last = h.get_by_label("Inversé").rect();
+    assert!(last.bottom() > 640.0, "nothing to scroll to: {last:?}");
+    click_shown(&mut h, "Inversé");
+    let shown = h.get_by_label("Inversé").rect();
+    assert!(shown.bottom() < 640.0 && shown.right() < 1100.0, "{shown:?}");
+    assert_eq!(designed(&h, 50)[2].mask(), TitleMask::Outside);
+    end(h);
+}
+
+/// A moment clicked in the replay window is the one the functions act on, and
+/// the cameras ticked there are those a control surface records.
+#[test]
+fn the_replay_window_shares_its_choices_with_the_functions() {
+    let mut h = desk(small_project());
+    h.state_mut().replay_open = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "CAM 2").click();
+    h.run_steps(3);
+    let engine = h.state().engine.clone();
+    assert_eq!(engine.replay.lock().unwrap().chosen, [2]);
+    {
+        let mut r = engine.replay.lock().unwrap();
+        let event =
+            |start_s: f64| crate::replay::Event { start_s, end_s: start_s + 5.0, ..Default::default() };
+        r.events = vec![event(10.0), event(70.0)];
+        r.started = Some(Instant::now());
+    }
+    h.run_steps(3);
+    click(&mut h, "00:10 (5.0 s)");
+    assert_eq!(engine.replay.lock().unwrap().selected, Some(0));
+    engine.call("ReplaySelectNextEvent", &Args::new()).unwrap();
+    assert_eq!(engine.replay.lock().unwrap().selected, Some(1));
+    engine.replay.lock().unwrap().started = None;
+    end(h);
+}
+
+/// Sixteen cameras are ticked, some given an offset and one a place among the
+/// angles shown together, a moment is set on the last; saved and opened again,
+/// a camera keeps its offset wherever it now is in the list.
+#[test]
+fn the_replay_window_takes_sixteen_angles_and_keeps_their_offsets() {
+    use egui::accesskit::Role;
+    let mut p = Project::blank();
+    (p.out_w, p.out_h) = (160, 90);
+    let solid = |id: u64| Input::new(id, format!("Cam {id}"), Kind::Solid { color: [id as u8; 3] });
+    p.inputs = (1..=17).map(solid).collect();
+    let mut h = desk(p);
+    let engine = h.state().engine.clone();
+    h.state_mut().replay_open = true;
+    h.run_steps(3);
+    for n in 1..=17 {
+        h.get_by_role_and_label(Role::CheckBox, &format!("Cam {n}")).click();
+        h.run_steps(3);
+    }
+    assert_eq!(engine.replay.lock().unwrap().chosen, (1..=16).collect::<Vec<u64>>(), "and no seventeenth");
+    assert!(h.query_by_label("Encodeurs du processeur au démarrage : 16, un par caméra").is_some());
+
+    let set = |h: &mut Harness<'static, App>, name: &str, by: &str| {
+        click(h, &format!("Décalage {name}"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(by.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    set(&mut h, "Cam 5", "7");
+    set(&mut h, "Cam 16", "-4");
+    set(&mut h, "Cam 3", "9999");
+    {
+        let r = engine.replay.lock().unwrap();
+        assert_eq!((r.offset(5), r.offset(16), r.offset(3)), (7, -4, crate::replay::MAX_OFFSET));
+    }
+
+    let event = crate::replay::Event {
+        end_s: 5.0,
+        files: (1..=16).map(|n| format!("cam{n}.ts")).collect(),
+        inputs: (1..=16).collect(),
+        ..Default::default()
+    };
+    engine.replay.lock().unwrap().events.push(event);
+    h.run_steps(3);
+    click(&mut h, "Quatre angles");
+    click(&mut h, "Angle montré à la place 2");
+    click(&mut h, "12. Cam 12");
+    let inputs: Vec<u64> = (1..=16).collect();
+    assert_eq!(engine.replay.lock().unwrap().shown_together(&inputs, 16), [0, 11, 2, 3]);
+    click(&mut h, "Quatre angles");
+    let list = |h: &Harness<'static, App>| h.get_by_role(Role::ComboBox).rect().center();
+    let at = list(&h);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(4);
+    h.get_by_label("16. Cam 16").scroll_to_me();
+    h.run_steps(5);
+    click(&mut h, "16. Cam 16");
+    assert_eq!(engine.replay.lock().unwrap().events[0].camera, 15);
+
+    let dir = std::env::temp_dir().join(format!("livecraft-ui-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("angles.livecraft").to_string_lossy().into_owned();
+    h.state_mut().current_file = Some(file.clone());
+    // The window lies over the top bar's buttons.
+    h.state_mut().replay_open = false;
+    h.run_steps(3);
+    h.get_all_by_label("Enregistrer")
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    let mut saved: Project = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved.inputs.reverse();
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    engine.load_project(Project::blank());
+    assert_eq!(engine.replay.lock().unwrap().offset(5), 0, "another project has none of them");
+    h.state_mut().open_path(file);
+    h.run_steps(3);
+    {
+        let r = engine.replay.lock().unwrap();
+        assert_eq!((r.offset(5), r.offset(16)), (7, -4), "with the cameras in another order");
+        assert_eq!(r.shown_together(&inputs, 16), [0, 11, 2, 3]);
+    }
+    end(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The settings say what composes the picture, and unticking the card really
 /// moves the work to the processor without the output stopping.
 #[test]
@@ -752,6 +1268,60 @@ fn a_stream_destination_picks_its_own_size_and_rate() {
     end(h);
 }
 
+/// An srt:// address pasted whole gives its stream id and passphrase to their
+/// own hidden fields at once, and nothing on screen says them.
+#[test]
+fn an_srt_address_pasted_into_a_destination_hides_its_secrets() {
+    let mut p = small_project();
+    p.streams[0].url = "srt://".into();
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 4;
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Phrase secrète").count(), 1, "only for SRT");
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| egui_kittest::kittest::NodeT::accesskit_node(n).value().as_deref() == Some("srt://"))
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    let rest = "h:9000?streamid=publish:studio&latency=200&passphrase=hunter2hunter2";
+    h.event(egui::Event::Paste(rest.into()));
+    h.run_steps(2);
+    let s = project(&h).streams[0].clone();
+    assert_eq!(
+        (s.url.as_str(), s.key.as_str(), s.passphrase.as_str()),
+        ("srt://h:9000?latency=200", "publish:studio", "hunter2hunter2")
+    );
+    h.get_by_label("ID du flux");
+    let screen = format!("{:?}", h.root());
+    assert!(screen.contains("srt://h:9000?latency=200"), "{screen}");
+    assert!(!screen.contains("hunter2") && !screen.contains("publish:studio"), "{screen}");
+    end(h);
+}
+
+/// The session holds neither the stream id nor the passphrase in clear,
+/// wherever they were written, and gives them back.
+#[test]
+fn the_session_seals_the_secrets_of_an_srt_destination() {
+    let dir = std::env::temp_dir().join(format!("livecraft-srt-session-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = dir.join("session.json");
+    let mut p = small_project();
+    p.streams[0].url = "srt://h:9000?StreamID=publish%3Astudio&PassPhrase=hunter2hunter2".into();
+    p.streams[1].url = "srt://h:9001".into();
+    p.streams[1].passphrase = "hunter2hunter2".into();
+    saved(p).store(&session).unwrap();
+    let text = std::fs::read_to_string(&session).unwrap().to_lowercase();
+    assert!(!text.contains("hunter2") && !text.contains("studio"), "{text}");
+    let streams = Saved::load_from(&session).0.project.streams;
+    // Elsewhere than on Windows a secret may be left out, never written.
+    if cfg!(windows) {
+        assert_eq!(streams[0].address(), "srt://h:9000?streamid=publish%3Astudio&passphrase=hunter2hunter2");
+        assert_eq!(streams[1].address(), "srt://h:9001?passphrase=hunter2hunter2");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The compact row of an SRT output offers only the rate: the card does not
 /// scale it, so it stays at the project's size.
 #[test]
@@ -840,27 +1410,26 @@ fn an_ndi_or_omt_input_comes_from_the_menu_and_asks_for_its_source() {
 
 #[test]
 fn network_outputs_start_and_stop_from_the_settings() {
-    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
     h.run_steps(3);
     let engine = h.state().engine.clone();
-    click(&mut h, "Démarrer NDI / OMT");
+    click_shown(&mut h, "Démarrer NDI / OMT");
     assert!(!engine.is_net());
     let said =
         |h: &Harness<'static, App>| h.state().message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
     assert!(said(&h).contains("Cochez"), "rien de coché doit le dire : {}", said(&h));
-    click(&mut h, "NDI");
-    assert!(project(&h).ndi_out.enabled, "la case cochée doit rester dans le projet");
-    click(&mut h, "Démarrer NDI / OMT");
+    click_shown(&mut h, "Sortie NDI / OMT 1");
+    assert!(project(&h).net_outs[0].enabled, "la case cochée doit rester dans le projet");
+    click_shown(&mut h, "Démarrer NDI / OMT");
     match crate::netvideo::Net::Ndi.available() {
         Ok(()) => {
             assert!(engine.is_net(), "{}", said(&h));
-            let name = project(&h).ndi_out.name;
+            let name = project(&h).net_outs[0].name.clone();
             assert!(name.starts_with("LiveCraft test "));
             assert_eq!(engine.net.lock().unwrap()[0].name, name);
-            click(&mut h, "Arrêter NDI / OMT");
+            click_shown(&mut h, "Arrêter NDI / OMT");
             assert!(!engine.is_net());
         }
         // Without the runtime, nothing starts and the reason is on screen.
@@ -872,12 +1441,96 @@ fn network_outputs_start_and_stop_from_the_settings() {
     end(h);
 }
 
-/// Senders being stopped are waited for by every start, whichever test made
-/// them: the tests that start network outputs take turns, or one test's
-/// teardown eats into another's wait.
-fn one_net_output_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    TURN.lock().unwrap_or_else(|e| e.into_inner())
+/// Added, named, pointed at a camera with its own sound, started beside the
+/// one already sending, and removed, all by clicks.
+#[test]
+fn a_network_output_is_added_set_and_removed_from_the_settings() {
+    let mut p = project_with_unique_net_names();
+    let sound = Input::new(30, "Clip", Kind::VideoDelay { source: None, ms: 0 });
+    p.inputs.push(sound);
+    let mut h = desk(p);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = 2;
+    h.run_steps(3);
+    click_shown(&mut h, "Ajouter une sortie NDI / OMT");
+    let added = project(&h).net_outs[2].clone();
+    assert_eq!(added, NetOutCfg::new(Net::Ndi, "LiveCraft"), "the program with Master, off");
+    let first = project(&h).net_outs[0].name.clone();
+
+    // The name of output 1 is refused in words, on screen and at the start.
+    let rename = |h: &mut Harness<'static, App>, name: &str| {
+        h.get_by_label("Nom de la sortie 3").scroll_to_me();
+        h.run_steps(3);
+        click(h, "Nom de la sortie 3");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.get_by_label("Nom de la sortie 3").type_text(name);
+        h.run_steps(3);
+        assert_eq!(project(h).net_outs[2].name, name);
+    };
+    rename(&mut h, &first);
+    h.get_by_label("Les sorties 1 et 3 portent le même nom : changez l'un des deux pour envoyer les deux");
+    let name = format!("{first} caméra");
+    rename(&mut h, &name);
+    assert!(h.query_by_label_contains("portent le même nom").is_none());
+
+    // The input's own sound is offered only where there is one.
+    click_shown(&mut h, "Son de la sortie 3");
+    assert!(h.query_by_label("De l'entrée").is_none());
+    click(&mut h, "Général");
+    let pick = |h: &mut Harness<'static, App>, list: &str, item: &str| {
+        click_shown(h, list);
+        // Titles and cards may say the same: the choices are buttons.
+        let role = egui::accesskit::Role::Button;
+        h.get_by_role_and_label(role, item).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(role, item).click();
+        h.run_steps(3);
+    };
+    pick(&mut h, "Image de la sortie 3", "Clip");
+    assert_eq!(project(&h).net_outs[2].route, Route::Input(30));
+    pick(&mut h, "Son de la sortie 3", "De l'entrée");
+    assert_eq!(project(&h).net_outs[2].sound, NetSound::Input);
+    pick(&mut h, "Son de la sortie 1", "B");
+    assert_eq!(project(&h).net_outs[0].sound, NetSound::Bus(2));
+    pick(&mut h, "Image de la sortie 3", "CAM 2");
+    assert_eq!(project(&h).net_outs[2].route, Route::Input(2));
+    assert_eq!(project(&h).net_outs[2].sound, NetSound::Master, "that camera has no sound of its own");
+    pick(&mut h, "Protocole de la sortie 2", "NDI");
+    pick(&mut h, "Protocole de la sortie 2", "OMT");
+    assert_eq!(project(&h).net_outs[1].net, Net::Omt);
+
+    let engine = h.state().engine.clone();
+    if Net::Ndi.available().is_ok() {
+        let sending = |engine: &Engine| engine.net_routes();
+        click_shown(&mut h, "Démarrer la sortie 1");
+        let alone = sending(&engine);
+        assert_eq!(alone.len(), 1, "{}", said(&h));
+        click_shown(&mut h, "Démarrer la sortie 3");
+        let both = sending(&engine);
+        assert_eq!((both.len(), both[0], both[1].1), (2, alone[0], Route::Input(2)), "{}", said(&h));
+        // Another picture while it sends goes out at once.
+        pick(&mut h, "Image de la sortie 3", "MultiView");
+        assert_eq!(sending(&engine), [both[0], (both[1].0, Route::MultiView)]);
+        // The padlock guards what is on the network.
+        h.state().with(|s| s.padlock = true);
+        click_shown(&mut h, "Arrêter la sortie 1");
+        click_shown(&mut h, "Retirer la sortie 3");
+        assert_eq!((sending(&engine).len(), project(&h).net_outs.len()), (2, 3));
+        h.state().with(|s| s.padlock = false);
+        click_shown(&mut h, "Arrêter la sortie 1");
+        assert_eq!(sending(&engine).len(), 1);
+    }
+    click_shown(&mut h, "Retirer la sortie 3");
+    assert!(engine.net_routes().is_empty(), "removed, it no longer sends");
+    let left: Vec<Net> = project(&h).net_outs.iter().map(|o| o.net).collect();
+    assert_eq!(left, [Net::Ndi, Net::Omt]);
+    for _ in 0..6 {
+        click_shown(&mut h, "Ajouter une sortie NDI / OMT");
+    }
+    assert_eq!(project(&h).net_outs.len(), 8);
+    assert!(h.query_by_label("Ajouter une sortie NDI / OMT").is_none(), "eight at most");
+    end(h);
 }
 
 /// A project whose NDI and OMT senders carry a name no other test run on this
@@ -886,8 +1539,9 @@ fn project_with_unique_net_names() -> Project {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut p = small_project();
-    p.ndi_out.name = format!("LiveCraft test {} {n}", std::process::id());
-    p.omt_out.name = format!("LiveCraft test {} {n}", std::process::id());
+    for o in p.net_outs.iter_mut() {
+        o.name = format!("LiveCraft test {} {n}", std::process::id());
+    }
     p
 }
 
@@ -895,7 +1549,6 @@ fn project_with_unique_net_names() -> Project {
 /// and the new one must not fail on its name ("nom déjà pris").
 #[test]
 fn a_network_output_starts_again_right_after_it_stops() {
-    let _turn = one_net_output_at_a_time();
     let mut h = desk(project_with_unique_net_names());
     h.state_mut().settings_open = true;
     h.state_mut().settings_tab = 2;
@@ -908,19 +1561,19 @@ fn a_network_output_starts_again_right_after_it_stops() {
         return;
     }
     if ndi {
-        click(&mut h, "NDI");
+        click_shown(&mut h, "Sortie NDI / OMT 1");
     }
     if omt {
-        click(&mut h, "OMT");
+        click_shown(&mut h, "Sortie NDI / OMT 2");
     }
     for round in 0..4 {
-        click(&mut h, "Démarrer NDI / OMT");
+        click_shown(&mut h, "Démarrer NDI / OMT");
         assert!(
             engine.is_net(),
             "tour {round} : le démarrage doit réussir juste après l'arrêt : {}",
             said(&h)
         );
-        click(&mut h, "Arrêter NDI / OMT");
+        click_shown(&mut h, "Arrêter NDI / OMT");
         assert!(!engine.is_net());
     }
     end(h);
@@ -1490,6 +2143,8 @@ fn every_named_function_is_known_and_leaves_the_desk_working() {
         "StartSRTOutput",
         "StartNetOutput",
         "StartStopNetOutput",
+        "ReplayStartRecording",
+        "ReplayStartStopRecording",
     ];
     for (name, _) in Function::NAMED.iter().filter(|(n, _)| !writes.contains(n) && *n != "RemoveInput") {
         for value in ["1", "50", "A", ""] {
@@ -1565,6 +2220,74 @@ fn a_presentation_is_added_and_its_card_buttons_turn_the_slides() {
     click(&mut h, "Diapositive précédente Conférence");
     until(&mut h, "retour à la deuxième", 5, 1);
     assert!(h.query_by_label("2/3").is_some());
+    end(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A presentation shows the slide going on air next beside the one on air,
+/// on its card and in its settings; any slide can be chosen as the next one,
+/// and sending it puts that slide on air. Needs PowerPoint or LibreOffice.
+#[test]
+fn a_presentation_shows_the_next_slide_and_sends_the_one_chosen() {
+    if crate::slides::Converter::find().is_none() {
+        eprintln!("ni PowerPoint ni LibreOffice : essai sauté");
+        return;
+    }
+    const COLOURS: [[u8; 3]; 5] =
+        [[230, 20, 20], [20, 200, 40], [30, 40, 220], [230, 200, 20], [200, 30, 200]];
+    let dir = std::env::temp_dir().join(format!("livecraft-ui-next-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let deck = dir.join("Culte.pptx");
+    crate::slides::write_test_deck(&deck, &COLOURS);
+    let mut p = Project::blank();
+    p.out_w = 320;
+    p.out_h = 180;
+    let mut h = desk(p);
+    h.state_mut().add_file(&deck);
+    h.run_steps(2);
+    let id = project(&h).inputs.last().unwrap().id;
+    let rt = h.state().engine.rt(id).unwrap();
+    let centre_is = |f: Option<Arc<crate::frame::Frame>>, want: usize| {
+        f.is_some_and(|f| {
+            let at = (f.h / 2 * f.w + f.w / 2) * 4;
+            f.data[at..at + 3].iter().zip(COLOURS[want]).all(|(a, b)| a.abs_diff(b) < 12)
+        })
+    };
+    let until = |h: &mut Harness<'static, App>, what: &str, secs: u64, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !ok() {
+            let failed = rt.status().filter(|s| s.contains("illisible") || s.contains("arrêté"));
+            assert!(failed.is_none(), "{what} : {failed:?}");
+            assert!(Instant::now() < deadline, "{what} : {:?}", rt.status());
+            wait(h, 50);
+        }
+    };
+    let on_air = |want: usize| rt.item() as usize == want && centre_is(rt.latest(), want);
+    let up_next = |want: usize| centre_is(rt.next_picture().1, want);
+    until(&mut h, "première diapositive et la suivante", 180, &|| {
+        on_air(0) && up_next(1) && rt.items() == 5
+    });
+    wait(&mut h, 100);
+    assert!(h.query_by_label("À suivre Culte").is_some(), "the card shows the next slide");
+    h.state_mut().editing = Some(id);
+    h.run_steps(3);
+    assert!(h.query_by_label("Diapositive à l'antenne").is_some());
+    assert!(h.query_by_label("Diapositive à suivre").is_some(), "the settings show the next slide");
+
+    click(&mut h, "Suivante : diapositive 1");
+    assert_eq!(rt.chosen_next(), None, "the slide on air cannot be the next one");
+    click(&mut h, "Suivante : diapositive 4");
+    assert_eq!(rt.chosen_next(), Some(3));
+    until(&mut h, "la 4 à suivre", 5, &|| up_next(3));
+    assert!(on_air(0), "choosing the next slide leaves the one on air");
+    click(&mut h, "Envoyer la suivante");
+    until(&mut h, "la 4 à l'antenne", 5, &|| on_air(3));
+    until(&mut h, "la 5 à suivre ensuite", 5, &|| up_next(4));
+    assert_eq!(rt.chosen_next(), None, "the choice is spent once on air");
+
+    click(&mut h, "Envoyer la suivante");
+    until(&mut h, "la dernière", 5, &|| on_air(4));
+    until(&mut h, "plus rien à suivre", 5, &|| rt.next_picture().1.is_none());
     end(h);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1798,7 +2521,7 @@ fn an_older_session_checks_for_updates() {
 fn installing_desk(launch: fn(&std::path::Path) -> Result<(), String>) -> Harness<'static, App> {
     let mut h = desk(small_project());
     let hooks = installing::Hooks {
-        able: || Ok("CN=LiveCraft test".into()),
+        able: || Ok(()),
         download: |v, _| Ok(std::path::PathBuf::from(format!("setup-{v}.exe"))),
         check_again: |v| Ok(std::path::PathBuf::from(format!("kept-{v}.exe"))),
         launch,
@@ -1906,7 +2629,7 @@ fn a_refused_download_says_why() {
     h.state_mut().installer.hooks.download = |_, _| Err(t!("install.unsigned").into());
     click(&mut h, "Installer…");
     click(&mut h, "Installer maintenant");
-    let said = "L'installation n'a pas pu se faire : cette version a été publiée sans signature : installez-la depuis sa page";
+    let said = "L'installation n'a pas pu se faire : les sommes de contrôle de cette version ne sont pas signées : installez-la depuis sa page";
     settle(&mut h, "the failure is shown", |h| h.query_by_label(said).is_some());
     h.get_by_label("Ouvrir la page de cette version");
     click(&mut h, "Fermer");
@@ -1914,7 +2637,7 @@ fn a_refused_download_says_why() {
     end(h);
 }
 
-/// A copy that cannot replace itself (portable, unsigned, a test) only offers the page.
+/// A copy that cannot replace itself (portable, a test) only offers the page.
 #[test]
 fn a_copy_that_cannot_install_only_offers_the_page() {
     let mut h = desk(small_project());
@@ -1992,6 +2715,37 @@ fn a_plugin_added_in_the_audio_settings_treats_the_sound() {
     click_shown(&mut h, "Retirer LiveCraft Test Gain");
     assert!(chain(&h).is_empty());
     settle(&mut h, "the plug-in is let go", |h| view(h).is_none());
+    end(h);
+}
+
+/// Noise suppression is ticked in an input's sound settings, and for a bus and
+/// Master in the window of their FX button.
+#[test]
+fn noise_suppression_is_set_on_an_input_a_bus_and_master() {
+    const TONE: u64 = 16;
+    let mut p = small_project();
+    // A bus shows once an input goes to it.
+    p.inputs[0].audio.buses |= 0b10;
+    let mut h = desk(p);
+    h.state_mut().editing = Some(TONE);
+    h.state_mut().edit_tab = 8;
+    h.run_steps(3);
+    click_shown(&mut h, "Réduction de bruit");
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Dosage").set_value_accesskit(0.5);
+    h.run_steps(3);
+    let input =
+        |h: &Harness<'static, App>| project(h).inputs.iter().find(|i| i.id == TONE).unwrap().audio.noise;
+    assert_eq!((input(&h).enabled, input(&h).amount), (true, 0.5));
+    h.state_mut().editing = None;
+    h.run_steps(3);
+
+    click(&mut h, "Réduction de bruit et plug-ins Bus A");
+    click(&mut h, "Réduction de bruit");
+    assert!(project(&h).buses[0].noise.enabled);
+    assert!(!project(&h).master_noise.enabled);
+    click(&mut h, "Réduction de bruit et plug-ins Général");
+    click(&mut h, "Réduction de bruit");
+    assert!(project(&h).master_noise.enabled);
     end(h);
 }
 
@@ -2157,6 +2911,54 @@ fn the_deinterlace_choice_is_picked_saved_and_reaches_the_source() {
         h.get_all_by_role(egui::accesskit::Role::ComboBox).all(|c| c.value().as_deref() != Some("Auto")),
         "no deinterlace picker on a source that cannot use it"
     );
+    end(h);
+}
+
+/// The channels an input plays, with real clicks: nothing chosen at first, then
+/// a pair, saved with the input and told to its running source, with how many
+/// the source has beside it and a word on the ones it lacks.
+#[test]
+fn the_channels_of_a_source_are_picked_saved_and_reach_it() {
+    let mut p = small_project();
+    p.inputs.push(Input::new(100, "Pupitre", Kind::Ndi { source: String::new() }));
+    let mut h = desk(p);
+    h.state_mut().editing = Some(100);
+    h.state_mut().edit_tab = 8;
+    h.run_steps(3);
+    let source =
+        |h: &Harness<'static, App>| project(h).inputs.iter().find(|i| i.id == 100).unwrap().audio.source;
+    let rt = h.state().engine.rt(100).unwrap();
+    assert_eq!((source(&h), rt.pick()), (None, None), "nothing chosen yet");
+    assert_eq!(h.query_all_by_label_contains("Canaux de la source").count(), 0, "not known yet");
+    rt.set_channels(8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Canaux de la source : 8").is_some());
+
+    h.get_by_label("Choisir les canaux de la source").click();
+    h.run_steps(3);
+    assert_eq!(source(&h), Some(ChannelPick { left: 1, right: 2 }), "the first pair to begin with");
+    for (now, then) in [("1", "5"), ("2", "9")] {
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|c| c.value().as_deref() == Some(now))
+            .expect("a side's picker");
+        combo.click();
+        h.run_steps(3);
+        h.get_by_label(then).click();
+        h.run_steps(3);
+    }
+    assert_eq!(source(&h), Some(ChannelPick { left: 5, right: 9 }));
+    assert_eq!(h.query_all_by_label_contains("reste muet").count(), 1, "the source has no channel 9");
+    let deadline = Instant::now() + LIMIT;
+    while rt.pick() != Some(ChannelPick { left: 5, right: 9 }) {
+        assert!(Instant::now() < deadline, "the source never took the choice");
+        wait(&mut h, 20);
+    }
+    assert!(Arc::ptr_eq(&rt, &h.state().engine.rt(100).unwrap()), "the source was not started again");
+
+    h.get_by_label("Choisir les canaux de la source").click();
+    h.run_steps(3);
+    assert_eq!(source(&h), None);
     end(h);
 }
 

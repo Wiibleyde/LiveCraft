@@ -370,18 +370,17 @@ impl Work {
         pics.map(|t| t.bytes()).sum::<usize>() + bufs.map(|(b, _)| b.size() as usize).sum::<usize>()
     }
 
-    /// See `Frame::blit_region`.
+    /// See `Frame::blit_region` and `Frame::blit_shape`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn blit(
         &self,
         target: &Tex,
         src: &Tex,
         crop: [f32; 4],
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
+        [x, y, w, h]: [f32; 4],
         opacity: u8,
         radius: f32,
+        mask: Option<&Mask>,
     ) {
         if w < 1.0 || h < 1.0 || opacity == 0 {
             return;
@@ -400,6 +399,8 @@ impl Work {
             ],
             colour: [0.0, 0.0, 0.0, opacity as f32],
             misc: [radius, 0.0, 0.0, 0.0],
+            shape: mask.map_or([0.0; 4], |m| m.shape),
+            edge: mask.map_or([0.0; 4], |m| m.edge),
             ..Params::default()
         };
         self.draw(target, Pass::Blit, [x0, y0, x1, y1], &params, [Some(src), None, None], None);

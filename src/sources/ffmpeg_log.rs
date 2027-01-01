@@ -20,11 +20,15 @@ pub(crate) fn watch_log(
         reader = Some(thread::spawn(move || {
             // The output is described too, with chapters shifted by any seek.
             let mut in_output = false;
+            let mut sound = SoundLog::default();
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 if let Some(ms) = parse_duration(&line) {
                     rt.dur_ms.store(ms, Ordering::Relaxed);
                 }
                 note(&line);
+                if let Some(n) = sound.line(&line) {
+                    rt.set_channels(n);
+                }
                 in_output |= line.starts_with("Output #");
                 // The first picture stream opened tells what the pipe's NV12 is in.
                 if !in_output
@@ -50,6 +54,24 @@ pub(crate) fn watch_log(
         }));
     }
     (last, reader)
+}
+
+/// Reads the log of a file's sound decoder on the side, for the channels the
+/// sound has only: the picture's decoder says the rest. A file with no sound
+/// has none.
+pub(crate) fn watch_channels(rt: &Arc<InputRt>, child: &mut Child) {
+    let Some(err) = child.stderr.take() else { return };
+    let rt = rt.clone();
+    thread::spawn(move || {
+        let mut sound = SoundLog::default();
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            if let Some(n) = sound.line(&line) {
+                rt.set_channels(n);
+            } else if line.contains("does not contain any stream") {
+                rt.set_channels(0);
+            }
+        }
+    });
 }
 
 /// ffmpeg's answer when the sound output was given a map that matched nothing:

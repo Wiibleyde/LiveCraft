@@ -247,7 +247,9 @@ impl Engine {
         let recording = self.is_recording();
         let stream = self.stream_state();
         let multi = self.is_multi();
+        let net = self.net_status();
         let outputs = self.output_drops();
+        let replay = crate::replay_functions::xml(&self.replay.lock().unwrap(), esc);
         // Read before the project: the window holds this lock while it reads
         // the project, so taking it under `state` could leave both waiting.
         let failure = self.output_failure.lock().unwrap().clone().unwrap_or_default();
@@ -329,14 +331,17 @@ impl Engine {
             flag(s.playlist_on),
             flag(multi),
         ));
-        let net = self.net_running();
-        x.push_str(&format!(
-            "<netOutput ndi=\"{}\" omt=\"{}\">{}</netOutput>",
-            flag(net.contains(&crate::netvideo::Net::Ndi)),
-            flag(net.contains(&crate::netvideo::Net::Omt)),
-            flag(!net.is_empty()),
-        ));
+        x.push_str(&crate::net_outs::xml(&p.net_outs, &net, number, esc));
         x.push_str(&format!("<stats lateTicks=\"{}\"/>", self.stats.late_ticks.load(Ordering::Relaxed)));
+        let readings = self.clock_readings(&s, std::time::Instant::now());
+        x.push_str(&format!("<clocks message=\"{}\">", esc(&s.clock_message)));
+        for (n, c) in p.clocks.iter().enumerate() {
+            let (shown, _) = crate::production_clock::text_of(c, &readings);
+            let kind = crate::production_clock::type_name(c.kind);
+            x.push_str(&format!("<clock number=\"{}\" type=\"{kind}\">{}</clock>", n + 1, esc(&shown)));
+        }
+        x.push_str("</clocks>");
+        x.push_str(&replay);
         x.push_str(&outputs_xml(&outputs));
         // Why an output stopped by itself, until recording or streaming
         // starts again. Stream keys are masked, as on screen.
@@ -832,6 +837,28 @@ mod tests {
         let x = engine.xml_state();
         assert!(x.contains(r#"listDuration="150000""#), "{x}");
         assert_eq!(x.matches("listDuration").count(), 1, "{x}");
+        engine.shutdown();
+    }
+
+    /// A control surface sets the replay over HTTP and reads it back.
+    #[test]
+    fn the_replay_is_driven_over_http() {
+        let engine = Engine::start(Project::blank());
+        let ask = |path: &str| {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:8088\r\n\r\n");
+            let mut reply = Vec::new();
+            let exchange = Exchange { request: std::io::Cursor::new(request.as_bytes()), reply: &mut reply };
+            engine.answer(BufReader::new(exchange), true, false, &Mutex::default(), |_| {});
+            String::from_utf8_lossy(&reply).into_owned()
+        };
+        let set = ask("/api/?Function=ReplaySetSpeed&Value=0.25");
+        assert!(set.starts_with("HTTP/1.1 200"), "{set}");
+        assert!(
+            ask("/api/")
+                .contains("<replay recording=\"False\" cameras=\"0\" markedIn=\"False\" speed=\"0.25\"")
+        );
+        let mark = ask("/api/?Function=ReplayMarkInOut&Value=10");
+        assert!(mark.starts_with("HTTP/1.1 500"), "nothing is recording: {mark}");
         engine.shutdown();
     }
 

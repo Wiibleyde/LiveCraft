@@ -1,10 +1,9 @@
-//! Tool windows: production clocks, statistics, MultiCorder, Instant Replay,
-//! PTZ, Telestrator, title designer and picture scopes.
+//! Tool windows: production clocks, statistics, MultiCorder, PTZ, Telestrator
+//! and picture scopes.
 
 use super::settings::audio_pick;
 use super::*;
 use crate::ptz::{Ptz, ptz_send};
-use crate::replay;
 use crate::titles::{Stroke as Mark, StrokeShape};
 
 impl App {
@@ -15,7 +14,9 @@ impl App {
         let mut open = true;
         let mut clocks = project.clocks.clone();
         let running = self.with(|s| s.clock.running());
+        let shown_message = self.with(|s| s.clock_message.clone());
         let mut action = None;
+        let mut message = None;
         egui::Window::new(t!("tools.clocks_title"))
             .id(egui::Id::unique("Horloges de production"))
             .open(&mut open)
@@ -97,10 +98,32 @@ impl App {
                         ui.separator();
                     });
                 }
+                ui.label(RichText::new(t!("tools.presenter_message")).strong());
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut self.clock_message_draft)
+                        .hint_text(t!("tools.presenter_message_hint"))
+                        .desired_width(220.0);
+                    let typed = named(ui.add(edit), t!("tools.presenter_message_field"));
+                    let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if named(ui.button(t!("tools.presenter_send")), t!("tools.presenter_send")).clicked()
+                        || entered
+                    {
+                        message = Some(self.clock_message_draft.clone());
+                    }
+                    if named(ui.button(t!("tools.presenter_clear")), t!("tools.presenter_clear")).clicked() {
+                        message = Some(String::new());
+                    }
+                });
+                if !shown_message.is_empty() {
+                    ui.label(RichText::new(t!("tools.presenter_shown", message = shown_message)).color(DIM));
+                }
             });
         self.clocks_open = open;
         if let Some(name) = action {
             self.call(name, &Args::new());
+        }
+        if let Some(text) = message {
+            self.call("SetClockMessage", &Args::new().value(&text));
         }
         if clocks != project.clocks {
             self.with(|s| s.project.clocks = clocks);
@@ -199,125 +222,6 @@ impl App {
                 }
             });
         self.multi_open = open;
-    }
-
-    pub(super) fn replay_window(&mut self, ctx: &egui::Context, project: &Project) {
-        if !self.replay_open {
-            return;
-        }
-        let mut open = true;
-        egui::Window::new(t!("tools.replay_title"))
-            .id(egui::Id::unique("Ralenti"))
-            .open(&mut open)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                let running = self.engine.replay.lock().unwrap().started.is_some();
-                if !running {
-                    ui.label(RichText::new(t!("tools.replay_cams")).strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for i in project.inputs.iter().filter(|i| i.kind.has_picture()) {
-                            let mut on = self.replay_cams.contains(&i.id);
-                            let full = self.replay_cams.len() >= replay::MAX_CAMERAS;
-                            if ui.add_enabled(on || !full, egui::Checkbox::new(&mut on, &i.name)).changed() {
-                                self.replay_cams.retain(|x| *x != i.id);
-                                if on {
-                                    self.replay_cams.push(i.id);
-                                }
-                            }
-                        }
-                    });
-                    if ui.button(t!("tools.replay_start")).clicked() {
-                        let folder = std::env::temp_dir().join("LiveCraft-ralenti");
-                        let ids = self.replay_cams.clone();
-                        if let Err(e) = self.engine.replay_start(&ids, folder) {
-                            self.say(e);
-                        }
-                    }
-                    return;
-                }
-                let mut r = self.engine.replay.lock().unwrap();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t!(
-                            "tools.replay_recorded",
-                            time = clock((r.recorded_s() * 1000.0) as u64)
-                        ))
-                        .strong(),
-                    );
-                    ui.add(egui::Slider::new(&mut r.speed, 0.05..=1.0).text(t!("tools.speed")));
-                    ui.checkbox(&mut r.quad, t!("tools.quad"));
-                });
-                drop(r);
-                ui.horizontal(|ui| {
-                    if ui.button(t!("tools.mark_in")).clicked() {
-                        self.engine.replay_mark_in();
-                    }
-                    if ui.button(t!("tools.mark_out")).clicked() {
-                        self.engine.replay_mark_out();
-                    }
-                    for secs in [5.0, 10.0, 20.0] {
-                        if ui.button(format!("{secs} s")).clicked() {
-                            self.engine.replay_mark_last(secs);
-                        }
-                    }
-                    if ui.button(t!("tools.stop")).clicked() && !self.padlocked(bars::Guarded::Stop) {
-                        self.engine.replay_stop();
-                    }
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.replay_query).hint_text(t!("tools.replay_search")),
-                );
-                let mut play = None;
-                let mut r = self.engine.replay.lock().unwrap();
-                let names: Vec<String> = r.cams.iter().map(|c| c.name.clone()).collect();
-                let query = self.replay_query.clone();
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for (n, e) in r.events.iter_mut().enumerate() {
-                        if !replay::matches(e, &query) {
-                            continue;
-                        }
-                        ui.push_id(n, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.button(t!("tools.play")).clicked() {
-                                    play = Some(n);
-                                }
-                                let span = e.end_s - e.start_s;
-                                ui.label(format!("{} ({span:.1} s)", clock((e.start_s * 1000.0) as u64)));
-                                let shown = names.get(e.camera).cloned().unwrap_or_default();
-                                egui::ComboBox::from_id_salt("cam").selected_text(shown).show_ui(ui, |ui| {
-                                    for (c, name) in names.iter().enumerate() {
-                                        ui.selectable_value(&mut e.camera, c, name);
-                                    }
-                                });
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut e.text)
-                                        .hint_text(t!("tools.note"))
-                                        .desired_width(110.0),
-                                );
-                                let mut tags = e.tag_text.clone().unwrap_or_else(|| e.tags.join(", "));
-                                let edit = egui::TextEdit::singleline(&mut tags)
-                                    .hint_text(t!("tools.tags"))
-                                    .desired_width(100.0);
-                                if ui.add(edit).changed() {
-                                    e.tags = tags
-                                        .split(',')
-                                        .map(|t| t.trim().to_string())
-                                        .filter(|t| !t.is_empty())
-                                        .collect();
-                                    e.tag_text = Some(tags);
-                                }
-                            });
-                        });
-                    }
-                });
-                drop(r);
-                if let Some(n) = play
-                    && let Some(id) = self.engine.replay_play(n)
-                {
-                    self.with(|s| s.set_preview(id));
-                }
-            });
-        self.replay_open = open;
     }
 
     pub(super) fn ptz_window(&mut self, ctx: &egui::Context, project: &Project) {
@@ -466,105 +370,6 @@ impl App {
             });
         if !open {
             self.telestrator_for = None;
-        }
-    }
-
-    pub(super) fn designer_window(&mut self, ctx: &egui::Context, project: &Project) {
-        let Some(id) = self.designer_for else { return };
-        let Some(Kind::Designed { objects, anim_ms }) =
-            project.inputs.iter().find(|i| i.id == id).map(|i| i.kind.clone())
-        else {
-            self.designer_for = None;
-            return;
-        };
-        let mut list = objects.clone();
-        let mut open = true;
-        egui::Window::new(t!("tools.designer_title"))
-            .id(egui::Id::unique("Titre personnalise"))
-            .open(&mut open)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                let mut remove = None;
-                for (n, o) in list.iter_mut().enumerate() {
-                    ui.push_id(n, |ui| {
-                        match o {
-                            TitleObject::Text { text, x, y, size, color, bold } => {
-                                ui.horizontal(|ui| {
-                                    ui.text_edit_singleline(text);
-                                    ui.color_edit_button_srgb(color);
-                                    ui.checkbox(bold, t!("tools.bold"));
-                                });
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(size, 0.01..=0.4).text(t!("tools.size")));
-                            }
-                            TitleObject::Rect { x, y, w, h, color, alpha } => {
-                                ui.horizontal(|ui| {
-                                    ui.label(t!("tools.shape"));
-                                    ui.color_edit_button_srgb(color);
-                                    ui.add(egui::Slider::new(alpha, 0..=255).text(t!("tools.opacity")));
-                                });
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(w, 0.0..=1.0).text(t!("tools.width")));
-                                ui.add(egui::Slider::new(h, 0.0..=1.0).text(t!("tools.height")));
-                            }
-                            TitleObject::Image { path, x, y, w, h } => {
-                                ui.add(egui::Label::new(RichText::new(path.as_str()).small()).truncate());
-                                ui.add(egui::Slider::new(x, 0.0..=1.0).text("X"));
-                                ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y"));
-                                ui.add(egui::Slider::new(w, 0.0..=1.0).text(t!("tools.width")));
-                                ui.add(egui::Slider::new(h, 0.0..=1.0).text(t!("tools.height")));
-                            }
-                        }
-                        if ui.small_button(t!("tools.remove")).clicked() {
-                            remove = Some(n);
-                        }
-                        ui.separator();
-                    });
-                }
-                if let Some(n) = remove {
-                    list.remove(n);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(t!("tools.add_text")).clicked() {
-                        list.push(TitleObject::Text {
-                            text: t!("tools.default_text").into(),
-                            x: 0.1,
-                            y: 0.75,
-                            size: 0.07,
-                            color: [255, 255, 255],
-                            bold: true,
-                        });
-                    }
-                    if ui.button(t!("tools.add_shape")).clicked() {
-                        list.push(TitleObject::Rect {
-                            x: 0.08,
-                            y: 0.72,
-                            w: 0.5,
-                            h: 0.14,
-                            color: [20, 24, 34],
-                            alpha: 220,
-                        });
-                    }
-                    if ui.button(t!("tools.add_image")).clicked()
-                        && let Some(p) = FileDialog::new().pick_file()
-                    {
-                        let path = p.to_string_lossy().into_owned();
-                        list.push(TitleObject::Image { path, x: 0.8, y: 0.05, w: 0.15, h: 0.15 });
-                    }
-                });
-            });
-        if !open {
-            self.designer_for = None;
-        }
-        if list != objects {
-            self.with(|s| {
-                if let Some(i) = s.input_mut(id) {
-                    i.kind = Kind::Designed { objects: list, anim_ms };
-                }
-            });
-            self.queue_restart(id, true);
         }
     }
 

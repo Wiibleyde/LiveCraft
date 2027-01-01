@@ -5,10 +5,13 @@
 
 mod audio_panel;
 mod bars;
+mod designer;
 mod input_settings;
 mod inputs;
 mod installing;
+mod net_outs;
 mod plugin_chain;
+mod replay_window;
 mod settings;
 mod switcher;
 #[cfg(test)]
@@ -101,6 +104,7 @@ impl Saved {
         self.remote_password = f(&self.remote_password);
         for d in &mut self.project.streams {
             d.key = f(&d.key);
+            d.passphrase = f(&d.passphrase);
         }
         for o in self.project.srt.iter_mut().filter(|o| sensitive(&o.url)) {
             o.url = f(&o.url);
@@ -153,6 +157,7 @@ impl Saved {
 
     fn store(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut sealed = self.clone();
+        sealed.project.streams.iter_mut().for_each(StreamCfg::take_secrets);
         sealed.each_secret(secret::seal);
         let json = serde_json::to_vec_pretty(&sealed)?;
         if let Some(dir) = path.parent() {
@@ -174,6 +179,8 @@ pub struct App {
     preview_seen: u64,
     route_seen: u64,
     thumbs: HashMap<u64, (egui::TextureHandle, u64, f32)>,
+    /// A presentation's slide going on air next, as `thumbs`.
+    next_slides: HashMap<u64, (egui::TextureHandle, u64, f32)>,
     peak_holds: HashMap<Meter, PeakHold>,
     editing: Option<u64>,
     edit_tab: usize,
@@ -190,13 +197,14 @@ pub struct App {
     overlay_pick: usize,
     categories_open: bool,
     clocks_open: bool,
+    /// The message for the presenter as typed, before it is sent.
+    clock_message_draft: String,
     stats_open: bool,
     help_open: bool,
     multi_open: bool,
     multi_ids: Vec<u64>,
     multi_audio: AudioPick,
     replay_open: bool,
-    replay_cams: Vec<u64>,
     replay_query: String,
     ptz_for: Option<u64>,
     ptz_seq: u32,
@@ -206,6 +214,7 @@ pub struct App {
     tele_size: f32,
     tele_points: Vec<(f32, f32)>,
     designer_for: Option<u64>,
+    designer: designer::Designer,
     scope_open: bool,
     scope_mode: u8,
     scope_tex: Option<egui::TextureHandle>,
@@ -625,6 +634,7 @@ impl App {
             preview_seen: 0,
             route_seen: 0,
             thumbs: HashMap::new(),
+            next_slides: HashMap::new(),
             peak_holds: HashMap::new(),
             editing,
             edit_tab,
@@ -649,13 +659,13 @@ impl App {
             overlay_pick: 0,
             categories_open: false,
             clocks_open: open == "clocks",
+            clock_message_draft: String::new(),
             stats_open: open == "stats",
             help_open: false,
             multi_open: false,
             multi_ids: Vec::new(),
             multi_audio: AudioPick::MASTER,
             replay_open: open == "ralenti",
-            replay_cams: Vec::new(),
             replay_query: String::new(),
             ptz_for: None,
             ptz_seq: 0,
@@ -665,6 +675,7 @@ impl App {
             tele_size: 0.012,
             tele_points: Vec::new(),
             designer_for: None,
+            designer: Default::default(),
             scope_open: open == "scope",
             scope_mode: 0,
             scope_tex: None,
@@ -856,6 +867,31 @@ impl App {
         self.thumbs.get(&id).map(|(t, _, a)| (t.id(), *a))
     }
 
+    /// The picture of a presentation's slide going on air next, and its shape.
+    fn next_slide(&mut self, ctx: &egui::Context, id: u64) -> Option<(egui::TextureId, f32)> {
+        let (stamp, f) = self.engine.rt(id)?.next_picture();
+        let Some(f) = f else {
+            self.next_slides.remove(&id);
+            return None;
+        };
+        if self.next_slides.get(&id).is_none_or(|(_, s, _)| *s != stamp) {
+            let img = egui::ColorImage::from_rgba_premultiplied([f.w, f.h], &f.data);
+            let aspect = f.w as f32 / f.h.max(1) as f32;
+            let opts = egui::TextureOptions::LINEAR;
+            match self.next_slides.get_mut(&id) {
+                Some((tex, s, a)) => {
+                    tex.set(img, opts);
+                    (*s, *a) = (stamp, aspect);
+                }
+                None => {
+                    let tex = ctx.load_texture(format!("suivante{id}"), img, opts);
+                    self.next_slides.insert(id, (tex, stamp, aspect));
+                }
+            }
+        }
+        self.next_slides.get(&id).map(|(t, _, a)| (t.id(), *a))
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context, project: &Project) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -921,7 +957,7 @@ impl App {
     }
 
     /// Keeps the session safe from a crash without touching the live threads.
-    fn autosave(&mut self, project: &Project) {
+    fn autosave(&mut self) {
         let failure = self.autosave_failure.lock().unwrap().take();
         if let Some(e) = failure {
             self.say(t!("app.session_save_failed", error = e));
@@ -931,7 +967,7 @@ impl App {
             return;
         }
         self.last_autosave = Instant::now();
-        self.saved.project = project.clone();
+        self.saved.project = self.engine.project_to_save();
         let snapshot = self.saved.clone();
         let failure = self.autosave_failure.clone();
         std::thread::spawn(move || {
@@ -1054,7 +1090,7 @@ impl eframe::App for App {
         self.follow_update_check();
         self.follow_install(&ctx);
         self.installer_window(&ctx);
-        self.autosave(&project);
+        self.autosave();
         if secret::take_dropped() {
             self.say(t!("secret.not_saved"));
         }
@@ -1065,7 +1101,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(path) = self.session_file.clone() {
-            self.saved.project = self.with(|s| s.project.clone());
+            self.saved.project = self.engine.project_to_save();
             if let Err(e) = self.saved.store(&path) {
                 eprintln!("{}", t!("app.session_save_failed", error = e));
             }

@@ -5,11 +5,10 @@
 use crate::engine::{Compositor, Engine};
 use crate::frame::Frame;
 use crate::model::*;
-use crate::net_out::NetOut;
-use crate::netvideo::Net;
 use crate::nv12::Nv12;
 use crate::output::{Encoder, Spec, StartError, Target};
 use crate::outsize::{self, Format};
+use crate::srt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -18,21 +17,6 @@ use std::time::{Duration, Instant};
 /// Finishes encoders side by side, so several cost one wait, not the sum.
 fn finish_all(list: Vec<Encoder>, patience: Duration) -> Vec<thread::JoinHandle<bool>> {
     list.into_iter().map(|e| thread::spawn(move || e.finish(patience))).collect()
-}
-
-/// The network outputs a function's value names: empty for none, `None` for
-/// one it does not know.
-fn parse_net_outputs(value: &str) -> Option<Vec<Net>> {
-    value
-        .split([',', ' ', '+'])
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .map(|w| match w.to_ascii_uppercase().as_str() {
-            "NDI" => Some(Net::Ndi),
-            "OMT" => Some(Net::Omt),
-            _ => None,
-        })
-        .collect()
 }
 
 fn finish_later(list: Vec<Encoder>, patience: Duration) {
@@ -336,35 +320,6 @@ fn stamp() -> String {
     chrono::Local::now().format("livecraft-%Y%m%d-%H%M%S-%3f").to_string()
 }
 
-/// Network senders being destroyed in the background. Starting new ones waits
-/// for these, as a name stays taken until its sender is gone.
-pub(crate) struct Teardowns {
-    count: Mutex<usize>,
-    idle: std::sync::Condvar,
-}
-
-impl Teardowns {
-    fn begin(&self) {
-        *self.count.lock().unwrap() += 1;
-    }
-
-    fn end(&self) {
-        *self.count.lock().unwrap() -= 1;
-        self.idle.notify_all();
-    }
-
-    /// Returns when none is left, or after `limit`.
-    pub(crate) fn wait_idle(&self, limit: Duration) {
-        let guard = self.count.lock().unwrap();
-        drop(self.idle.wait_timeout_while(guard, limit, |n| *n > 0).unwrap());
-    }
-}
-
-pub(crate) fn net_teardowns() -> &'static Teardowns {
-    static T: Teardowns = Teardowns { count: Mutex::new(0), idle: std::sync::Condvar::new() };
-    &T
-}
-
 /// Waits before the first, second and later restarts of a dropped stream.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
 
@@ -498,11 +453,11 @@ impl StreamWish {
 }
 
 /// Hides the stream keys in a text bound for the screen or a log, and what
-/// follows the application name in any stream address left in it.
+/// follows the application name in any stream address left in it, or the
+/// stream id and passphrase of an SRT one.
 pub(crate) fn mask_keys(text: &str, keys: &[String]) -> String {
-    let masked =
-        keys.iter().filter(|k| !k.is_empty()).fold(text.to_string(), |e, k| e.replace(k.as_str(), "••••"));
-    masked
+    let masked = keys.iter().fold(text.to_string(), |e, k| srt::hide(&e, k));
+    srt::hide_params(&masked)
         .split(' ')
         .map(|word| {
             let Some(i) = word.find("rtmp://").or_else(|| word.find("rtmps://")) else {
@@ -529,7 +484,7 @@ struct Group {
     codec: String,
     kbps: u32,
     audio_kbps: u32,
-    /// The stream keys inside `urls`, for hiding them.
+    /// The stream keys and other secrets inside `urls`, for hiding them.
     keys: Vec<String>,
 }
 
@@ -715,11 +670,6 @@ impl Engine {
     /// restart brings back that group alone, as it was made.
     fn stream_groups(&self) -> Result<(Vec<Group>, usize), String> {
         let cfgs = self.state.lock().unwrap().project.streams.clone();
-        let address = |c: &StreamCfg| {
-            let base = c.url.trim().trim_end_matches('/');
-            let key = c.key.trim();
-            if key.is_empty() { base.to_string() } else { format!("{base}/{key}") }
-        };
         let ready: Vec<&StreamCfg> =
             cfgs.iter().filter(|c| c.enabled && c.url.trim().len() > "rtmp://".len()).collect();
         if ready.is_empty() {
@@ -731,7 +681,17 @@ impl Engine {
             .iter()
             .map(|c| StreamCfg { size: self.size_here(&c.size).to_string(), ..(*c).clone() })
             .collect();
-        let groups = setup_groups(&wanted, self.format())
+        let setups = setup_groups(&wanted, self.format());
+        let ffmpeg_has_srt = crate::ffmpeg::capabilities_if_known().is_none_or(|c| !c.answered() || c.srt);
+        for (setup, members) in &setups {
+            for c in members.iter().map(|n| ready[*n]) {
+                let n = cfgs.iter().position(|o| std::ptr::eq(o, c)).map_or(0, |n| n + 1);
+                if let Some(why) = srt::refusal(n, c, &setup.codec, ffmpeg_has_srt) {
+                    return Err(why);
+                }
+            }
+        }
+        let groups = setups
             .into_iter()
             .map(|(setup, members)| Group {
                 slot: members[0],
@@ -740,7 +700,7 @@ impl Engine {
                 } else {
                     t!("outputs.streaming_n", n = members[0] + 1)
                 },
-                urls: members.iter().map(|n| address(ready[*n])).collect(),
+                urls: members.iter().map(|n| ready[*n].address()).collect(),
                 format: setup.format,
                 // The destination's own setting, not what it resolved to when
                 // grouping: a restart asks again, so an encoder rested after
@@ -748,7 +708,7 @@ impl Engine {
                 codec: ready[members[0]].codec.clone(),
                 kbps: setup.kbps,
                 audio_kbps: setup.audio_kbps,
-                keys: members.iter().map(|n| ready[*n].key.trim().to_string()).collect(),
+                keys: members.iter().flat_map(|n| ready[*n].secrets()).collect(),
             })
             .collect();
         Ok((groups, ready.len()))
@@ -761,7 +721,7 @@ impl Engine {
     fn start_group(&self, g: &Group) -> Result<Encoder, StartError> {
         let spec = Spec::new(
             g.label.clone(),
-            Target::Rtmp(g.urls.clone()),
+            Target::Stream(g.urls.clone()),
             &g.codec,
             g.format,
             g.kbps,
@@ -950,76 +910,6 @@ impl Engine {
         finish_later(list.into_iter().map(|e| e.encoder).collect(), SHORT_STOP);
     }
 
-    pub fn is_net(&self) -> bool {
-        !self.net.lock().unwrap().is_empty()
-    }
-
-    /// Ticks the NDI and OMT outputs named in `value` ("NDI", "OMT" or
-    /// "NDI,OMT", any case), leaving the others as they are. Nothing named
-    /// changes nothing; a name that is neither is refused before anything is
-    /// ticked.
-    pub(crate) fn tick_net_outputs(&self, value: Option<&str>) -> Result<(), String> {
-        let named = parse_net_outputs(value.unwrap_or_default())
-            .ok_or_else(|| t!("functions.unreadable_value", value = value.unwrap_or_default()).to_string())?;
-        let mut s = self.state.lock().unwrap();
-        for net in named {
-            match net {
-                Net::Ndi => s.project.ndi_out.enabled = true,
-                Net::Omt => s.project.omt_out.enabled = true,
-            }
-        }
-        Ok(())
-    }
-
-    /// Which network outputs are sending now.
-    pub fn net_running(&self) -> Vec<Net> {
-        self.net.lock().unwrap().iter().map(|o| o.net).collect()
-    }
-
-    /// Offers the program on the network as each enabled NDI or OMT source.
-    pub fn start_net(&self) -> Result<usize, String> {
-        if self.is_net() {
-            return Ok(0);
-        }
-        let (_, _, fps) = self.format();
-        let wanted: Vec<(Net, NetOutCfg)> = {
-            let p = &self.state.lock().unwrap().project;
-            [(Net::Ndi, p.ndi_out.clone()), (Net::Omt, p.omt_out.clone())]
-                .into_iter()
-                .filter(|(_, c)| c.enabled)
-                .collect()
-        };
-        if wanted.is_empty() {
-            return Err(t!("outputs.net_none_ticked").into());
-        }
-        // A sender just stopped may still hold its name; wait for it to let go.
-        net_teardowns().wait_idle(Duration::from_secs(5));
-        let mut started = Vec::new();
-        for (net, cfg) in wanted {
-            let name = cfg.name.trim();
-            let name = if name.is_empty() { "LiveCraft" } else { name };
-            // On failure, those already started stop as `started` is dropped.
-            started.push(NetOut::start(net, name, fps)?);
-        }
-        let n = started.len();
-        *self.net.lock().unwrap() = started;
-        Ok(n)
-    }
-
-    pub fn stop_net(&self) {
-        let list = std::mem::take(&mut *self.net.lock().unwrap());
-        // Each waits for its last picture to leave; the window does not.
-        if list.is_empty() {
-            return;
-        }
-        let pending = net_teardowns();
-        pending.begin();
-        thread::spawn(move || {
-            drop(list);
-            pending.end();
-        });
-    }
-
     /// An input closing ends whatever was recording it on its own.
     pub(crate) fn stop_outputs_of(&self, id: u64) {
         self.stop_multi_at_once(|i| i == id);
@@ -1028,6 +918,7 @@ impl Engine {
                 e.feed = Feed::Route(Route::Output);
             }
         }
+        self.net_forget_input(id);
     }
 
     /// For closing the program: waits for files to be complete.
@@ -1039,7 +930,13 @@ impl Engine {
         streams.extend(lists.take(List::Srt));
         drop(lists);
         let mut jobs = finish_all(streams.into_iter().map(|e| e.encoder).collect(), FILE_STOP);
-        drop(std::mem::take(&mut *self.net.lock().unwrap()));
+        let senders = std::mem::take(&mut *self.net.lock().unwrap());
+        jobs.extend(senders.into_iter().map(|out| {
+            thread::spawn(move || {
+                drop(out);
+                true
+            })
+        }));
         // Every file ends where it was stopped, while the loops still run to
         // bring it the picture under way. Those already ending stay to be fed
         // too, but the loops no longer hand them on: they are finished here.
@@ -1069,6 +966,7 @@ impl Engine {
         for job in jobs {
             let _ = job.join();
         }
+        self.end_exports(FILE_STOP);
         for rt in self.rts.lock().unwrap().values() {
             rt.shutdown();
         }
@@ -1284,52 +1182,6 @@ fn try_software(ended: &Encoder, program: bool) -> Option<(Encoder, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::Args;
-
-    #[test]
-    fn a_function_value_names_the_network_outputs() {
-        assert_eq!(parse_net_outputs("NDI"), Some(vec![Net::Ndi]));
-        assert_eq!(parse_net_outputs("omt"), Some(vec![Net::Omt]));
-        assert_eq!(parse_net_outputs("NDI,OMT"), Some(vec![Net::Ndi, Net::Omt]));
-        assert_eq!(parse_net_outputs(" ndi + omt "), Some(vec![Net::Ndi, Net::Omt]));
-        assert_eq!(parse_net_outputs(""), Some(vec![]), "nothing named, nothing ticked");
-        assert_eq!(parse_net_outputs("NDI,SRT"), None);
-        assert_eq!(parse_net_outputs("1"), None);
-    }
-
-    /// The network output starts and stops through the API, ticked by the
-    /// function itself, and the XML says what is sending.
-    #[test]
-    fn the_network_output_starts_and_stops_through_the_api() {
-        let mut project = Project::blank();
-        project.ndi_out.name = format!("LiveCraft api test {}", std::process::id());
-        let engine = Engine::start(project);
-        // Nothing ticked and nothing named: it says what to do.
-        assert!(engine.call("StartNetOutput", &Args::new()).is_err());
-        // A name it does not know is refused, and ticks nothing.
-        assert!(engine.call("StartNetOutput", &Args::new().value("NDI,FOO")).is_err());
-        assert!(!engine.state.lock().unwrap().project.ndi_out.enabled);
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="False" omt="False">False</netOutput>"#));
-        if crate::netvideo::Net::Ndi.available().is_err() {
-            eprintln!("skipped the start: no NDI runtime on this computer");
-            engine.shutdown();
-            return;
-        }
-        engine.call("StartNetOutput", &Args::new().value("NDI")).unwrap();
-        assert!(engine.state.lock().unwrap().project.ndi_out.enabled, "ticked by the function");
-        assert!(!engine.state.lock().unwrap().project.omt_out.enabled, "OMT left as it was");
-        assert!(engine.is_net());
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="True" omt="False">True</netOutput>"#));
-        engine.call("StopNetOutput", &Args::new()).unwrap();
-        assert!(!engine.is_net());
-        assert!(engine.xml_state().contains(r#"<netOutput ndi="False" omt="False">False</netOutput>"#));
-        // The toggle starts what is now ticked, then stops it.
-        engine.call("StartStopNetOutput", &Args::new()).unwrap();
-        assert!(engine.is_net());
-        engine.call("StartStopNetOutput", &Args::new()).unwrap();
-        assert!(!engine.is_net());
-        engine.shutdown();
-    }
 
     /// A recording whose encoder will not open, as h264_nvenc on a driver
     /// too old for the FFmpeg build, leaves no empty file, and its reason stays
@@ -1910,6 +1762,143 @@ mod reconnect_tests {
         assert!(!said.contains("abc123") && said.contains("rtmp://live.example.com/app/"), "{said}");
         let plain = "rtmp://127.0.0.1:1935/live";
         assert_eq!(mask_keys(plain, &[]), plain, "no key in it");
+    }
+
+    /// With characters an address, and tee, each give a meaning to.
+    const PASSPHRASE: &str = "Sup/er|Secret &1";
+    const STREAM_ID: &str = "publish:Studio/A?token=Zed";
+
+    fn srt_dest(url: &str) -> StreamCfg {
+        StreamCfg {
+            enabled: true,
+            url: url.into(),
+            key: STREAM_ID.into(),
+            passphrase: PASSPHRASE.into(),
+            codec: "libx264".into(),
+            ..StreamCfg::default()
+        }
+    }
+
+    /// Fails if `text` holds the passphrase or the stream id of `srt_dest`, in
+    /// any letter case, as they are or percent-encoded.
+    fn assert_no_srt_secret(text: &str) {
+        let once = text.to_lowercase();
+        let decoded = crate::api::percent_decode(&once.replace('+', "%2B")).to_lowercase();
+        for said in [&once, &decoded] {
+            for part in ["sup/er", "secret", "studio", "zed"] {
+                assert!(!said.contains(part), "{part} in {text}");
+            }
+        }
+    }
+
+    /// What ffmpeg says of an SRT address it cannot use reaches the operator,
+    /// the API and the log without its secrets, also once the destination was
+    /// edited, and so do those of a point-to-point output.
+    #[test]
+    fn an_srt_address_is_said_without_its_secrets() {
+        let engine = Engine::start(Project::blank());
+        set_streams(&engine, [srt_dest("srt://h:9000?latency=200")]);
+        running(&engine);
+        let url = engine.stream_groups().unwrap().0[0].urls[0].clone();
+        let encoded = url.split_once("passphrase=").unwrap().1.to_string();
+        set_streams(&engine, [dest(1, false)]);
+        for said in [
+            format!("[out#0/mpegts @ 0] Error opening output {url}: Invalid argument"),
+            format!("Invalid argument for {PASSPHRASE} and {}", STREAM_ID.to_uppercase()),
+            format!("Invalid argument: {} {}", encoded.to_lowercase(), encoded.to_uppercase()),
+        ] {
+            let mut wish = engine.stream_wish.lock().unwrap();
+            wish.wanted = true;
+            let group = wish.slots.values().next().and_then(|s| s.group.clone());
+            drop(wish);
+            let (shown, gave_up) = engine.stream_lost(0, &said);
+            assert!(gave_up && shown.contains("Invalid argument"), "{shown}");
+            assert_no_srt_secret(&shown);
+            let xml = engine.xml_state();
+            assert!(xml.contains("Invalid argument"), "{xml}");
+            assert_no_srt_secret(&xml);
+            let slot = Slot { since: Some(Instant::now()), group, ..Slot::default() };
+            engine.stream_wish.lock().unwrap().slots.insert(0, slot);
+        }
+        engine.state.lock().unwrap().project.srt[0].url = url.clone();
+        *engine.output_failure.lock().unwrap() = Some(format!("SRT stopped: {url}: {PASSPHRASE}"));
+        assert_no_srt_secret(&engine.xml_state());
+        engine.shutdown();
+    }
+
+    /// The whole of what a real failing SRT stream writes, read from outside:
+    /// the program's own log, the message shown, and the API's state.
+    #[test]
+    fn a_failing_srt_stream_does_not_give_itself_away() {
+        const INSIDE: &str = "LIVECRAFT_TEST_SRT_LOG";
+        if std::env::var_os(INSIDE).is_some() {
+            return fail_srt_streams();
+        }
+        if !crate::ffmpeg::capabilities().srt {
+            eprintln!("skipped: no ffmpeg with SRT");
+            return;
+        }
+        let name = "outputs::reconnect_tests::a_failing_srt_stream_does_not_give_itself_away";
+        let ran = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let text = [ran.stdout, ran.stderr].map(|b| String::from_utf8_lossy(&b).into_owned()).join("\n");
+        assert!(ran.status.success(), "{text}");
+        // Not silent by accident: each way of failing left its words.
+        for said in ["stream: lost (", "stream: lost for good (", "<outputError>", "srt://127.0.0.1"] {
+            assert!(text.contains(said), "{said} not in {text}");
+        }
+        assert_no_srt_secret(&text);
+    }
+
+    /// Two real SRT streams: one nobody answers, which reconnects, and one
+    /// whose address has no port, which is given up on.
+    fn fail_srt_streams() {
+        let nobody = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = nobody.local_addr().unwrap().port();
+        for (url, lasting) in [(format!("srt://127.0.0.1:{port}"), false), ("srt://127.0.0.1".into(), true)] {
+            let engine = Engine::start(Project::blank());
+            set_streams(&engine, [srt_dest(&url)]);
+            engine.start_streaming().unwrap();
+            let ended = wait_for(LIMIT, || match engine.stream_state() {
+                StreamState::Off => lasting,
+                StreamState::Reconnecting(_) => !lasting,
+                StreamState::Streaming => false,
+            });
+            assert!(ended.is_some(), "{url}: {:?}", engine.stream_state());
+            let shown = wait_for(LIMIT, || engine.output_error.lock().unwrap().is_some());
+            assert!(shown.is_some(), "{url}: nothing was said");
+            println!("shown: {:?}", engine.output_error.lock().unwrap());
+            println!("state: {}", engine.xml_state());
+            engine.shutdown();
+        }
+    }
+
+    /// An SRT destination shares the encode of an RTMP one of the same
+    /// settings, and one that cannot work is refused before anything starts.
+    #[test]
+    fn an_srt_destination_joins_the_group_of_its_settings() {
+        let engine = Engine::start(Project::blank());
+        let mut srt = srt_dest("srt://h:9000");
+        set_streams(&engine, [dest(1, false), srt.clone()]);
+        let (groups, count) = engine.stream_groups().unwrap();
+        assert_eq!((groups.len(), count), (1, 2));
+        assert_eq!(
+            groups[0].urls,
+            [
+                "rtmp://host1.example.com/app/key1",
+                "srt://h:9000?streamid=publish%3AStudio%2FA%3Ftoken%3DZed&passphrase=Sup%2Fer%7CSecret%20%261"
+            ]
+        );
+        assert_eq!(groups[0].keys, ["key1", STREAM_ID, PASSPHRASE]);
+        srt.passphrase = "Zshort".into();
+        set_streams(&engine, [dest(1, false), StreamCfg::default(), srt]);
+        let why = engine.start_streaming().unwrap_err();
+        assert_eq!(why, t!("outputs.srt_passphrase_length", n = 3));
+        assert!(!engine.is_streaming());
+        engine.shutdown();
     }
 
     #[test]

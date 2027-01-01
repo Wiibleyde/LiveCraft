@@ -104,17 +104,14 @@ impl Updates {
     }
 }
 
-/// The installer of a signed release. An unsigned one carries `-unsigned` in
-/// its name and is never installed from LiveCraft.
-pub fn setup_name(version: &str) -> String {
-    format!("LiveCraft-{version}-windows-x64-setup.exe")
-}
-
-fn unsigned_setup_name(version: &str) -> String {
-    format!("LiveCraft-{version}-windows-x64-unsigned-setup.exe")
+/// The installer's name when Authenticode signed it, and when it did not.
+pub fn setup_names(version: &str) -> [String; 2] {
+    ["", "-unsigned"].map(|mark| format!("LiveCraft-{version}-windows-x64{mark}-setup.exe"))
 }
 
 pub const SUMS: &str = "SHA256SUMS.txt";
+/// The Ed25519 signature of `SUMS`.
+pub const SUMS_SIG: &str = "SHA256SUMS.txt.sig";
 
 /// Built from the version, as the release page is: nothing in an answer can
 /// point a download elsewhere.
@@ -122,18 +119,9 @@ pub fn download_url(version: &str, file: &str) -> String {
     format!("https://github.com/Wiibleyde/LiveCraft/releases/download/v{version}/{file}")
 }
 
-/// Why a release cannot be installed from LiveCraft.
-#[derive(Debug, PartialEq)]
-pub enum NotOffered {
-    /// Published without a signature: only its page is offered.
-    Unsigned,
-    /// The checksums do not list its installer.
-    Missing,
-}
-
-/// The SHA-256 that `SHA256SUMS.txt` gives the signed installer of `version`.
+/// The installer of `version` that `SHA256SUMS.txt` lists, and its SHA-256.
 /// Lines are `sha256sum`'s: a hash, two spaces (or a space and `*`), a name.
-pub fn installer_sum(sums: &str, version: &str) -> Result<[u8; 32], NotOffered> {
+pub fn installer_sum(sums: &str, version: &str) -> Option<(String, [u8; 32])> {
     let listed = |name: &str| {
         sums.lines().find_map(|line| {
             let (hash, file) = line.trim_end().split_once(' ')?;
@@ -141,14 +129,10 @@ pub fn installer_sum(sums: &str, version: &str) -> Result<[u8; 32], NotOffered> 
             (file == name).then(|| hex32(hash)).flatten()
         })
     };
-    match listed(&setup_name(version)) {
-        Some(sum) => Ok(sum),
-        None if listed(&unsigned_setup_name(version)).is_some() => Err(NotOffered::Unsigned),
-        None => Err(NotOffered::Missing),
-    }
+    setup_names(version).into_iter().find_map(|name| listed(&name).map(|sum| (name, sum)))
 }
 
-fn hex32(text: &str) -> Option<[u8; 32]> {
+pub fn hex32(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 || !text.is_ascii() {
         return None;
     }
@@ -412,24 +396,15 @@ mod tests {
     }
 
     #[test]
-    fn the_signed_installer_is_found_in_the_checksums() {
+    fn the_installer_is_found_in_the_checksums() {
         let a = "ab".repeat(32);
         let b = "0f".repeat(32);
-        let sums = format!(
-            "{a}  LiveCraft-0.2.0-windows-x64-portable.zip\n{b}  LiveCraft-0.2.0-windows-x64-setup.exe\n"
-        );
-        assert_eq!(installer_sum(&sums, "0.2.0"), Ok([0x0f; 32]));
-        assert_eq!(
-            installer_sum(&format!("{b} *LiveCraft-0.2.0-windows-x64-setup.exe\r\n"), "0.2.0"),
-            Ok([0x0f; 32])
-        );
-        assert_eq!(installer_sum(&sums, "0.3.0"), Err(NotOffered::Missing), "another version's file");
-    }
-
-    #[test]
-    fn an_unsigned_release_is_not_offered() {
-        let sums = format!("{}  LiveCraft-0.1.0-alpha.3-windows-x64-unsigned-setup.exe\n", "12".repeat(32));
-        assert_eq!(installer_sum(&sums, "0.1.0-alpha.3"), Err(NotOffered::Unsigned));
+        for name in setup_names("0.2.0") {
+            let sums = format!("{a}  LiveCraft-0.2.0-windows-x64-portable.zip\n{b}  {name}\n");
+            assert_eq!(installer_sum(&sums, "0.2.0"), Some((name.clone(), [0x0f; 32])));
+            assert_eq!(installer_sum(&format!("{b} *{name}\r\n"), "0.2.0"), Some((name, [0x0f; 32])));
+            assert_eq!(installer_sum(&sums, "0.3.0"), None, "another version's file");
+        }
     }
 
     #[test]
@@ -444,14 +419,14 @@ mod tests {
             format!("{} {name}", "ab".repeat(32)),
             name.to_string(),
         ] {
-            assert_eq!(installer_sum(&line, "0.2.0"), Err(NotOffered::Missing), "{line}");
+            assert_eq!(installer_sum(&line, "0.2.0"), None, "{line}");
         }
     }
 
     #[test]
     fn downloads_come_from_the_release_of_that_version() {
         assert_eq!(
-            download_url("0.2.0", &setup_name("0.2.0")),
+            download_url("0.2.0", &setup_names("0.2.0")[0]),
             "https://github.com/Wiibleyde/LiveCraft/releases/download/v0.2.0/LiveCraft-0.2.0-windows-x64-setup.exe"
         );
     }
