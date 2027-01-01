@@ -1,3 +1,5 @@
 # Public keys that sign releases (Ed25519, hex), one per line. LiveCraft only
 # installs an update whose SHA256SUMS.txt one of them signed.
 # Add one with packaging/release-key.ps1, never by hand.
+7f37accdf302e969b59b7291f8beb87725e0a36ebb4989700f7acc6178bbee89 # main, 2027-01-01
+35523b1d6d50b3d23b15be2413e20d8871225c01811cd5d80fb57425b51912df # spare, 2027-01-01
