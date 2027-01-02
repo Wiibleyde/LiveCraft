@@ -6,7 +6,6 @@
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// The running version.
@@ -150,7 +149,7 @@ pub fn agent(current: &str, whole: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     let tls = TlsConfig::builder()
         .root_certs(RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .unversioned_rustls_crypto_provider(crate::api::tls_provider())
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
