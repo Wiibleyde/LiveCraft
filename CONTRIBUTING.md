@@ -93,5 +93,5 @@ changes. By contributing, you agree that your work is licensed under MIT or Apac
 
 ## Be kind
 
-Be patient and considerate. Harassment and personal attacks have no place here, and maintainers may
-remove contributions or people who bring them.
+Be patient and considerate, and follow the [code of conduct](CODE_OF_CONDUCT.md). Harassment and
+personal attacks have no place here, and maintainers may remove contributions or people who bring them.
