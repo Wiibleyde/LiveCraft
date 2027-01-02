@@ -151,7 +151,7 @@ pub fn copy_kind(kind: &Kind) -> Kind {
 /// 128 random bits from the system: the link is the guest's only key.
 pub fn new_token() -> String {
     let mut bytes = [0u8; 16];
-    if rustls::crypto::ring::default_provider().secure_random.fill(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         return String::new();
     }
     bytes.iter().map(|b| format!("{b:02x}")).collect()

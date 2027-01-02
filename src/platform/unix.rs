@@ -373,14 +373,13 @@ pub fn open_sealed(sealed: &[u8]) -> Option<Vec<u8>> {
 fn seal_by(key: &SealKey, plain: &[u8]) -> Option<Vec<u8>> {
     let mut nonce = [0u8; NONCE];
     getrandom::fill(&mut nonce).ok()?;
-    let sealed =
-        ChaCha20Poly1305::new(Key::from_slice(key)).encrypt(Nonce::from_slice(&nonce), plain).ok()?;
+    let sealed = ChaCha20Poly1305::new(&Key::from(*key)).encrypt(&Nonce::from(nonce), plain).ok()?;
     Some([nonce.as_slice(), &sealed].concat())
 }
 
 fn open_by(key: &SealKey, sealed: &[u8]) -> Option<Vec<u8>> {
-    let (nonce, body) = sealed.split_at_checked(NONCE)?;
-    ChaCha20Poly1305::new(Key::from_slice(key)).decrypt(Nonce::from_slice(nonce), body).ok()
+    let (nonce, body) = sealed.split_first_chunk::<NONCE>()?;
+    ChaCha20Poly1305::new(&Key::from(*key)).decrypt(&Nonce::from(*nonce), body).ok()
 }
 
 /// Ends a running process and everything it started, knowing only its
@@ -547,6 +546,17 @@ mod tests {
         let keys = gather_keys(&store, &file);
         assert_eq!(keys, [[7; 32], old]);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// Sealed by another implementation of RFC 8439, in the layout of saved sessions: the nonce,
+    /// then the sealed text and its tag.
+    #[test]
+    fn text_sealed_in_the_saved_layout_always_opens() {
+        let sealed = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 94, 1, 156, 83, 65, 240, 202, 85, 103, 193, 67, 224, 93, 1,
+            255, 94, 168, 205, 13, 64, 119, 16, 168, 13,
+        ];
+        assert_eq!(open_by(&[7; 32], &sealed).unwrap(), b"rtmp-key");
     }
 
     #[test]
