@@ -386,7 +386,11 @@ mod tests {
     #[test]
     fn preview_and_fade_work_through_the_shortcuts() {
         let desk = desk();
-        run(&desk, "preview(3); fade(20); sleep(200);");
+        run(&desk, "preview(3); fade(20);");
+        let end = Instant::now() + Duration::from_secs(5);
+        while program(&desk) != Some(3) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(program(&desk), Some(3));
         desk.shutdown();
     }
