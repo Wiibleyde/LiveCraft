@@ -1001,7 +1001,7 @@ pub fn scope_image(f: &Frame, mode: u8) -> egui::ColorImage {
             }
         }
     }
-    egui::ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels: px }
+    egui::ColorImage::new([w, h], px)
 }
 
 #[cfg(test)]
