@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directories: ["/", "/fixtures/clap-test-gain"]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # eframe and wgpu share types, so their versions must move together.
+      interface:
+        patterns: ["eframe", "egui*", "epaint*", "wgpu*"]
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

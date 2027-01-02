@@ -246,7 +246,7 @@ Contributions of every size are welcome, in English or in French. You do not nee
 - 🌍 **Translate the interface**: a language is one text file in [`locales/`](locales).
 - 🦀 **Take something from the [roadmap](ROADMAP.md).**
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents should read [AGENTS.md](AGENTS.md) too.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). AI coding agents should read [AGENTS.md](AGENTS.md) too.
 
 ## Under the hood
 
