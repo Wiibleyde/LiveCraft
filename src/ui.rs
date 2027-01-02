@@ -988,8 +988,8 @@ impl App {
                 if let Some(dir) = std::path::Path::new(&path).parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let (w, h) = (img.size[0] as u32, img.size[1] as u32);
+                let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                let (w, h) = (img.width() as u32, img.height() as u32);
                 if let Err(e) = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8) {
                     eprintln!("{}", t!("app.capture_failed", error = e));
                 }
