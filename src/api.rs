@@ -158,6 +158,13 @@ fn guest_request(path: &str) -> Option<GuestAsk<'_>> {
     }
 }
 
+/// rustls deprecates ring for its lack of post-quantum key exchange. The
+/// replacement, aws-lc-rs, would add a C library to build on every system.
+#[allow(deprecated)]
+pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// A certificate made for this run. Guests' browsers do not know it and ask
 /// them to accept it, but nothing has to be bought or installed, and its key
 /// never leaves memory.
@@ -167,8 +174,7 @@ fn tls_config() -> Option<Arc<rustls::ServerConfig>> {
         names.extend(crate::call::lan_address());
         let made = rcgen::generate_simple_self_signed(names).ok()?;
         let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
             .with_safe_default_protocol_versions()
             .ok()?
             .with_no_client_auth()
