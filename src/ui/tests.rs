@@ -2994,8 +2994,7 @@ fn the_channels_of_a_source_are_picked_saved_and_reach_it() {
             .expect("a side's picker");
         combo.click();
         h.run_steps(3);
-        h.get_by_label(then).click();
-        h.run_steps(3);
+        click_shown(&mut h, then);
     }
     assert_eq!(source(&h), Some(ChannelPick { left: 5, right: 9 }));
     assert_eq!(h.query_all_by_label_contains("reste muet").count(), 1, "the source has no channel 9");
