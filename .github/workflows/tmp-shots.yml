@@ -1,0 +1,37 @@
+name: Temporary shots
+on:
+  push:
+    branches: ['tmp/egui-shots']
+permissions:
+  contents: read
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, ref: main }
+          - { name: after, ref: dependabot/cargo/interface-51456e7073 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config fonts-dejavu-core xvfb ffmpeg libgl1-mesa-dri libegl1 libgl1 mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+          rustup update stable
+          rustup default stable
+      - run: cargo build
+      - run: |
+          mkdir -p shots
+          for w in rien incrustations clocks stats ralenti scope reglages couches effets; do
+            HOME="$RUNNER_TEMP/home-$w" XDG_CONFIG_HOME="$RUNNER_TEMP/home-$w/c" timeout 90 xvfb-run -a -s "-screen 0 1600x900x24" ./target/debug/livecraft --lang fr --open "$w" --screenshot "shots/$w.png" || echo "$w failed"
+          done
+          ls -la shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-${{ matrix.name }}
+          path: shots
